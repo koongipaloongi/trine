@@ -1,0 +1,5 @@
+type Point = Point(x: Float, y: Float)
+
+fn main():
+  let p = Point(1.0, 2.0)
+  print(p.with(x: "one"))

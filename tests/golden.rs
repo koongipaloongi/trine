@@ -1,0 +1,1518 @@
+//! End-to-end tests: golden programs, error messages, and content-hash properties.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Runs trine with the run cache off, so `run` means the interpreter (the reference) in tests;
+/// `fast_run_*` tests exercise the cache explicitly.
+fn trine(args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_trine")).args(args).env("TRINE_NO_CACHE", "1").output().expect("run trine");
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn golden_programs_match_expected_output() {
+    let dir = root().join("examples");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let expected = std::fs::read_to_string(path.with_extension("out")).expect("missing .out file");
+            let (ok, stdout, stderr) = trine(&["run", path.to_str().unwrap()]);
+            assert!(ok, "{} failed:\n{}", path.display(), stderr);
+            assert_eq!(stdout, expected, "output mismatch for {}", path.display());
+            n += 1;
+        }
+    }
+    assert!(n >= 7);
+}
+
+fn expect_error(file: &str, needle: &str) {
+    let path = root().join("tests/errors").join(file);
+    let (ok, _, stderr) = trine(&["run", path.to_str().unwrap()]);
+    assert!(!ok, "{} should fail", file);
+    assert!(stderr.contains(needle), "{}: expected error containing {:?}, got:\n{}", file, needle, stderr);
+}
+
+#[test]
+fn safety_errors_are_caught_and_explained() {
+    expect_error("non_exhaustive.tr", "not exhaustive: missing Rect");
+    expect_error("immutable.tr", "`total` is immutable");
+    expect_error("mismatch.tr", "expected Int, found Str");
+    expect_error("typo.tr", "did you mean `compute`?");
+    expect_error("bounds.tr", "index 3 is out of bounds");
+    expect_error("overflow.tr", "integer overflow");
+    expect_error("try_wrong_return.tr", "`?` may return None early, but the enclosing function returns Int");
+    expect_error("try_not_option.tr", "`?` needs an Option or a Result, found Int");
+    expect_error("try_error_types.tr", "`?` may return the error of Result[Int, Str] early, but the enclosing function returns Result[Int, Int]");
+    expect_error("generic_unknown_param.tr", "unknown type variable `b` in `P`; declare it as a parameter: `type Pair[a, b] = ...`");
+    expect_error("generic_arity.tr", "type `Option` takes 1 type argument(s), got 2");
+    expect_error("generic_mismatch.tr", "expected Box[Int], found Box[Str]");
+    expect_error("record_no_field.tr", "Point has no field `z` (fields: x, y)");
+    expect_error("map_float_key.tr", "a Float can't be a map key or set element");
+    expect_error("map_wrong_key.tr", "expected Str, found Int");
+    expect_error("map_in_int.tr", "`in` needs a List, Map, Set or Str, found Int");
+    expect_error("set_fn_element.tr", "can't be a map key or set element");
+    expect_error("map_remove_ambiguous.tr", "can't tell whether `remove` is given a Map or a Set here");
+    expect_error("map_missing_key.tr", "key \"b\" is not in the map");
+    expect_error("record_partial_field.tr", "only some variants of Shape have field `r` (Circle does, Rect doesn't); use `match`");
+    expect_error("record_missing_arg.tr", "missing field(s) `y` in `Point(...)`");
+    expect_error("record_wrong_update.tr", "field `x` of Point is Float, found Str");
+    expect_error("record_named_fn_args.tr", "named arguments (`name: value`) are only for constructors with named fields");
+    expect_error("record_ambiguous.tr", "several types have a field `size`; annotate which one is meant here");
+    expect_error("trait_missing_impl.tr", "Float doesn't implement `Show` (add `impl Show for Float`)");
+    expect_error("trait_missing_where.tr", "write `impl Show for List[a] where a: Show`");
+    expect_error("trait_missing_method.tr", "impl Pair for Int is missing method `right`");
+    expect_error("trait_ambiguous.tr", "Option[a] doesn't implement `Size`");
+    expect_error("trait_not_general.tr", "this method only works when `a` in `impl First for List[a]` is Int");
+    expect_error("ord_on_list.tr", "expected comparable (Int, Float or Str), found List[Int]");
+}
+
+/// Traits: requirements are inferred into signatures (no more defaulting `<` and `+` to Int),
+/// known-type calls skip dispatch, and constrained generics are specialized per type.
+#[test]
+fn traits_infer_requirements_and_specialize() {
+    let p = root().join("examples/traits.tr");
+    let (ok, stdout, stderr) = trine(&["check", p.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    for want in [
+        "insert  : (Tree[a], a) -> Tree[a] where a: Ord",
+        "both    : (a, b) -> Str where a: Describe, b: Describe",
+        "dot     : (List[a], List[a], a) -> a where a: Num",
+    ] {
+        assert!(stdout.contains(want), "missing {:?} in\n{}", want, stdout);
+    }
+    let (ok, ir, stderr) = trine(&["ir", p.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    // specialized copies exist, e.g. the tree insert at Str and the numeric dot at Float
+    assert!(ir.contains("fn insert<Tree[Str], Str, Tree[Str]>"), "{}", ir);
+    assert!(ir.contains("fn dot<List[Float], List[Float], Float, Float>"), "{}", ir);
+    // main never goes through a dispatcher: every trait call there is at a known type
+    let main = ir.split("fn main():").nth(1).unwrap().split("\nfn ").next().unwrap();
+    let dispatchers: Vec<usize> = ir.split("\nfn ").enumerate().filter(|(_, f)| f.starts_with("describe(") || f.starts_with("weight(")).map(|(i, _)| i).collect();
+    assert_eq!(dispatchers.len(), 2);
+    for d in dispatchers {
+        assert!(!main.contains(&format!("call #{}(", d)), "main calls a dispatcher:\n{}", main);
+    }
+}
+
+/// Generic types: polymorphic signatures are inferred, and type parameter names don't affect hashes.
+#[test]
+fn generic_types_infer_and_hash_by_structure() {
+    let (ok, stdout, stderr) = trine(&["check", root().join("examples/generics.tr").to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    for want in ["to_list     : (Tree[a], List[a]) -> List[a]", "unwrap_or   : (Option[a], a) -> a", "map_option  : (Option[a], (a) -> b) -> Option[b]", "add_strings : (Str, Str) -> Result[Int, Str]"] {
+        assert!(stdout.contains(want), "missing {:?} in\n{}", want, stdout);
+    }
+    let dir = std::env::temp_dir().join(format!("trine-generic-hash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = hashes("type Pair[a, b] = P(a, b)\n\nfn first(p):\n  match p:\n    P(x, _) => x\n", &dir);
+    let b = hashes("type Pair[k, v] = P(k, v)\n\nfn first(p):\n  match p:\n    P(y, _) => y\n", &dir);
+    let c = hashes("type Pair[a, b] = P(b, a)\n\nfn first(p):\n  match p:\n    P(x, _) => x\n", &dir);
+    assert_eq!(a, b, "renaming type parameters must not change hashes");
+    assert_ne!(a[0].1, c[0].1, "swapping field types is a different type");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `return` and `?` inside a lambda leave the lambda in every engine (the interpreter used to
+/// leave the enclosing function, and the checker typed it against the enclosing function).
+#[test]
+fn return_inside_lambda_leaves_the_lambda() {
+    let dir = std::env::temp_dir().join(format!("trine-lambda-ret-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("l.tr");
+    std::fs::write(&p, "fn main():\n  let f = fn(o) => Some(o? + 1)\n  print(f(None))\n  print(f(Some(1)))\n  let g = fn(x) => if x > 0: x else: 0\n  print(g(-3))\n  print(\"after\")\n").unwrap();
+    let want = "None\nSome(2)\n0\nafter\n";
+    for flags in [&[][..], &["--vm"][..], &["--vm", "--naive"][..]] {
+        let mut args = vec!["run", p.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        let (ok, stdout, stderr) = trine(&args);
+        assert!(ok, "{:?}: {}", flags, stderr);
+        assert_eq!(stdout, want, "{:?}", flags);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn polymorphic_types_are_inferred_without_annotations() {
+    let (ok, stdout, _) = trine(&["check", root().join("examples/higher_order.tr").to_str().unwrap()]);
+    assert!(ok);
+    assert!(stdout.contains("map     : (a, (b) -> c) -> List[c] where a: Iter[b]"), "{}", stdout);
+    assert!(stdout.contains("compose : ((a) -> b, (b) -> c) -> (a) -> c"), "{}", stdout);
+}
+
+fn hashes(src: &str, dir: &Path) -> Vec<(String, String)> {
+    let p = dir.join("p.tr");
+    std::fs::write(&p, src).unwrap();
+    let (ok, stdout, stderr) = trine(&["hash", p.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    stdout
+        .lines()
+        .map(|l| {
+            let parts: Vec<&str> = l.split_whitespace().collect();
+            (parts[2].to_string(), parts[0].to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn hashes_ignore_names_but_track_meaning() {
+    let dir = std::env::temp_dir().join(format!("trine-hash-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = "fn total(xs):\n  var acc = 0\n  for x in xs:\n    acc = acc + x\n  acc\n\nfn avg(xs):\n  total(xs) / len(xs)\n";
+    let renamed = a.replace("total", "sum_all").replace("acc", "running");
+    let changed = renamed.replace("running + x", "running + x * 2");
+
+    let h1 = hashes(a, &dir);
+    let h2 = hashes(&renamed, &dir);
+    let h3 = hashes(&changed, &dir);
+    // renaming a function and a local keeps every hash
+    assert_eq!(h1[0].1, h2[0].1);
+    assert_eq!(h1[1].1, h2[1].1);
+    // changing behaviour changes the hash, and the dependent's hash too
+    assert_ne!(h2[0].1, h3[0].1);
+    assert_ne!(h2[1].1, h3[1].1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ownership_vm_matches_golden_output_under_every_strategy() {
+    for entry in std::fs::read_dir(root().join("examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
+            for flags in [&["--vm", "--naive"][..], &["--vm", "--no-borrow"][..], &["--vm"][..], &["--vm", "--reuse"][..]] {
+                let mut args = vec!["run", path.to_str().unwrap()];
+                args.extend_from_slice(flags);
+                let (ok, stdout, stderr) = trine(&args);
+                assert!(ok, "{} {:?} failed:\n{}", path.display(), flags, stderr);
+                assert_eq!(stdout, expected, "{} {:?}", path.display(), flags);
+            }
+        }
+    }
+}
+
+/// Bet 1 regression guard: Perceus + borrow inference removes >= 90% of refcount *overhead*
+/// (rc ops that are not the final free of an object) on every golden program.
+#[test]
+fn bet1_refcount_overhead_removed_at_least_90_percent() {
+    for entry in std::fs::read_dir(root().join("examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let (ok, stdout, stderr) = trine(&["rc", path.to_str().unwrap()]);
+            assert!(ok, "{}: {}", path.display(), stderr);
+            let removed = |strategy: &str| -> f64 {
+                let row = stdout.lines().find(|l| l.starts_with(strategy)).unwrap();
+                let pcts: Vec<f64> = row.split_whitespace().filter(|w| w.ends_with('%')).map(|w| w.trim_end_matches('%').parse().unwrap()).collect();
+                pcts[1]
+            };
+            // The shipped pipeline (borrowing + drop-reuse) must clear the bar on every program.
+            let full = removed("perceus+reuse");
+            assert!(full >= 90.0, "{}: only {:.1}% of overhead removed\n{}", path.display(), full, stdout);
+            // The original bet-1 programs must clear it with borrowing alone, as when the bet was
+            // decided. (Later programs such as generics.tr rebuild trees in place, which is
+            // drop-reuse's job: with borrowing alone, path copying has to dup the shared subtrees.)
+            let original = ["calc", "fbip", "hello", "higher_order", "json", "matmul", "primes", "raytrace", "server", "shapes", "values"];
+            if original.iter().any(|n| path.file_stem().unwrap() == *n) {
+                let b = removed("perceus+borrow");
+                assert!(b >= 90.0, "{}: only {:.1}% of overhead removed by borrowing\n{}", path.display(), b, stdout);
+            }
+        }
+    }
+}
+
+/// Roadmap #11 regression guard: drop-reuse turns the tree rebuilds in fbip.tr into in-place
+/// updates (allocations fall by more than 90%), and never increases rc ops on any program.
+#[test]
+fn fbip_reuse_converts_rebuilds_into_in_place_updates() {
+    let rows = |file: &str| -> (Vec<u64>, Vec<u64>) {
+        let (ok, stdout, stderr) = trine(&["rc", root().join("examples").join(file).to_str().unwrap()]);
+        assert!(ok, "{}: {}", file, stderr);
+        let nums = |prefix: &str| -> Vec<u64> {
+            let row = stdout.lines().find(|l| l.starts_with(prefix)).unwrap();
+            row.split_whitespace().filter_map(|w| w.trim_matches(|c| c == '(' || c == ')').parse::<u64>().ok()).collect()
+        };
+        (nums("perceus+borrow "), nums("perceus+reuse "))
+    };
+    // columns: dups drops frees rcops overhead copies inplace allocs reuses
+    let (borrow, reuse) = rows("fbip.tr");
+    assert!(reuse[8] > 10_000, "expected >10k reuses: {:?}", reuse);
+    assert!(reuse[7] * 10 < borrow[7], "allocations should fall >90%: {:?} vs {:?}", borrow, reuse);
+    for f in ["calc.tr", "json.tr", "server.tr", "shapes.tr", "raytrace.tr"] {
+        let (b, r) = rows(f);
+        assert!(r[3] <= b[3], "{}: reuse increased rc ops {:?} vs {:?}", f, b, r);
+    }
+}
+
+/// Hostile inputs must fail fast with a clear error, never hang or crash the process.
+#[test]
+fn hostile_inputs_fail_fast_and_cleanly() {
+    let cases = [
+        ("deep_brackets.tr", "nested more than 256 levels"),
+        ("long_chain.tr", "more than 10000 operators"),
+        ("not_chain.tr", "nested more than 256 levels"),
+        ("deep_blocks.tr", "nested more than 256 levels"),
+        ("infinite_recursion.tr", "stack overflow: recursion is too deep"),
+    ];
+    for (file, needle) in cases {
+        let path = root().join("tests/hostile").join(file);
+        let start = std::time::Instant::now();
+        let (ok, _, stderr) = trine(&["run", path.to_str().unwrap()]);
+        let took = start.elapsed();
+        assert!(!ok, "{} should be rejected", file);
+        assert!(stderr.contains(needle), "{}: expected {:?}, got:\n{}", file, needle, stderr);
+        assert!(took.as_secs_f64() < 5.0, "{} took {:?}", file, took);
+        // the same input on the ownership VM
+        let (ok, _, stderr) = trine(&["run", path.to_str().unwrap(), "--vm"]);
+        assert!(!ok && stderr.contains(needle), "{} (vm): {}", file, stderr);
+    }
+}
+
+/// Type checking stays fast at the maximum allowed nesting (was cubic: depth 500 took 3.3 s).
+#[test]
+fn deep_nesting_type_checks_quickly() {
+    let dir = std::env::temp_dir().join(format!("trine-deep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("deep.tr");
+    std::fs::write(&p, format!("fn main():\n  print({}{})\n", "[".repeat(250), "]".repeat(250))).unwrap();
+    let start = std::time::Instant::now();
+    let (ok, _, stderr) = trine(&["check", p.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    assert!(start.elapsed().as_secs_f64() < 1.0, "took {:?}", start.elapsed());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Bet 2 soundness: with proven bounds checks erased, every golden program produces exactly its
+/// golden output, and the VM (which re-validates every erased access) reports no verifier bug.
+#[test]
+fn bet2_erased_checks_preserve_behaviour() {
+    for entry in std::fs::read_dir(root().join("examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
+            let (ok, stdout, stderr) = trine(&["run", path.to_str().unwrap(), "--vm", "--reuse", "--prove"]);
+            assert!(ok, "{}: {}", path.display(), stderr);
+            assert_eq!(stdout, expected, "{}", path.display());
+        }
+    }
+}
+
+/// Bet 2 effectiveness: most run-time bounds checks are erased, deterministically (no budget hits).
+#[test]
+fn bet2_most_bounds_checks_erased() {
+    let (mut erased, mut total) = (0u64, 0u64);
+    for entry in std::fs::read_dir(root().join("examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let (ok, stdout, stderr) = trine(&["bounds", path.to_str().unwrap()]);
+            assert!(ok, "{}: {}", path.display(), stderr);
+            assert!(!stdout.contains("budget hit"), "{} hit the work budget:\n{}", path.display(), stdout);
+            let line = stdout.lines().find(|l| l.starts_with("dynamic:")).unwrap();
+            let frac = line.split_whitespace().nth(1).unwrap();
+            let (e, t) = frac.split_once('/').unwrap();
+            erased += e.parse::<u64>().unwrap();
+            total += t.parse::<u64>().unwrap();
+        }
+    }
+    let pct = 100.0 * erased as f64 / total as f64;
+    assert!(pct >= 95.0, "only {:.1}% of bounds checks erased ({}/{})", pct, erased, total);
+}
+
+/// Independent referee: every proof obligation the built-in prover discharged is confirmed UNSAT
+/// by Z3. Skipped (with a note) when the z3 Python package isn't installed.
+#[test]
+fn bet2_proofs_cross_checked_by_z3() {
+    let has_z3 = Command::new("python3").args(["-c", "import z3"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_z3 {
+        eprintln!("skipping z3 cross-check: `pip install z3-solver` to enable");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-smt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(root().join("examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let out = dir.join(path.file_stem().unwrap()).with_extension("smt2");
+            let (ok, _, stderr) = trine(&["bounds", path.to_str().unwrap(), "--smt", out.to_str().unwrap()]);
+            assert!(ok, "{}", stderr);
+            files.push(out);
+        }
+    }
+    let mut cmd = Command::new("python3");
+    cmd.arg(root().join("tools/z3_check.py"));
+    cmd.args(&files);
+    let out = cmd.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "z3 rejected some proofs:\n{}", text);
+    assert!(text.contains("confirmed unsat"), "{}", text);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The verifier must never "prove" a genuinely unsafe access: real out-of-bounds bugs keep their
+/// check and fail with the normal error (not a verifier bug, not silent memory corruption).
+#[test]
+fn bet2_never_erases_a_needed_check() {
+    for file in ["bounds.tr", "off_by_one.tr"] {
+        let path = root().join("tests/errors").join(file);
+        let (ok, _, stderr) = trine(&["run", path.to_str().unwrap(), "--vm", "--prove"]);
+        assert!(!ok, "{} should fail", file);
+        assert!(stderr.contains("out of bounds") && !stderr.contains("verifier bug"), "{}: {}", file, stderr);
+    }
+}
+
+/// Programs found by the fuzzer (roadmap S3) that once exposed real bugs. Each must behave
+/// identically on the interpreter and on every VM strategy, with no ownership or verifier bug.
+#[test]
+fn fuzz_regressions_stay_fixed() {
+    let dir = root().join("tests/fuzz_regressions");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let p = path.to_str().unwrap();
+            let (_, reference, ref_err) = trine(&["run", p]);
+            let ref_msg = ref_err.lines().next().unwrap_or("").split(": ").last().unwrap_or("").to_string();
+            for flags in [&["--vm", "--naive"][..], &["--vm", "--no-borrow"][..], &["--vm"][..], &["--vm", "--reuse"][..], &["--vm", "--reuse", "--prove"][..]] {
+                let mut args = vec!["run", p];
+                args.extend_from_slice(flags);
+                let (_, out, err) = trine(&args);
+                assert!(!err.contains("ownership bug") && !err.contains("verifier bug"), "{} {:?}: {}", p, flags, err);
+                assert_eq!(out, reference, "{} {:?}", p, flags);
+                let msg = err.lines().next().unwrap_or("").split(": ").last().unwrap_or("").to_string();
+                assert_eq!(msg, ref_msg, "{} {:?}: error differs", p, flags);
+            }
+            n += 1;
+        }
+    }
+    assert!(n >= 6);
+}
+
+fn has_cc() -> bool {
+    Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into())).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Roadmap #23: every golden program compiles to native code and produces exactly its golden output.
+/// The debug build re-verifies every erased bounds check and must free every object it allocated.
+#[test]
+fn native_backend_matches_golden_output_without_leaks() {
+    if !has_cc() {
+        eprintln!("skipping native tests: no C compiler (set CC)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-native-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(root().join("examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "tr") {
+            let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
+            for debug in [false, true] {
+                let exe = dir.join(format!("{}{}", path.file_stem().unwrap().to_str().unwrap(), if debug { "_dbg" } else { "" }));
+                let mut args = vec!["build", path.to_str().unwrap(), "-o", exe.to_str().unwrap()];
+                if debug {
+                    args.push("--debug");
+                }
+                let (ok, _, stderr) = trine(&args);
+                assert!(ok, "{}: build failed\n{}", path.display(), stderr);
+                let out = Command::new(&exe).env("TRINE_LEAKCHECK", "1").output().unwrap();
+                assert!(out.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+                assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{} (debug={})", path.display(), debug);
+                assert!(String::from_utf8_lossy(&out.stderr).contains("trine: 0 live objects"), "{} leaked: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Native runtime errors match the interpreter: same message, same position.
+#[test]
+fn native_errors_match_interpreter() {
+    if !has_cc() {
+        return;
+    }
+    for f in ["tests/errors/bounds.tr", "tests/errors/overflow.tr", "tests/errors/off_by_one.tr", "tests/hostile/infinite_recursion.tr"] {
+        let p = root().join(f);
+        let (_, _, interp) = trine(&["run", p.to_str().unwrap()]);
+        let (ok, _, native) = trine(&["run", p.to_str().unwrap(), "--native"]);
+        assert!(!ok, "{} should fail natively", f);
+        assert_eq!(interp.lines().next().unwrap(), native.lines().next().unwrap(), "{}", f);
+    }
+}
+
+/// Bet 3: random matrix shapes x random schedules (layouts, loop orders, tiles, vector widths) are
+/// byte-identical to the interpreter, including wrong shapes that must fall back and fail identically.
+#[test]
+fn bet3_schedules_never_change_results() {
+    if !has_cc() || Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipping schedule fuzz: needs a C compiler and python3");
+        return;
+    }
+    let out = Command::new("python3").arg(root().join("tools/sched_fuzz.py")).args(["40", "7"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "schedule fuzz failed:\n{}", text);
+    assert!(text.contains("all byte-identical"), "{}", text);
+}
+
+/// Invalid schedules are rejected with a reason, and the reference code is used (same output).
+#[test]
+fn bet3_invalid_schedules_are_rejected_safely() {
+    if !has_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-sched-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sched = dir.join("bad.sched");
+    std::fs::write(&sched, "matmul:\n  order i j\n  vectorize t 4\ntranspose:\n  order j i\n").unwrap();
+    let exe = dir.join("k");
+    let p = root().join("examples/kernels.tr");
+    let (ok, _, stderr) = trine(&["build", p.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--schedule", sched.to_str().unwrap()]);
+    assert!(ok, "{}", stderr);
+    assert!(stderr.contains("schedule matmul: NOT applied") && stderr.contains("order"), "{}", stderr);
+    assert!(stderr.contains("schedule transpose: NOT applied"), "{}", stderr);
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), std::fs::read_to_string(root().join("examples/kernels.out")).unwrap());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Bet 4: in real git repositories the store stays invisible (status, add, diff, merge, conflicts,
+/// clean, clone), is a pure cache (deterministic, corruption- and failure-tolerant), and after a
+/// merge that renamed a definition it explains the resulting unknown name.
+#[test]
+fn bet4_store_is_invisible_to_git_workflows() {
+    if Command::new("git").arg("--version").output().is_err() || Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipping bet 4: needs git and python3");
+        return;
+    }
+    let out = Command::new("python3").arg(root().join("tools/bet4.py")).arg(env!("CARGO_BIN_EXE_trine")).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}\n{}", text, String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("checks passed"), "{}", text);
+}
+
+/// Review: semdiff separates a definition's own change from changes that reach it through hashes.
+#[test]
+fn semdiff_separates_own_changes_from_dependency_changes() {
+    let dir = std::env::temp_dir().join(format!("trine-semdiff-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = "fn sq(x):\n  x * x\n\nfn f(x):\n  sq(x) + 1\n\nfn main():\n  print(f(3))\n";
+    std::fs::write(dir.join("a.tr"), a).unwrap();
+    std::fs::write(dir.join("b.tr"), a.replace("x * x", "x * x * 1")).unwrap();
+    std::fs::write(dir.join("c.tr"), a.replace("sq", "square")).unwrap();
+    let (ok, out, _) = trine(&["semdiff", dir.join("a.tr").to_str().unwrap(), dir.join("b.tr").to_str().unwrap()]);
+    assert!(ok && out.contains("1 with code changes, 2 changed only through dependencies"), "{}", out);
+    assert!(out.contains("changed   f                only through what it uses (sq)"), "{}", out);
+    let (ok, out, _) = trine(&["semdiff", dir.join("a.tr").to_str().unwrap(), dir.join("c.tr").to_str().unwrap()]);
+    assert!(ok && out.contains("2 unchanged, 1 renamed, 0 with code changes"), "{}", out);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Records: field access and `with` infer types, and updates of unique records (also nested, also
+/// inside a list) happen in place: the particle simulation allocates only its initial objects.
+#[test]
+fn records_update_in_place() {
+    let p = root().join("examples/records.tr");
+    let (ok, out, err) = trine(&["check", p.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("step     : (Particle, Float) -> Particle") && out.contains("scale    : (Vec2, Float) -> Vec2"), "{}", out);
+    let (ok, out, err) = trine(&["rc", p.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let row: Vec<&str> = out.lines().find(|l| l.starts_with("perceus+reuse")).unwrap().split_whitespace().collect();
+    let (allocs, reuses): (u64, u64) = (row[row.len() - 2].parse().unwrap(), row[row.len() - 1].parse().unwrap());
+    // 200 particles x 150 steps = 30,000 particle updates, each also rebuilding two Vec2s
+    assert!(reuses >= 90_000 && allocs < 1_000, "allocs {} reuses {}\n{}", allocs, reuses, out);
+}
+
+/// S6: generated C and the runtime have no memory errors or undefined behaviour: every golden
+/// program and a batch of fuzzed programs run clean under AddressSanitizer + UBSan (release builds,
+/// so checks the verifier erased really are gone).
+#[test]
+fn native_code_is_clean_under_sanitizers() {
+    if !has_cc() {
+        return;
+    }
+    let probe = std::env::temp_dir().join(format!("trine-asan-probe-{}.c", std::process::id()));
+    std::fs::write(&probe, "int main(void){return 0;}").unwrap();
+    let ok = Command::new("cc").arg(&probe).arg("-fsanitize=address,undefined").arg("-o").arg(probe.with_extension("out")).output().map(|o| o.status.success()).unwrap_or(false);
+    std::fs::remove_file(&probe).ok();
+    std::fs::remove_file(probe.with_extension("out")).ok();
+    if !ok {
+        eprintln!("skipping: the C compiler has no sanitizers");
+        return;
+    }
+    let mut paths: Vec<_> = std::fs::read_dir(root().join("examples")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map_or(false, |x| x == "tr")).collect();
+    paths.sort();
+    let handles: Vec<_> = paths
+        .into_iter()
+        .map(|p| {
+            std::thread::spawn(move || {
+                let out = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", p.to_str().unwrap(), "--native"]).env("TRINE_SANITIZE", "1").env("ASAN_OPTIONS", "detect_leaks=0").output().unwrap();
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                let bad = stderr.lines().any(|l| l.contains("Sanitizer") || ((l.contains(".c:") || l.contains(".h:")) && l.contains(": runtime error: ")));
+                let want = std::fs::read_to_string(p.with_extension("out")).unwrap();
+                (p, !bad && String::from_utf8_lossy(&out.stdout) == want, stderr)
+            })
+        })
+        .collect();
+    for h in handles {
+        let (p, ok, stderr) = h.join().unwrap();
+        assert!(ok, "{} under sanitizers:\n{}", p.display(), stderr);
+    }
+    let (ok, out, err) = trine(&["fuzz", "--native", "--sanitize", "--release", "--cases", "24", "--seed", "4242"]);
+    assert!(ok && out.contains("no failures"), "{}{}", out, err);
+}
+
+fn trine_cached(dir: &std::path::Path, file: &str) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(["run", file]).env("TRINE_RUN_VERBOSE", "1").output().expect("run trine");
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn wait_for_cache(dir: &std::path::Path) {
+    for _ in 0..600 {
+        let built = std::fs::read_dir(dir.join(".trine/bin")).map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().len() == 32)).unwrap_or(false);
+        let busy = std::fs::read_dir(dir.join(".trine/bin")).map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().ends_with(".lock"))).unwrap_or(false);
+        if built && !busy {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("background build never finished");
+}
+
+/// #43: a miss interprets at once and builds in the background; the next run is the cached native
+/// build; an edit is a miss again. Output and exit status always match the interpreter's.
+#[test]
+fn fast_run_caches_native_builds() {
+    if !has_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-fastrun-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.tr"), "fn main():\n  for i in range(3):\n    print(i * i)\n").unwrap();
+    let (code, out, err) = trine_cached(&dir, "p.tr");
+    assert_eq!((code, out.as_str()), (0, "0\n1\n4\n"), "{}", err);
+    assert!(err.contains("VM; building natively in the background"), "{}", err);
+    wait_for_cache(&dir);
+    let (code, out, err) = trine_cached(&dir, "p.tr");
+    assert_eq!((code, out.as_str()), (0, "0\n1\n4\n"), "{}", err);
+    assert!(err.contains("cached native build"), "{}", err);
+    // an edit is a different program: interpreted again, never the stale build
+    std::fs::write(dir.join("p.tr"), "fn main():\n  for i in range(3):\n    print(i + 100)\n").unwrap();
+    let (code, out, err) = trine_cached(&dir, "p.tr");
+    assert_eq!((code, out.as_str()), (0, "100\n101\n102\n"), "{}", err);
+    assert!(err.contains("VM; building natively"), "{}", err);
+    wait_for_cache(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #43: a long first run switches to the native build when it lands, replaying from the start and
+/// skipping output already written; a later runtime error is reported exactly as the interpreter
+/// reports it.
+#[test]
+fn fast_run_tiers_up_mid_run() {
+    if !has_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-tierup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "fn fib(n):\n  if n < 2: n else: fib(n - 1) + fib(n - 2)\n\nfn main():\n  print(\"start\")\n  for i in range(30):\n    print(fib(i))\n  print(fib(31))\n  let xs = [1, 2, 3]\n  print(xs[fib(5)])\n";
+    std::fs::write(dir.join("t.tr"), src).unwrap();
+    let want = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "t.tr", "--interp"]).output().unwrap();
+    let (code, out, err) = trine_cached(&dir, "t.tr");
+    assert!(err.contains("continuing natively"), "expected a tier-up: {}", err);
+    assert_eq!(out, String::from_utf8_lossy(&want.stdout), "replayed output must match");
+    assert_eq!(code, want.status.code().unwrap());
+    let want_err = String::from_utf8_lossy(&want.stderr);
+    assert!(err.ends_with(want_err.as_ref()), "error must match the interpreter's:\n{}\nvs\n{}", err, want_err);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #17: maps and sets are values (copies never change) yet update in place when unique: building a
+/// 10,000-entry map allocates once, not once per insertion.
+#[test]
+fn maps_update_in_place() {
+    let p = root().join("examples/collections.tr");
+    let (ok, out, err) = trine(&["check", p.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("word_counts     : (Str) -> Map[Str, Int]"), "{}", out);
+    assert!(out.contains("graph_reachable : (Map[a, b], a) -> Set[a] where a: Key, b: Iter[a]"), "{}", out);
+    let (ok, out, err) = trine(&["rc", p.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let row: Vec<&str> = out.lines().find(|l| l.starts_with("perceus+reuse")).unwrap().split_whitespace().collect();
+    let in_place: u64 = row[row.len() - 3].parse().unwrap();
+    assert!(in_place >= 10_000, "{}", out);
+}
+
+/// Make a symbolic link; false when the platform or account doesn't allow it.
+#[cfg(unix)]
+fn symlink(target: &std::path::Path, link: &std::path::Path, _dir: bool) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[cfg(windows)]
+fn symlink(target: &std::path::Path, link: &std::path::Path, dir: bool) -> bool {
+    if dir { std::os::windows::fs::symlink_dir(target, link).is_ok() } else { std::os::windows::fs::symlink_file(target, link).is_ok() }
+}
+
+/// Roadmap #21: nothing is reachable without a grant, and a granted directory can't be escaped
+/// (`..`, absolute paths, symbolic links in or out, writing through a link, read-only views).
+/// All three engines must refuse the same things with the same messages.
+#[test]
+fn capabilities_confine_programs_to_what_they_are_granted() {
+    let base = std::env::temp_dir().join(format!("trine-caps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let data = base.join("data");
+    std::fs::create_dir_all(data.join("sub")).unwrap();
+    std::fs::write(data.join("a.txt"), "hello").unwrap();
+    std::fs::write(base.join("secret.txt"), "secret").unwrap();
+    if !symlink(&base.join("secret.txt"), &data.join("out_link"), false) || !symlink(&base, &data.join("sub/up"), true) {
+        eprintln!("skipped: this account can't make symbolic links (Windows needs Developer Mode)");
+        return;
+    }
+    let prog = base.join("p.tr");
+    std::fs::write(
+        &prog,
+        r#"fn show(r):
+  match r:
+    Ok(x) => print(x)
+    Err(e) => print("error: " + e)
+
+fn main(sys):
+  print(args(sys))
+  show(env(sys, "TRINE_CAPS_TEST"))
+  show(env(sys, "HOME"))
+  match dir(sys, "data"):
+    Err(e) => print("error: " + e)
+    Ok(d) =>
+      show(read_file(d, "a.txt"))
+      for name in ["../secret.txt", "/etc/passwd", "out_link", "sub/up/secret.txt", "sub/../../secret.txt", "missing", "sub"]:
+        show(read_file(d, name))
+      for name in ["../x.txt", "out_link", "sub/up/x.txt", "..", "new.txt", "sub/new.txt"]:
+        match write_file(d, name, "pwned"):
+          Ok(u) => print("wrote " + name)
+          Err(e) => print("error: " + e)
+      match write_file(readonly(d), "ro.txt", "x"):
+        Ok(u) => print("wrote ro.txt")
+        Err(e) => print("error: " + e)
+      match subdir(d, "sub"):
+        Ok(s) =>
+          print(s)
+          show(read_file(s, "../a.txt"))
+        Err(e) => print("error: " + e)
+      match subdir(d, "sub/up"):
+        Ok(s) => print("escaped via subdir")
+        Err(e) => print("error: " + e)
+      match list_dir(d):
+        Ok(xs) => print(xs)
+        Err(e) => print("error: " + e)
+  match dir(sys, "."):
+    Ok(d) => print("got the parent")
+    Err(e) => print("error: " + e)
+"#,
+    )
+    .unwrap();
+    let expected = r#"["x", "--allow-read=nope"]
+granted
+error: no permission to read $HOME (run with --allow-env=HOME)
+hello
+error: '../secret.txt' is outside the directory
+error: '/etc/passwd' is outside the directory
+error: 'out_link' is outside the directory
+error: 'sub/up/secret.txt' is outside the directory
+error: 'sub/../../secret.txt' is outside the directory
+error: 'missing' doesn't exist
+error: 'sub' is a directory
+error: '../x.txt' is outside the directory
+error: 'out_link' is outside the directory
+error: 'sub/up/x.txt' is outside the directory
+error: '..' is outside the directory
+wrote new.txt
+wrote sub/new.txt
+error: can't write 'ro.txt': the directory is read-only
+<dir data/sub>
+error: '../a.txt' is outside the directory
+error: 'sub/up' is outside the directory
+["a.txt", "new.txt", "out_link", "sub"]
+error: no permission for '.' (run with --allow-read=. or --allow-write=.)
+"#;
+    for engine in ["--interp", "--vm", "--native"] {
+        let _ = std::fs::remove_file(data.join("new.txt"));
+        let _ = std::fs::remove_file(data.join("sub/new.txt"));
+        let out = Command::new(env!("CARGO_BIN_EXE_trine"))
+            .current_dir(&base)
+            .args(["run", "p.tr", engine, "--allow-write=data", "--allow-env=TRINE_CAPS_TEST", "--", "x", "--allow-read=nope"])
+            .env("TRINE_CAPS_TEST", "granted")
+            .env("TRINE_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{}: {}", engine, String::from_utf8_lossy(&out.stderr));
+        assert_eq!(std::fs::read_to_string(base.join("secret.txt")).unwrap(), "secret", "{}", engine);
+        assert!(!base.join("x.txt").exists(), "{} escaped", engine);
+    }
+    // the cached path must pass grants and arguments to the native executable too
+    for _ in 0..2 {
+        let _ = std::fs::remove_file(data.join("new.txt"));
+        let _ = std::fs::remove_file(data.join("sub/new.txt"));
+        let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&base).args(["run", "p.tr", "--allow-write=data", "--allow-env=TRINE_CAPS_TEST", "--", "x", "--allow-read=nope"]).env("TRINE_CAPS_TEST", "granted").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+        wait_for_cache(&base);
+    }
+    // a type error: authority can't be conjured
+    std::fs::write(&prog, "fn helper():\n  args(1)\n\nfn main():\n  print(helper())\n").unwrap();
+    let (ok, _, stderr) = trine(&["check", prog.to_str().unwrap()]);
+    assert!(!ok && stderr.contains("expected Sys, found Int"), "{}", stderr);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Roadmap #44: every corpus error has a stable code in `--json` output, and `trine fix --apply`
+/// repairs exactly the ones with a mechanical fix (the rest need a decision about intent).
+#[test]
+fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
+    let expected: &[(&str, &str, bool)] = &[
+        ("bounds", "index-out-of-bounds", false),
+        ("generic_arity", "type-arity", true),
+        ("generic_mismatch", "type-mismatch", false),
+        ("generic_unknown_param", "unknown-type-variable", true),
+        ("immutable", "immutable", true),
+        ("map_float_key", "not-a-key", false),
+        ("map_in_int", "bad-in", false),
+        ("map_missing_key", "missing-key", false),
+        ("map_remove_ambiguous", "ambiguous-collection", true),
+        ("map_wrong_key", "type-mismatch", false),
+        ("mismatch", "type-mismatch", false),
+        ("non_exhaustive", "non-exhaustive", true),
+        ("off_by_one", "index-out-of-bounds", false),
+        ("ord_on_list", "not-comparable", false),
+        ("overflow", "overflow", false),
+        ("record_ambiguous", "ambiguous-field", true),
+        ("record_missing_arg", "missing-field", true),
+        ("record_named_fn_args", "named-args-on-function", true),
+        ("record_no_field", "no-such-field", true),
+        ("record_partial_field", "partial-field", false),
+        ("record_wrong_update", "field-type", false),
+        ("set_fn_element", "not-a-key", false),
+        ("trait_ambiguous", "missing-impl", true),
+        ("trait_missing_impl", "missing-impl", true),
+        ("trait_missing_method", "missing-method", true),
+        ("trait_missing_where", "missing-where", true),
+        ("trait_not_general", "impl-not-general", false),
+        ("try_error_types", "try-error-type", true),
+        ("try_not_option", "try-not-option", true),
+        ("try_wrong_return", "try-return-type", true),
+        ("typo", "unknown-name", true),
+    ];
+    let dir = std::env::temp_dir().join(format!("trine-fix-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let corpus = std::fs::read_dir("tests/errors").unwrap().filter(|e| e.as_ref().unwrap().path().extension().map_or(false, |x| x == "tr")).count();
+    assert_eq!(corpus, expected.len(), "a new error test needs an entry here");
+    for (name, code, fixable) in expected {
+        let src = format!("tests/errors/{}.tr", name);
+        let (ok, _, stderr) = trine(&["run", &src, "--interp", "--json"]);
+        assert!(!ok);
+        let line = stderr.lines().find(|l| l.starts_with('{')).unwrap_or_else(|| panic!("{}: no JSON in {}", name, stderr));
+        assert!(line.contains(&format!("\"code\":\"{}\"", code)), "{}: {}", name, line);
+        assert!(line.contains("\"line\":") && line.contains("\"fixes\":["), "{}", line);
+        // repair a copy with the fixes alone
+        let copy = dir.join(format!("{}.tr", name));
+        std::fs::copy(&src, &copy).unwrap();
+        let (_, stdout, _) = trine(&["fix", copy.to_str().unwrap(), "--apply"]);
+        let checks = stdout.contains("checks");
+        assert_eq!(checks, *fixable || code.contains("bounds") || *code == "overflow" || *code == "missing-key", "{}: {}", name, stdout);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The language card's examples compile, run, and print what the card says.
+#[test]
+fn language_card_examples_run() {
+    let card = std::fs::read_to_string("docs/CARD.md").unwrap();
+    let mut blocks = Vec::new();
+    let mut rest = card.as_str();
+    while let Some(i) = rest.find("```") {
+        let after = &rest[i + 3..];
+        let nl = after.find('\n').unwrap();
+        let kind = after[..nl].trim().to_string();
+        let body_end = after[nl + 1..].find("```").unwrap();
+        blocks.push((kind, after[nl + 1..nl + 1 + body_end].to_string()));
+        rest = &after[nl + 1 + body_end + 3..];
+    }
+    let dir = std::env::temp_dir().join(format!("trine-card-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ran = 0;
+    for (i, (kind, body)) in blocks.iter().enumerate() {
+        if kind != "trine" {
+            continue;
+        }
+        let f = dir.join(format!("b{}.tr", i));
+        std::fs::write(&f, body).unwrap();
+        let (ok, stdout, stderr) = trine(&["run", f.to_str().unwrap(), "--interp"]);
+        assert!(ok, "card block {}: {}", i, stderr);
+        let (k2, want) = &blocks[i + 1];
+        assert_eq!(k2, "output");
+        assert_eq!(&stdout, want, "card block {}", i);
+        ran += 1;
+    }
+    assert!(ran >= 3);
+    // under 4k tokens: roughly 4 characters per token
+    assert!(card.len() < 16000, "the card is {} bytes; keep it under ~4k tokens", card.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Roadmap #34: the formatter. Every Trine file in the repository is already formatted;
+/// messy code gets the canonical layout; formatting never changes tokens and is stable
+/// (checked inside `fmt` itself, here on generated programs too).
+#[test]
+fn formatter_is_canonical_stable_and_meaning_preserving() {
+    for dir in ["examples", "bench", "bench/v1", "tests/errors"] {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().map_or(false, |x| x == "tr") {
+                let (ok, _, stderr) = trine(&["fmt", p.to_str().unwrap(), "--check"]);
+                assert!(ok, "{}", stderr);
+            }
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("trine-fmt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let messy = dir.join("messy.tr");
+    std::fs::write(&messy, "type Shape=|Circle(r:Float)\n   |Rect( w : Float,h:Float )\nfn area( s ) :\n    match s :\n        Circle(r)=>3.0*r*r   # circle\n        Rect(w,h) =>w*h\nfn main():\n    let xs=[ 1,-2 , 3 ]\n    var t=0\n\n\n\n    for x in xs :\n        t = t+x*-1\n    print( t , area(Circle(2.0)) , -t)\n    let f=fn( a )=>a+1\n    if t>0 and not (t==3) : print(f(1)) else : print(xs[0]-1)\n    print({\"a\":1, \"b\":-2})\n").unwrap();
+    let (ok, out, stderr) = trine(&["fmt", messy.to_str().unwrap(), "--stdout"]);
+    assert!(ok, "{}", stderr);
+    assert_eq!(out, "type Shape = | Circle(r: Float)\n  | Rect(w: Float, h: Float)\n\nfn area(s):\n  match s:\n    Circle(r) => 3.0 * r * r  # circle\n    Rect(w, h) => w * h\n\nfn main():\n  let xs = [1, -2, 3]\n  var t = 0\n\n  for x in xs:\n    t = t + x * -1\n  print(t, area(Circle(2.0)), -t)\n  let f = fn(a) => a + 1\n  if t > 0 and not (t == 3): print(f(1)) else: print(xs[0] - 1)\n  print({\"a\": 1, \"b\": -2})\n");
+    // generated programs: fmt checks token equality and stability internally
+    for seed in 1..80 {
+        let (_, prog, _) = trine(&["fuzz", "--show", &seed.to_string()]);
+        let f = dir.join("g.tr");
+        std::fs::write(&f, prog).unwrap();
+        let (ok, _, stderr) = trine(&["fmt", f.to_str().unwrap()]);
+        assert!(ok, "seed {}: {}", seed, stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Roadmap #34: lint warnings carry codes and fixes; `trine fix --apply` applies them.
+#[test]
+fn lint_warnings_have_codes_and_fixes() {
+    let dir = std::env::temp_dir().join(format!("trine-lint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("l.tr");
+    std::fs::write(&f, "fn helper(x): x + 1\n\nfn fact(n): if n < 2: 1 else: n * fact(n - 1)\n\nfn main():\n  var total = 0\n  var n = 5\n  let unused = n * 2\n  for i in range(n):\n    total = total + i\n  print(total + fact(3))\n").unwrap();
+    let p = f.to_str().unwrap();
+    let (_, _, stderr) = trine(&["lint", p, "--json"]);
+    let codes: Vec<&str> = stderr.lines().filter_map(|l| l.split("\"code\":\"").nth(1)).map(|r| r.split('"').next().unwrap()).collect();
+    assert_eq!(codes, ["unused-function", "var-never-reassigned", "unused-variable"], "{}", stderr);
+    assert!(stderr.contains("\"severity\":\"warning\""));
+    let (ok, out, _) = trine(&["fix", p, "--apply"]);
+    assert!(ok, "{}", out);
+    let fixed = std::fs::read_to_string(&f).unwrap();
+    assert!(fixed.contains("let n = 5") && fixed.contains("let _unused") && fixed.contains("var total"), "{}", fixed);
+    // the recursive `fact` is used by main; `helper` stays (no automatic fix for an unused function)
+    let (_, _, stderr) = trine(&["lint", p]);
+    assert_eq!(stderr.matches("warning").count(), 1, "{}", stderr);
+    let (ok, doc, _) = trine(&["doc", p]);
+    assert!(ok && doc.contains("`fact : (Int) -> Int`"), "{}", doc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Roadmap S4: resource limits. Steps (calls + loop iterations) are counted identically by all
+/// three engines, so a program stops at the same point everywhere; output and time limits stop
+/// runaway programs; the memory limit is enforced by native code.
+#[test]
+fn resource_limits_stop_runaway_programs() {
+    let dir = std::env::temp_dir().join(format!("trine-limits-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "trait Sz:\n  fn sz(self) -> Int\n\nimpl Sz for Int:\n  fn sz(self) -> Int: self\n\nfn fib(n): if n < 2: n else: fib(n - 1) + fib(n - 2)\n\nfn twice(f, x): f(f(x))\n\nfn main():\n  var k = 0\n  for i in range(30):\n    print(str(i) + \" \" + str(fib(i % 12) + twice(fn(y) => y + 1, i) + sz(i)))\n    for j in [1, 2]:\n      k = k + j\n  var w = 0\n  while w < 3:\n    w = w + 1\n  print(k + w)\n").unwrap();
+    let ps = p.to_str().unwrap();
+    // every engine needs exactly the same number of steps
+    let mut needed = Vec::new();
+    for engine in ["--interp", "--vm", "--native"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", ps, engine, "--max-steps=1000000000"]).env("TRINE_NO_CACHE", "1").env("TRINE_REPORT_STEPS", "1").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        let n: u64 = err.lines().find_map(|l| l.strip_prefix("steps: ")).unwrap_or_else(|| panic!("{}: {}", engine, err)).parse().unwrap();
+        needed.push(n);
+    }
+    assert!(needed.iter().all(|n| *n == needed[0]), "step counts differ: {:?}", needed);
+    // one step short: every engine stops after printing the same lines
+    let short = format!("--max-steps={}", needed[0] - 1);
+    let mut outs = Vec::new();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", ps, engine, &short]);
+        assert!(!ok && err.contains("step limit reached"), "{}: {}", engine, err);
+        outs.push(out);
+    }
+    assert!(outs.iter().all(|o| *o == outs[0]) && outs[0].lines().count() == 30, "{:?}", outs);
+    let (ok, _, _) = trine(&["run", ps, "--native", &format!("--max-steps={}", needed[0])]);
+    assert!(ok);
+    // output limit: same lines everywhere
+    let mut outs = Vec::new();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", ps, engine, "--max-output=40"]);
+        assert!(!ok && err.contains("output limit reached (--max-output=40)"), "{}: {}", engine, err);
+        assert!(out.len() <= 40);
+        outs.push(out);
+    }
+    assert!(outs.iter().all(|o| *o == outs[0]), "{:?}", outs);
+    // time limit on an endless loop
+    let spin = dir.join("spin.tr");
+    std::fs::write(&spin, "fn main():\n  var i = 0\n  while i >= 0:\n    i = (i + 1) % 1000\n  print(i)\n").unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let t = std::time::Instant::now();
+        let (ok, _, err) = trine(&["run", spin.to_str().unwrap(), engine, "--max-time=0.5"]);
+        assert!(!ok && err.contains("time limit reached"), "{}: {}", engine, err);
+        assert!(t.elapsed().as_secs_f64() < 8.0, "{} took {:?}", engine, t.elapsed());
+    }
+    // memory limit: native only
+    let hog = dir.join("hog.tr");
+    std::fs::write(&hog, "fn main():\n  var xs = []\n  var i = 0\n  while i < 1000000000:\n    xs = push(xs, \"item number \" + str(i))\n    i = i + 1\n  print(len(xs))\n").unwrap();
+    let (ok, _, err) = trine(&["run", hog.to_str().unwrap(), "--native", "--max-mem=64M"]);
+    assert!(!ok && err.contains("memory limit reached"), "{}", err);
+    let (ok, _, err) = trine(&["run", hog.to_str().unwrap(), "--interp", "--max-mem=64M"]);
+    assert!(!ok && err.contains("enforced by native code"), "{}", err);
+    // an executable built without step counting refuses --max-steps instead of ignoring it
+    let exe = dir.join("p.exe");
+    let (ok, _, _) = trine(&["build", ps, "-o", exe.to_str().unwrap()]);
+    assert!(ok);
+    let out = Command::new(&exe).arg("--max-steps=10").output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("built without step counting"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Roadmap #31: the REPL shows definitions' types and expressions' values and types, keeps a
+/// session, and rejects (without keeping) input that doesn't check or fails at run time.
+#[test]
+fn repl_session_shows_types_and_values() {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_trine")).arg("repl").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let script = "1 + 2\nfn sq(x): x * x\n\nsq(7)\nlet xs = [1, 2, 3]\nvar total = 0\nfor x in xs:\n  total = total + sq(x)\n\ntotal\nf\"total is {total}\"\nprint(\"hi\")\nnope + 1\nxs[10]\ntotal + 1\n:type sq\n:quit\n";
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout,
+        "3 : Int\nsq : (a) -> a where a: Num\n49 : Int\n14 : Int\n\"total is 14\" : Str\nhi\n<repl>:1:1: type error: unknown name `nope` — did you mean `None`?\n   1 | nope + 1\n       ^\n<repl>:1:4: runtime error: index 10 is out of bounds for a list of length 3\n   1 | xs[10]\n          ^\n15 : Int\n(a) -> a where a: Num\n"
+    );
+}
+
+/// Roadmap #18a/b: modules. Imports merge into one program (all engines agree), only `pub` names
+/// are visible, errors point into the right file, cycles are reported, and the run cache notices
+/// a change in an imported file.
+#[test]
+fn modules_import_pub_names_and_report_errors_in_the_right_file() {
+    let dir = std::env::temp_dir().join(format!("trine-mods-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("lib/shapes.tr"), "pub type Shape =\n  | Sq(s: Int)\n  | Re(w: Int, h: Int)\n\nfn sq(x): x * x\n\npub fn area(s):\n  match s:\n    Sq(a) => sq(a)\n    Re(w, h) => w * h\n").unwrap();
+    std::fs::write(dir.join("util.tr"), "import \"lib/shapes.tr\" as sh\n\npub fn total(xs):\n  var t = 0\n  for x in xs:\n    t = t + sh.area(x)\n  t\n").unwrap();
+    std::fs::write(dir.join("main.tr"), "import \"lib/shapes.tr\" as sh\nimport \"util.tr\"\n\nfn main():\n  let xs = [sh.Sq(3), sh.Re(w: 2, h: 5)]\n  print(util.total(xs))\n  match xs[0]:\n    sh.Sq(a) => print(a)\n    _ => print(0)\n  print(xs[1])\n").unwrap();
+    let main = dir.join("main.tr");
+    let m = main.to_str().unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", m, engine]);
+        assert!(ok, "{}: {}", engine, err);
+        assert_eq!(out, "19\n3\nRe(2, 5)\n", "{}", engine);
+    }
+    let (_, out, _) = trine(&["check", m]);
+    assert!(out.contains("util.total  : (a) -> Int where a: Iter[shapes.Shape]"), "{}", out);
+    // private names stay private; errors point into the file they're in
+    let e1 = dir.join("e1.tr");
+    std::fs::write(&e1, "import \"lib/shapes.tr\" as sh\n\nfn main():\n  print(sh.sq(2))\n").unwrap();
+    let (ok, _, err) = trine(&["run", e1.to_str().unwrap()]);
+    assert!(!ok && err.contains("`sq` is private to lib/shapes.tr"), "{}", err);
+    std::fs::write(dir.join("bad.tr"), "pub fn f(): 1 + \"s\"\n").unwrap();
+    let e2 = dir.join("e2.tr");
+    std::fs::write(&e2, "import \"bad.tr\"\n\nfn main():\n  print(bad.f())\n").unwrap();
+    let (ok, _, err) = trine(&["run", e2.to_str().unwrap()]);
+    assert!(!ok && err.contains("bad.tr:1:") && err.contains("1 + \"s\""), "{}", err);
+    std::fs::write(dir.join("c1.tr"), "import \"c2.tr\"\n\npub fn f(): 1\n").unwrap();
+    std::fs::write(dir.join("c2.tr"), "import \"c1.tr\"\n\npub fn g(): 2\n").unwrap();
+    let e3 = dir.join("e3.tr");
+    std::fs::write(&e3, "import \"c1.tr\"\n\nfn main():\n  print(c1.f())\n").unwrap();
+    let (ok, _, err) = trine(&["run", e3.to_str().unwrap()]);
+    assert!(!ok && err.contains("import cycle"), "{}", err);
+    // the cached native build is rebuilt when an imported file changes
+    let run = || Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "main.tr"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "19\n3\nRe(2, 5)\n");
+    wait_for_cache(&dir);
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "19\n3\nRe(2, 5)\n");
+    std::fs::write(dir.join("lib/shapes.tr"), std::fs::read_to_string(dir.join("lib/shapes.tr")).unwrap().replace("Sq(a) => sq(a)", "Sq(a) => sq(a) + 100")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "119\n3\nRe(2, 5)\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Roadmap #35a/#47a-c: local packages from trine.toml, per-module capability reports, the clock
+/// and the pure random generator (same sequence in every engine).
+#[test]
+fn packages_caps_per_module_clock_and_random() {
+    let dir = std::env::temp_dir().join(format!("trine-pkg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("geo")).unwrap();
+    std::fs::create_dir_all(dir.join("app/src")).unwrap();
+    std::fs::write(dir.join("geo/lib.tr"), "pub fn area(w, h): w * h\n\npub fn read(d: Dir) -> Str:\n  match read_file(d, \"x\"):\n    Ok(t) => t\n    Err(e) => e\n").unwrap();
+    std::fs::write(dir.join("app/trine.toml"), "[package]\nname = \"app\"\n\n[dependencies]\ngeo = { path = \"../geo\" }\n").unwrap();
+    let main = dir.join("app/src/main.tr");
+    std::fs::write(&main, "import \"geo\"\n\nfn rolls(s0, n):\n  var s = s0\n  var out = []\n  for i in range(n):\n    s = random(s)\n    out = push(out, random_below(s, 6) + 1)\n  out\n\nfn main(sys):\n  print(geo.area(3, 4))\n  print(rolls(42, 10))\n  print(now(sys) > 1700000000.0)\n  print(len(rolls(seed(sys), 3)))\n").unwrap();
+    let m = main.to_str().unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", m, engine]);
+        assert!(ok, "{}: {}", engine, err);
+        assert_eq!(out, "12\n[2, 3, 3, 4, 3, 3, 6, 2, 5, 1]\ntrue\n3\n", "{}", engine);
+    }
+    let (_, out, _) = trine(&["caps", m]);
+    assert!(out.contains("modules (a module can only use the authority passed to it") && out.contains("geo: given a Dir: read"), "{}", out);
+    std::fs::write(&main, "import \"nope\"\n\nfn main():\n  print(1)\n").unwrap();
+    let (ok, _, err) = trine(&["run", m]);
+    assert!(!ok && err.contains("unknown package `nope`"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn par_map_matches_map_on_every_engine() {
+    let dir = std::env::temp_dir().join(format!("trine-parmap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "fn collatz(n: Int) -> Int:\n  var x = n\n  var steps = 0\n  while x != 1:\n    if x % 2 == 0:\n      x = x / 2\n    else:\n      x = 3 * x + 1\n    steps = steps + 1\n  steps\n\nfn main():\n  let ys = par_map(collatz, range(1, 20001))\n  var t = 0\n  for y in ys:\n    t = t + y\n  print(t)\n  print(ys[26])\n  let k = 3\n  print(par_map(fn(x) => x * k, [1, 2, 3]))\n  print(par_map(fn(s) => s + \"!\", [\"a\", \"b\"]))\n  print(par_map(fn(x) => sqrt(x), [1.0, 4.0]))\n").unwrap();
+    let ps = p.to_str().unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", ps, engine]);
+        assert!(ok, "{}: {}", engine, err);
+        assert_eq!(out, "1834634\n111\n[3, 6, 9]\n[\"a!\", \"b!\"]\n[1.0, 2.0]\n", "{}", engine);
+    }
+    // collatz is pure scalar code (may run on threads); main is not
+    let c = dir.join("p.c");
+    let (ok, _, err) = trine(&["build", ps, "-o", dir.join("p").to_str().unwrap(), "--emit-c", c.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let src = std::fs::read_to_string(&c).unwrap();
+    let pure = src.split("static int trine_fn_pure").nth(1).unwrap().split("return 0;").next().unwrap().to_string();
+    assert!(pure.contains("case 0: return 1;"), "{}", pure);
+    // an error inside a worker is reported exactly as in a sequential run: the first failing element
+    let e = dir.join("e.tr");
+    std::fs::write(&e, "fn inv(n: Int) -> Int:\n  1000000 / (n - 3000)\n\nfn main():\n  print(len(par_map(inv, range(1, 10000))))\n").unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, _, err) = trine(&["run", e.to_str().unwrap(), engine]);
+        assert!(!ok && err.contains("e.tr:2:11: runtime error: division by zero"), "{}: {}", engine, err);
+    }
+}
+
+#[test]
+fn one_scalar_field_constructors_need_no_heap_cell() {
+    let dir = std::env::temp_dir().join(format!("trine-imm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = root().join("examples/immediates.tr");
+    let c = dir.join("p.c");
+    let (ok, _, err) = trine(&["build", p.to_str().unwrap(), "-o", dir.join("p").to_str().unwrap(), "--emit-c", c.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let src = std::fs::read_to_string(&c).unwrap();
+    assert!(src.contains("mk_imm("), "Some(Int) should be an immediate");
+    let want = std::fs::read_to_string(root().join("examples/immediates.out")).unwrap();
+    let (ok, out, err) = trine(&["run", p.to_str().unwrap(), "--native"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, want);
+}
+
+#[test]
+fn extern_c_functions_on_numbers() {
+    let dir = std::env::temp_dir().join(format!("trine-ffi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "extern fn hypot(x: Float, y: Float) -> Float\nextern fn ldexp(x: Float, e: Int) -> Float\nextern fn getpid() -> Int\n\nfn main():\n  print(hypot(3.0, 4.0))\n  print(ldexp(1.5, 4))\n  print(getpid() > 0)\n").unwrap();
+    let ps = p.to_str().unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        // pure math runs; anything else needs the grant
+        let (ok, out, err) = trine(&["run", ps, engine]);
+        assert!(!ok && out == "5.0\n24.0\n" && err.contains("calling the C function `getpid` needs permission (run with --allow-c)"), "{}: {} {}", engine, out, err);
+        let (ok, out, err) = trine(&["run", ps, engine, "--allow-c"]);
+        assert!(ok && out == "5.0\n24.0\ntrue\n", "{}: {} {}", engine, out, err);
+    }
+    let (_, out, _) = trine(&["caps", ps]);
+    assert!(out.contains("pure math, always allowed: hypot, ldexp") && out.contains("UNCHECKED, need --allow-c to run: getpid"), "{}", out);
+    // declarations are checked when the program is compiled
+    std::fs::write(&p, "extern fn no_such_fn(x: Int) -> Int\n\nfn main():\n  print(no_such_fn(1))\n").unwrap();
+    let (ok, _, err) = trine(&["check", ps]);
+    assert!(!ok && err.contains("no C function `no_such_fn`"), "{}", err);
+    std::fs::write(&p, "extern fn hypot(x: Str, y: Float) -> Float\n\nfn main():\n  print(1)\n").unwrap();
+    let (ok, _, err) = trine(&["check", ps]);
+    assert!(!ok && err.contains("needs a type: Int, Float or Bool"), "{}", err);
+}
+
+#[test]
+fn python_script_as_a_capability() {
+    if Command::new("python3").arg("-c").arg("pass").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("python3 not available: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-py-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("helper.py"), "print('to stderr')\ndef mean(xs):\n    return sum(xs) / len(xs)\ndef boom():\n    raise ValueError('bad')\n").unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "fn ask(py, f, args):\n  match py_call(py, f, args):\n    Ok(v) => print(v)\n    Err(e) => print(\"error: \" + e)\n\nfn main(sys):\n  match dir(sys, \".\"):\n    Err(e) => print(e)\n    Ok(d) =>\n      match python(d, \"helper.py\"):\n        Err(e) => print(e)\n        Ok(py) =>\n          ask(py, \"mean\", \"[[1, 2, 3, 4]]\")\n          ask(py, \"boom\", \"[]\")\n          ask(py, \"_x\", \"[]\")\n          ask(py, \"mean\", \"[1], \\\"fn\\\": \\\"boom\\\"\")\n      match python(d, \"../helper.py\"):\n        Err(e) => print(e)\n        Ok(_) => print(\"escaped!\")\n").unwrap();
+    let want = "2.5\nerror: ValueError: bad\nerror: NameError: no function '_x' in the script\nerror: JSONDecodeError: Extra data: line 1 column 4 (char 3)\n'../helper.py' doesn't exist\n";
+    for engine in ["--interp", "--vm", "--native"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "p.tr", engine, "--allow-read=.", "--allow-python"]).env("TRINE_NO_CACHE", "1").output().unwrap();
+        let o = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(o, want, "{}: {}", engine, String::from_utf8_lossy(&out.stderr));
+        // without the grant: refused
+        let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "p.tr", engine, "--allow-read=."]).env("TRINE_NO_CACHE", "1").output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("running Python needs permission (run with --allow-python)"), "{}", engine);
+    }
+    let (_, out, _) = trine(&["caps", p.to_str().unwrap()]);
+    assert!(out.contains("ask  : (Py, Str, Str) -> Unit") && out.contains("a running Python script (outside Trine's checks)"), "{}", out);
+}
+
+#[test]
+fn language_server_diagnostics_hover_and_inlay_hints() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("lsp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut inp = p.stdin.take().unwrap();
+    let mut out = BufReader::new(p.stdout.take().unwrap());
+    let mut send = |m: &str| {
+        write!(inp, "Content-Length: {}\r\n\r\n{}", m.len(), m).unwrap();
+        inp.flush().unwrap();
+    };
+    let mut recv = || -> String {
+        let mut n = 0;
+        loop {
+            let mut l = String::new();
+            out.read_line(&mut l).unwrap();
+            let l = l.trim();
+            if l.is_empty() {
+                break;
+            }
+            if let Some(v) = l.strip_prefix("Content-Length:") {
+                n = v.trim().parse().unwrap();
+            }
+        }
+        let mut b = vec![0; n];
+        out.read_exact(&mut b).unwrap();
+        String::from_utf8(b).unwrap()
+    };
+    send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    assert!(recv().contains(r#""hoverProvider":true"#));
+    let text = "fn area(r):\\n  3.0 * r * r\\n\\nfn main():\\n  let a = area(2.0)\\n  print(a)\\n";
+    send(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///tmp/t.tr","text":"{}"}}}}}}"#, text));
+    assert!(recv().contains(r#""diagnostics":[]"#));
+    send(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/t.tr"},"position":{"line":5,"character":8}}}"#);
+    assert!(recv().contains("a : Float"));
+    send(r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"file:///tmp/t.tr"}}}"#);
+    let h = recv();
+    assert!(h.contains(r#""label":": Float""#) && h.contains(r#""label":"(Float) -> Float""#), "{}", h);
+    let bad = text.replace("print(a)", "print(a + true)");
+    send(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"textDocument":{{"uri":"file:///tmp/t.tr"}},"contentChanges":[{{"text":"{}"}}]}}}}"#, bad));
+    let d = recv();
+    assert!(d.contains(r#""severity":1"#) && d.contains(r#""line":5"#), "{}", d);
+    send(r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#);
+    recv();
+    send(r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    assert!(p.wait().unwrap().success());
+}
+
+#[test]
+fn generators_are_checked_with_yields_in_the_signature() {
+    let dir = std::env::temp_dir().join(format!("trine-gen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    let ps = p.to_str().unwrap();
+    std::fs::write(&p, "fn evens(n: Int) yields Int:\n  for i in range(n):\n    if i % 2 == 0:\n      yield i\n\nfn tens(xs) yields Int:\n  for x in xs:\n    yield x * 10\n\nfn main():\n  for e in evens(10):\n    print(e)\n").unwrap();
+    let (ok, out, err) = trine(&["check", ps]);
+    assert!(ok && out.contains("evens : (Int) -> Gen[Int]") && out.contains("tens  : (a) -> Gen[Int] where a: Iter[Int]"), "{} {}", out, err);
+    let (ok, out, err) = trine(&["run", ps]);
+    assert!(ok && out == "0\n2\n4\n6\n8\n", "{} {}", out, err);
+    for engine in ["--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", ps, engine]);
+        assert!(ok && out == "0\n2\n4\n6\n8\n", "{}: {} {}", engine, out, err);
+    }
+    for (src, want) in [
+        ("fn f():\n  yield 1\n\nfn main():\n  f()\n", "`yield` is only allowed in a generator: declare the function with `yields Int`"),
+        ("fn f(n) yields Int:\n  yield \"x\"\n\nfn main():\n  print(1)\n", "expected Int, found Str"),
+        ("fn f(n) yields Int:\n  yield 1\n\nfn main():\n  print(f(1) + 1)\n", "expected Gen[Int], found Int"),
+        ("fn f(n) -> Int yields Int:\n  yield 1\n  3\n\nfn main():\n  print(1)\n", "can't return a value"),
+        ("fn f(n) yields Int:\n  let g = fn(x) => x\n  yield 1\n\nfn main():\n  for i in f(3):\n    print(i)\n", ""),
+    ] {
+        std::fs::write(&p, src).unwrap();
+        let (ok, _, err) = trine(&["check", ps]);
+        if want.is_empty() {
+            assert!(ok, "{}", err);
+        } else {
+            assert!(!ok && err.contains(want), "{}: {}", src, err);
+        }
+    }
+    // the fix for a stray `yield` is certain: declare the generator
+    std::fs::write(&p, "fn f(n):\n  yield n + 1\n\nfn main():\n  for x in f(1):\n    print(x)\n").unwrap();
+    let (ok, _, err) = trine(&["fix", ps, "--apply"]);
+    assert!(ok, "{}", err);
+    assert!(std::fs::read_to_string(&p).unwrap().starts_with("fn f(n) yields Int:\n"));
+}
+
+#[test]
+fn self_hosted_lexer_matches_the_rust_lexer() {
+    let dir = std::env::temp_dir().join(format!("trine-selflex-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // every example, plus inputs that exercise each error and corner of the lexer
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root().join("examples")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map_or(false, |x| x == "tr")).collect();
+    let corners = [
+        "fn f():\n\tx\n", "fn f():\n    x\n  y\n", "let x = 99999999999999999999\n", "let s = \"a\\qb\"\n",
+        "let s = f\"a {x:.2} {{b}} {y} {\"q}\"}\"\n", "let s = \"abc\n", "fn f():\r\n  1_000.5 + 2_0\r\n", "let s = f\"{}\"\n",
+        "let s = f\"a } b\"\n", "let s = f\"a {x\"\n", "x = (1,\n  2)\ny = 3)\nz\n", "let é = \"ü→\" # c\nlet x = 3 ! 4\n",
+        "let s = f\"\\z\"\n", "let s = f\"{x:.}{y:.99999999999}\"\n", "", "\n\n  # only comment\n", "if a:\n  if b:\n    c\nd\n",
+    ];
+    for (k, c) in corners.iter().enumerate() {
+        let p = dir.join(format!("c{}.tr", k));
+        std::fs::write(&p, c).unwrap();
+        files.push(p);
+    }
+    files.push(root().join("selfhost/lexer.tr"));
+    let lexer = root().join("selfhost/lexer.tr");
+    for f in &files {
+        let d = f.parent().unwrap().to_str().unwrap();
+        let (_, want, _) = trine(&["tokens", f.to_str().unwrap()]);
+        let (ok, got, err) = trine(&["run", lexer.to_str().unwrap(), &format!("--allow-read={}", d), "--", d, f.file_name().unwrap().to_str().unwrap()]);
+        assert!(ok, "{}: {}", f.display(), err);
+        assert!(got == want, "{}: the self-hosted lexer differs\n--- rust\n{}\n--- trine\n{}", f.display(), want, got);
+    }
+}
+
+#[test]
+fn spec_lists_every_keyword_and_builtin() {
+    let spec = std::fs::read_to_string(root().join("docs/SPEC.md")).unwrap();
+    let words: std::collections::HashSet<&str> = spec.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+    // built-in functions: the checker's table
+    let types = std::fs::read_to_string(root().join("src/types.rs")).unwrap();
+    let table = types.split("const BUILTINS: &[&str] = &[").nth(1).unwrap().split("];").next().unwrap();
+    let builtins: Vec<&str> = table.split(',').map(|s| s.trim().trim_matches('"')).filter(|s| !s.is_empty()).collect();
+    assert!(builtins.len() > 50);
+    // keywords: the lexer's table
+    let lexer = std::fs::read_to_string(root().join("src/lexer.rs")).unwrap();
+    let keywords: Vec<&str> = lexer.lines().filter_map(|l| l.trim().strip_prefix('"')).filter(|l| l.contains("\" => Tok::")).map(|l| l.split('"').next().unwrap()).collect();
+    assert!(keywords.len() > 20);
+    let missing: Vec<&&str> = builtins.iter().chain(&keywords).filter(|w| !words.contains(**w)).collect();
+    assert!(missing.is_empty(), "docs/SPEC.md doesn't mention: {:?}", missing);
+    for op in ["->", "=>", "==", "!=", "<=", ">=", "%", "?"] {
+        assert!(spec.contains(&format!("'{}'", op)) || spec.contains(&format!(" {} ", op)), "operator {} missing", op);
+    }
+}
+
+#[test]
+fn docs_site_builds_without_dead_links() {
+    if Command::new("python3").arg("-c").arg("pass").output().map(|o| !o.status.success()).unwrap_or(true) {
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("trine-site-{}", std::process::id()));
+    let r = Command::new("python3").arg(root().join("tools/site.py")).arg(&out).output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(index.contains("href=\"spec.html\"") && index.contains("href=\"card.html\""));
+}
+
+#[test]
+fn generators_run_in_the_interpreter() {
+    // interleaving with the loop body, nesting, recursion, infinite generators left by `return`,
+    // a generator's own `return`, re-iterating a generator value, errors and step limits
+    for name in ["basics", "tree", "more"] {
+        let p = root().join(format!("examples/generators_{}.tr", name));
+        let want = std::fs::read_to_string(p.with_extension("out")).unwrap();
+        for engine in [&[][..], &["--interp"][..], &["--vm"][..], &["--native"][..]] {
+            let mut a = vec!["run", p.to_str().unwrap()];
+            a.extend_from_slice(engine);
+            let (ok, out, err) = trine(&a);
+            assert!(ok, "{}: {}", name, err);
+            assert_eq!(out, want, "{}", name);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("trine-gen2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "fn bad(n: Int) yields Int:\n  yield 1\n  yield 10 / n\n\nfn main():\n  for x in bad(0):\n    print(x)\n").unwrap();
+    let (ok, out, err) = trine(&["run", p.to_str().unwrap()]);
+    assert!(!ok && out == "1\n" && err.contains("p.tr:3:12: runtime error: division by zero"), "{} {}", out, err);
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p.to_str().unwrap(), engine]);
+        assert!(!ok && out == "1\n" && err.contains("p.tr:3:12: runtime error: division by zero"), "{}: {} {}", engine, out, err);
+    }
+    // the same step count, and the same place when the limit is reached, on every engine
+    let t = root().join("examples/generators_tree.tr");
+    for n in [31, 48, 50] {
+        let mut msgs = vec![];
+        for engine in ["--interp", "--vm", "--native"] {
+            let (ok, _, err) = trine(&["run", t.to_str().unwrap(), engine, &format!("--max-steps={}", n)]);
+            assert!(!ok && err.contains("step limit reached"), "{}", err);
+            msgs.push(err);
+        }
+        assert!(msgs[0] == msgs[1] && msgs[1] == msgs[2], "{:?}", msgs);
+    }
+    // an inlinable generator compiles to a plain loop: no closure, no state list
+    let ir = trine(&["ir", root().join("examples/generators_more.tr").to_str().unwrap()]).1;
+    assert!(!ir.contains("find_word$for") && !ir.contains("first_fib_over$for"), "{}", ir);
+    // a generator stored in a variable, or passed in, takes the general path
+    assert!(ir.contains("count$for") && ir.contains("main$for"), "{}", ir);
+}
+
+#[test]
+fn loops_accept_anything_iterable() {
+    // an unannotated parameter that is only looped over takes a List, Map, Set or generator,
+    // compiled per type when specialization knows it and decided at run time otherwise
+    let dir = std::env::temp_dir().join(format!("trine-iter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "fn upto(n: Int) yields Int:\n  var i = 0\n  while i < n:\n    yield i\n    i = i + 1\n\nfn total(g):\n  var t = 0\n  for x in g:\n    t = t + x\n  t\n\nfn main():\n  print(total([1, 2, 3]))\n  print(total(upto(5)))\n  print(total({10: \"a\", 20: \"b\"}))\n  print(total(set([7, 7, 8])))\n  let f = total\n  print(f(upto(3)))\n").unwrap();
+    let ps = p.to_str().unwrap();
+    let (ok, out, _) = trine(&["check", ps]);
+    assert!(ok && out.contains("total : (a) -> Int where a: Iter[Int]"), "{}", out);
+    for engine in ["--interp", "--vm", "--native"] {
+        for spec in [false, true] {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+            c.args(["run", ps, engine]).env("TRINE_NO_CACHE", "1");
+            if spec {
+                c.env("TRINE_NO_SPECIALIZE", "1");
+            }
+            let o = c.output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "6\n10\n30\n15\n3\n", "{} specialize={}: {}", engine, !spec, String::from_utf8_lossy(&o.stderr));
+        }
+    }
+    std::fs::write(&p, "fn total(g):\n  var t = 0\n  for x in g:\n    t = t + x\n  t\n\nfn main():\n  print(total(5))\n").unwrap();
+    let (ok, _, err) = trine(&["check", ps]);
+    assert!(!ok && err.contains("can loop over a List, Map, Set or generator, found Int"), "{}", err);
+}
+
+#[test]
+fn language_server_goes_to_definitions() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("lsp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut inp = p.stdin.take().unwrap();
+    let mut out = BufReader::new(p.stdout.take().unwrap());
+    let mut send = |m: &str| {
+        write!(inp, "Content-Length: {}\r\n\r\n{}", m.len(), m).unwrap();
+        inp.flush().unwrap();
+    };
+    let mut recv = || -> String {
+        let mut n = 0;
+        loop {
+            let mut l = String::new();
+            out.read_line(&mut l).unwrap();
+            let l = l.trim();
+            if l.is_empty() {
+                break;
+            }
+            if let Some(v) = l.strip_prefix("Content-Length:") {
+                n = v.trim().parse().unwrap();
+            }
+        }
+        let mut b = vec![0; n];
+        out.read_exact(&mut b).unwrap();
+        String::from_utf8(b).unwrap()
+    };
+    send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    assert!(recv().contains(r#""definitionProvider":true"#));
+    let path = std::fs::canonicalize(root().join("examples/modules_demo.tr")).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let esc = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    let uri = format!("file://{}", path.display());
+    send(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","text":"{}"}}}}}}"#, uri, esc));
+    assert!(recv().contains(r#""diagnostics":[]"#));
+    let lines: Vec<&str> = text.lines().collect();
+    // (line, word on it) -> (file suffix, line, column), all 1-based
+    for (line, word, file, want_line, want_col) in [
+        (17, "total", "modules/geometry.tr", 23, 8),
+        (16, "Circle", "modules/geometry.tr", 4, 5),
+        (10, "Shape", "modules/geometry.tr", 3, 10),
+        (21, "label", "modules_demo.tr", 10, 4),
+        (20, "shapes", "modules_demo.tr", 16, 7),
+        (11, "s", "modules_demo.tr", 10, 10),
+    ] {
+        let ch = lines[line - 1].find(word).unwrap() + 1;
+        send(&format!(r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"{}"}},"position":{{"line":{},"character":{}}}}}}}"#, uri, line - 1, ch));
+        let r = recv();
+        let want = format!(r#""start":{{"line":{},"character":{}}}"#, want_line - 1, want_col - 1);
+        assert!(r.contains(file) && r.contains(&want), "{} on line {}: {}", word, line, r);
+    }
+    send(r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#);
+    recv();
+    send(r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    assert!(p.wait().unwrap().success());
+}
+
+#[test]
+fn all_float_records_are_c_structs() {
+    // raytrace's Vec3 is passed and returned by value as a struct; the output is the same with
+    // the representation switched off
+    let dir = std::env::temp_dir().join(format!("trine-structs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = root().join("examples/raytrace.tr");
+    let c = dir.join("rt.c");
+    let (ok, _, err) = trine(&["build", p.to_str().unwrap(), "-o", dir.join("rt").to_str().unwrap(), "--emit-c", c.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let src = std::fs::read_to_string(&c).unwrap();
+    assert!(src.contains("typedef struct { double f[3]; } TR0;") && src.contains("static TR0 f3(int64_t dp, TR0 s0, TR0 s1);"), "add(a, b) should take and return structs");
+    let want = std::fs::read_to_string(root().join("examples/raytrace.out")).unwrap();
+    for off in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_trine"));
+        cmd.args(["run", p.to_str().unwrap(), "--native"]).env("TRINE_NO_CACHE", "1");
+        if off {
+            cmd.env("TRINE_NO_STRUCTS", "1");
+        }
+        let o = cmd.output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want);
+    }
+}
+
+#[test]
+fn question_mark_inside_a_loop_over_a_generator() {
+    // the loop body is a function of its own in compiled code: `?` must leave the enclosing function
+    let dir = std::env::temp_dir().join(format!("trine-genq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "fn stop(n: Int) yields Int:\n  yield n\n  if n > 2:\n    return\n  yield n * 2\n\nfn check(x: Int) -> Result[Int, Int]:\n  if x > 3: Err(x) else: Ok(x)\n\nfn f(n: Int) -> Result[Int, Int]:\n  var t = 0\n  for v in stop(n):\n    let w = check(v)?\n    t = t + w\n  Ok(t)\n\nfn main():\n  print(f(1))\n  print(f(2))\n  print(f(5))\n").unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p.to_str().unwrap(), engine]);
+        assert!(ok && out == "Ok(3)\nErr(4)\nErr(5)\n", "{}: {} {}", engine, out, err);
+    }
+}
+
+#[test]
+fn tasks_run_in_parallel_in_program_order_and_race_free() {
+    let p = root().join("examples/tasks.tr");
+    let want = std::fs::read_to_string(root().join("examples/tasks.out")).unwrap();
+    let dir = std::env::temp_dir().join(format!("trine-tasks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // output in program order even when tasks start late (the spawner runs ahead)
+    for delay in ["0", "3000"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", p.to_str().unwrap(), "--native"]).env("TRINE_NO_CACHE", "1").env("TRINE_TASK_DELAY_US", delay).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "delay {}", delay);
+    }
+    // ThreadSanitizer: no data races (shared captures count atomically; no state is shared otherwise)
+    if has_cc() {
+        let probe = dir.join("probe.c");
+        std::fs::write(&probe, "int main(void){return 0;}").unwrap();
+        let tsan = Command::new("cc").arg(&probe).arg("-fsanitize=thread").arg("-o").arg(dir.join("probe")).output().map(|o| o.status.success()).unwrap_or(false);
+        if tsan {
+            let exe = dir.join("tasks");
+            let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["build", p.to_str().unwrap(), "-o", exe.to_str().unwrap()]).env("TRINE_TSAN", "1").output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            for delay in ["0", "2000"] {
+                let r = Command::new(&exe).env("TSAN_OPTIONS", "halt_on_error=1").env("TRINE_TASK_DELAY_US", delay).output().unwrap();
+                assert!(r.status.success() && String::from_utf8_lossy(&r.stdout) == want, "{}", String::from_utf8_lossy(&r.stderr));
+            }
+        }
+    }
+    // a task's error is the program's error at the spawn: later output is discarded
+    let e = dir.join("e.tr");
+    std::fs::write(&e, "fn bad(n: Int) -> Int:\n  print(\"bad starts\")\n  10 / (n - n)\n\nfn main():\n  print(\"before\")\n  let t = spawn(fn() => bad(3))\n  print(\"after\")\n  print(wait(t))\n").unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", e.to_str().unwrap(), engine]);
+        assert!(!ok && out == "before\nbad starts\n" && err.contains("e.tr:3:6: runtime error: division by zero"), "{}: {} {}", engine, out, err);
+    }
+    // the rules: data, not authority; a task stays in its function
+    for (src, msg) in [
+        ("fn main(sys):\n  match dir(sys, \".\"):\n    Ok(d) =>\n      let t = spawn(fn() => read_file(d, \"x\"))\n      print(wait(t))\n    Err(e) => print(e)\n", "which holds a capability"),
+        ("fn main():\n  let ts = [spawn(fn() => 1)]\n  print(len(ts))\n", "a task can't be stored in another value"),
+        ("fn mk():\n  spawn(fn() => 1)\n\nfn main():\n  print(wait(mk()))\n", "takes or returns a task"),
+        ("fn main():\n  let t = spawn(fn() => 1)\n  let f = fn() => wait(t)\n  print(f())\n", "a lambda can't capture the task"),
+        ("fn main():\n  let g = fn(x) => x + 1\n  let t = spawn(fn() => g(1))\n  print(wait(t))\n", "which holds a function value"),
+    ] {
+        std::fs::write(&e, src).unwrap();
+        let (ok, _, err) = trine(&["check", e.to_str().unwrap()]);
+        assert!(!ok && err.contains(msg), "{}: {}", src, err);
+    }
+}

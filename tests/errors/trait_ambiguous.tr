@@ -1,0 +1,11 @@
+trait Size:
+  fn size(self) -> Int
+
+impl Size for List[a]:
+  fn size(self) -> Int: len(self)
+
+impl Size for Int:
+  fn size(self) -> Int: 1
+
+fn main():
+  print(size(None))

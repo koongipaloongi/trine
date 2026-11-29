@@ -1,0 +1,18 @@
+fn count_primes(n):
+  var is = []
+  for i in range(n + 1):
+    is = push(is, true)
+  var count = 0
+  var i = 2
+  while i <= n:
+    if is[i]:
+      count = count + 1
+      var j = i * i
+      while j <= n:
+        is[j] = false
+        j = j + i
+    i = i + 1
+  count
+
+fn main():
+  print(count_primes(20000000))

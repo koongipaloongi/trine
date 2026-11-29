@@ -1,0 +1,17 @@
+# No type annotations anywhere: every type below is inferred.
+
+fn fib(n):
+  if n < 2: n else: fib(n - 1) + fib(n - 2)
+
+fn greet(name):
+  "Hello, " + name + "!"
+
+fn main():
+  print(greet("Trine"))
+  var i = 0
+  var out = []
+  while i < 10:
+    out = push(out, fib(i))
+    i = i + 1
+  print(out)
+  print("fib(20) = " + str(fib(20)))

@@ -1,0 +1,24 @@
+# Text processing: build CSV text, split it into lines and fields, parse numbers.
+# (Before text basics (#46) this parsed digits by hand with a `match` on one-character strings;
+# C, Rust and Python parse digits by hand with character arithmetic.)
+fn num(s):
+  match parse_int(s):
+    Some(n) => n
+    None => 0
+
+fn main():
+  var lines = []
+  var i = 0
+  while i < 300000:
+    lines = push(lines, "item" + str(i) + "," + str(i * 7 % 1000) + "," + str(i % 13))
+    i = i + 1
+  let text = join(lines, "\n")
+  var total = 0
+  var longest = 0
+  for line in split(text, "\n"):
+    let f = split(line, ",")
+    total = total + num(f[1]) * num(f[2])
+    longest = max(longest, len(f[0]))
+  print(total)
+  print(longest)
+  print(len(text))

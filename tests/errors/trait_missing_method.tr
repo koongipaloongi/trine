@@ -1,0 +1,9 @@
+trait Pair:
+  fn left(self) -> Int
+  fn right(self) -> Int
+
+impl Pair for Int:
+  fn left(self) -> Int: self
+
+fn main():
+  print(left(1))

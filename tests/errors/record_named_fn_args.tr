@@ -1,0 +1,5 @@
+fn f(a, b):
+  a + b
+
+fn main():
+  print(f(a: 1, b: 2))

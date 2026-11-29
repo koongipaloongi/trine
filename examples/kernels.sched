@@ -1,0 +1,8 @@
+# Performance only: native builds of kernels.tr apply this; results are guaranteed identical.
+matmul:
+  layout b: transposed
+  order i t j
+  vectorize j 2
+scale:
+  tile i 2
+  vectorize j 4

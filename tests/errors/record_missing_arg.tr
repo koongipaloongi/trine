@@ -1,0 +1,4 @@
+type Point = Point(x: Float, y: Float)
+
+fn main():
+  print(Point(x: 1.0))

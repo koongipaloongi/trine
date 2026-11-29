@@ -1,0 +1,36 @@
+type Box = Box(v: Int)
+
+fn find(xs, k):
+  var r = None
+  for i in range(len(xs)):
+    if xs[i] == k:
+      r = Some(i)
+  r
+
+fn main():
+  let xs = [5, 3, 9, 3]
+  print(find(xs, 3))
+  print(find(xs, 4))
+  match find(xs, 9):
+    Some(i) => print(i + 1)
+    None => print("no")
+  print(Some(1) == Some(1))
+  print(Some(1) == Some(2))
+  print(Some("a"))
+  print([Some(1.5), None])
+  let b = Box(4)
+  print(b)
+  print(b.with(v: 7))
+  let m = {Some(1): "one"}
+  print(get(m, Some(1)))
+  print(Ok(3))
+  print(parse_int("42") == Some(42))
+  var t = 0
+  for i in range(1000000):
+    let r = find([i, 1], 1)
+    match r:
+      Some(j) =>
+        t = t + j
+      None =>
+        t = t
+  print(t)

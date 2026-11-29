@@ -1,0 +1,5 @@
+fn first_plus_one(xs: List[Option[Int]]) -> Int:
+  xs[0]? + 1
+
+fn main():
+  print(first_plus_one([Some(1)]))

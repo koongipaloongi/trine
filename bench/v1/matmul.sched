@@ -1,0 +1,4 @@
+# The best schedule found for matmul on this machine (see docs/BET3.md).
+matmul:
+  order i t j
+  vectorize j 4

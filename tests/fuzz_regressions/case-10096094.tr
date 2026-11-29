@@ -1,0 +1,44 @@
+type T =
+  | A(Int)
+  | B(Int, Int)
+  | C
+
+fn f0(v1, v2):
+  if (not (not false)):
+    let v3 = 9000000000000000000
+  else:
+    if false:
+      let v4 = fn(x) => (3 * (4 % x))
+      if ((6 <= 11) or (1 > 0)):
+        let v5 = match C:
+          A(v6) => ((5 * v6) + len(v2))
+          B(v7, v8) => abs(v7)
+          C => 7
+        match C:
+          A(v9) => print((8 + len(range(1))))
+          B(v10, v11) => print(v1[3])
+          _ => print("other")
+      else:
+        let v12 = fn(x) => 7
+    else:
+      print(0)
+  print(12)
+  for v13 in range(3):
+    for v14 in v2:
+      var v15 = v1
+    let v16 = (-3 - len(v2))
+  12
+
+fn main():
+  var v17 = 6
+  let v18 = range(4)
+  match A(5):
+    A(v19) => print(8)
+    B(v20, v21) => print(v18[2])
+    _ => print("other")
+  match B(v18[1], (6 * v17)):
+    A(v22) => print((0 - len(range(0))))
+    B(v23, v24) => print((f0(v18, v18) % (v23 + v24)))
+    _ => print("other")
+  print(v17)
+  print("end")

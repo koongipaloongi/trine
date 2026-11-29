@@ -1,0 +1,8 @@
+trait First:
+  fn first(self) -> Int
+
+impl First for List[a]:
+  fn first(self) -> Int: self[0] + 1
+
+fn main():
+  print(first([1]))

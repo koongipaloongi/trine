@@ -1,0 +1,5 @@
+fn drop_it(c, x):
+  remove(c, x)
+
+fn main():
+  print(1)

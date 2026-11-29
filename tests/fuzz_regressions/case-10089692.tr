@@ -1,0 +1,61 @@
+type T =
+  | A(Int)
+  | B(Int, Int)
+  | C
+
+fn f0(v1, v2):
+  print((not (len(range(4)) == 0)))
+  var v3 = B(abs(v1), v1)
+  let v4 = A(v1)
+  [1, 2]
+
+fn f1(v5, v6):
+  if ((false and true) or true):
+    for v7 in push(v6, (0 - 9000000000000000000)):
+      var v8 = A(0)
+      var v9 = B(v7, (if (false and false): min(v7, 6) else: 10))
+    var v10 = range(1)
+  11
+
+fn f2(v11, v12):
+  var v13 = 0
+  while v13 < 1:
+    print(0)
+    v13 = v13 + 1
+  for v14 in [v13]:
+    for v15 in range(3):
+      if false:
+        if (not (true or false)):
+          var v16 = f1(range(4), range(2, 0))
+        else:
+          var v17 = range(0, 0)
+    if false:
+      let v18 = fn(x) => v13
+      let v19 = v18(f1(v11, f0(v13, v13)))
+    else:
+      var v20 = range(4)
+      if false:
+        var v21 = range(0)
+        v21 = f0(9000000000000000000, len(range(-1, 5)))
+      else:
+        print([])
+        let v22 = match C:
+          A(v23) => v23
+          B(v24, v25) => 9
+          C => 9000000000000000000
+  v11[0]
+
+fn main():
+  var v26 = f0(len(push(range(1), 6)), len(range(3)))
+  match C:
+    A(v27) => print((0 - 9))
+    B(v28, v29) => print(len([v29, 3]))
+    C => print("c")
+  v26 = v26
+  if true:
+    var v30 = 12
+    let v31 = ((f1(v26, v26) + f2(range(1), v30)) / 7)
+  let v32 = fn(x) => x
+  var v33 = 3
+  print(v33)
+  print("end")

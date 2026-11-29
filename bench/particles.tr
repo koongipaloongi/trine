@@ -1,0 +1,19 @@
+type Particle = Particle(x: Float, y: Float, vx: Float, vy: Float)
+
+fn step(p: Particle, dt: Float) -> Particle:
+  let vy = p.vy - 9.8 * dt
+  p.with(x: p.x + p.vx * dt, y: p.y + vy * dt, vy: vy)
+
+fn main():
+  var ps = []
+  for i in range(1000):
+    ps = push(ps, Particle(x: 0.0, y: 100.0, vx: float(i % 10), vy: 0.0))
+  for t in range(300):
+    var i = 0
+    while i < len(ps):
+      ps[i] = step(ps[i], 0.01)
+      i = i + 1
+  var sx = 0.0
+  for p in ps:
+    sx = sx + p.x + p.y
+  print(sx)

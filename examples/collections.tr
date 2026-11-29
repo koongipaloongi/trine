@@ -1,0 +1,98 @@
+# Maps and sets: value semantics (a copy never changes behind your back), updated in place
+# when nothing else holds them, iterated in insertion order (so output is deterministic).
+
+type Color =
+  | Red
+  | Green
+  | Blue
+
+trait Describe:
+  fn describe(self) -> Str
+
+impl Describe for Map[k, v] where k: Describe, v: Describe:
+  fn describe(self) -> Str:
+    var parts = []
+    for key in self:
+      parts = push(parts, describe(key) + " -> " + describe(self[key]))
+    "{" + join(parts, ", ") + "}"
+
+impl Describe for Int:
+  fn describe(self) -> Str: "#" + str(self)
+
+impl Describe for Color:
+  fn describe(self) -> Str:
+    match self:
+      Red => "red"
+      Green => "green"
+      Blue => "blue"
+
+fn word_counts(text):
+  var counts = {}
+  for w in split(text, " "):
+    if w in counts:
+      counts[w] = counts[w] + 1
+    else:
+      counts[w] = 1
+  counts
+
+fn most_common(counts):
+  var best = ""
+  var n = 0
+  for w in counts:
+    if counts[w] > n:
+      best = w
+      n = counts[w]
+  best
+
+fn graph_reachable(edges, start):
+  var seen = set([start])
+  var todo = [start]
+  while len(todo) > 0:
+    let node = todo[len(todo) - 1]
+    var rest = []
+    var i = 0
+    while i < len(todo) - 1:
+      rest = push(rest, todo[i])
+      i = i + 1
+    todo = rest
+    match get(edges, node):
+      Some(next) =>
+        for m in next:
+          if not (m in seen):
+            seen = add(seen, m)
+            todo = push(todo, m)
+      None => ()
+  seen
+
+fn main():
+  let counts = word_counts("the quick brown fox jumps over the lazy dog the end")
+  print(counts)
+  print("most common: " + most_common(counts))
+  print(get(counts, "fox"))
+  print(get(counts, "cat"))
+  let fewer = remove(counts, "the")
+  print(len(counts))
+  print(len(fewer))
+  print(keys(fewer)[0])
+  let edges = {"a": ["b", "c"], "b": ["d"], "c": ["d", "e"], "d": ["a"], "x": ["y"]}
+  print(graph_reachable(edges, "a"))
+  print(graph_reachable(edges, "x"))
+  let evens = set([0, 2, 4, 6, 8])
+  let small = set([0, 1, 2, 3])
+  print(union(evens, small))
+  print(intersection(evens, small))
+  print(difference(evens, small))
+  print(3 in small)
+  print(set([3, 1, 2]) == set([1, 2, 3]))
+  print({"a": 1, "b": 2} == {"b": 2, "a": 1})
+  let points = {[0, 0]: Red, [1, 2]: Green, [2, 1]: Blue}
+  print(points[[1, 2]])
+  print(describe({1: Red, 2: Blue}))
+  var squares = {}
+  for i in range(10000):
+    squares[i] = i * i
+  var s = 0
+  for k in squares:
+    s = s + squares[k] % 1000
+  print(s)
+  print("lo" in "hello")

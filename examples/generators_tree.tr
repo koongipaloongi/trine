@@ -1,0 +1,52 @@
+type Tree =
+  | Leaf
+  | Node(l: Tree, v: Int, r: Tree)
+
+fn insert(t: Tree, x: Int) -> Tree:
+  match t:
+    Leaf => Node(Leaf, x, Leaf)
+    Node(l, v, r) =>
+      if x < v:
+        Node(insert(l, x), v, r)
+      else:
+        Node(l, v, insert(r, x))
+
+fn walk(t: Tree) yields Int:
+  match t:
+    Leaf => ()
+    Node(l, v, r) =>
+      for x in walk(l):
+        yield x
+      yield v
+      for x in walk(r):
+        yield x
+
+fn first_above(t: Tree, k: Int) -> Option[Int]:
+  for x in walk(t):
+    if x > k:
+      return Some(x)
+  None
+
+fn pairs(t: Tree) yields Int:
+  for a in walk(t):
+    for b in walk(t):
+      if a < b:
+        yield a * 100 + b
+
+fn bad(n: Int) yields Int:
+  yield 10 / n
+
+fn main():
+  var t = Leaf
+  for x in [5, 2, 8, 1, 9, 3]:
+    t = insert(t, x)
+  var s = []
+  for x in walk(t):
+    s = push(s, x)
+  print(s)
+  print(first_above(t, 4))
+  print(first_above(t, 40))
+  var n = 0
+  for p in pairs(t):
+    n = n + 1
+  print(n)

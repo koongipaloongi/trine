@@ -1,0 +1,28 @@
+type T =
+  | A(Int)
+  | B(Int, Int)
+  | C
+
+fn f0(v1, v2):
+  print(abs(v1[0]))
+  let v3 = v2
+  let v4 = fn(x) => x
+  range(1)
+
+fn main():
+  var v5 = range(3)
+  if (not false):
+    v5 = push(f0(f0(v5, v5), range(1, 2)), 1)
+    v5[3] = (9000000000000000000 / 11)
+  else:
+    let v6 = match B(10, -3):
+      A(v7) => (if (true and true): v5[0] else: 4)
+      B(v8, v9) => (if v9 >= 0 and v9 < len(v5): v5[v9] else: 0)
+      C => 9
+  let v10 = -3
+  if v10 >= 0 and v10 < len(v5):
+    v5[v10] = v5[1]
+  let v11 = ((5 - 8) + 7)
+  if v11 >= 0 and v11 < len(v5):
+    v5[v11] = 8
+  print("end")

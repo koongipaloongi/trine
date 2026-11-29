@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Conformance across tiers (roadmap #26a): every program, every engine, one command.
+
+Runs each program on the reference interpreter and on every other tier, and requires the same
+stdout, the same exit status, and (for programs that fail) the same first error line:
+
+  interp          the tree-walking interpreter (the reference)
+  vm              the ownership-IR VM (Perceus + borrowing)
+  vm-reuse        the VM with drop-reuse
+  native          compiled C, -O2 (what `trine run` caches)
+  native-debug    compiled C, -O1, every removed check re-validated (TRINE_VERIFY_BOUNDS)
+  release         `trine build --release` (-O3)
+
+Programs: examples/*.tr, tests/errors/*.tr, and N generated programs (`trine fuzz --show`).
+
+Usage: python3 tools/conform.py [--fuzz N] [--quick]   (exit status 1 on any mismatch)
+"""
+import glob, os, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TRINE = os.path.join(ROOT, "target", "release", "trine")
+ENV = dict(os.environ, TRINE_NO_CACHE="1")
+
+
+def run(args, cwd=ROOT, timeout=120):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, env=ENV, cwd=cwd, timeout=timeout)
+        return p.returncode, p.stdout, first_error(p.stderr)
+    except subprocess.TimeoutExpired:
+        return "timeout", "", ""
+
+
+def first_error(err):
+    for line in err.splitlines():
+        if "error" in line:
+            # the file name may differ (temporary copies); the message after it must not
+            return line.split(": ", 1)[-1]
+    return ""
+
+
+def tiers(path, tmp):
+    yield "interp", run([TRINE, "run", path, "--interp"])
+    yield "vm", run([TRINE, "run", path, "--vm"])
+    yield "vm-reuse", run([TRINE, "run", path, "--vm", "--reuse"])
+    yield "native", run([TRINE, "run", path, "--native"])
+    yield "native-debug", run([TRINE, "run", path, "--native", "--debug"])
+    exe = os.path.join(tmp, "release.exe")
+    code, _, err = run([TRINE, "build", path, "-o", exe, "--release"])
+    if code != 0:
+        yield "release", (code, "", err)
+    else:
+        yield "release", run([exe])
+
+
+def main():
+    n_fuzz = 40
+    if "--fuzz" in sys.argv:
+        n_fuzz = int(sys.argv[sys.argv.index("--fuzz") + 1])
+    if "--quick" in sys.argv:
+        n_fuzz = 10
+    tmp = tempfile.mkdtemp()
+    programs = sorted(glob.glob(os.path.join(ROOT, "examples", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "errors", "*.tr")))
+    for seed in range(1, n_fuzz + 1):
+        p = os.path.join(tmp, f"fuzz{seed}.tr")
+        with open(p, "w") as f:
+            f.write(subprocess.run([TRINE, "fuzz", "--show", str(seed)], capture_output=True, text=True).stdout)
+        programs.append(p)
+    bad = 0
+    names = None
+    for path in programs:
+        results = list(tiers(path, tmp))
+        names = [n for n, _ in results]
+        ref = results[0][1]
+        marks = []
+        for name, r in results:
+            same = r == ref
+            marks.append("ok" if same else "DIFF")
+            if not same:
+                bad += 1
+                print(f"MISMATCH {os.path.relpath(path, ROOT)} on {name}:\n  interp: {ref}\n  {name}: {r}")
+        if "-v" in sys.argv:
+            print(f"{os.path.basename(path):28} " + " ".join(marks))
+    print(f"{len(programs)} programs x {len(names)} tiers ({', '.join(names)}): {bad} mismatch(es)")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+type A = A(size: Int)
+
+type B = B(size: Int)
+
+fn get(r):
+  r.size
+
+fn main():
+  print(get(A(1)))

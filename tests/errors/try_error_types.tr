@@ -1,0 +1,8 @@
+fn parse(s: Str) -> Result[Int, Str]:
+  if s == "1": Ok(1) else: Err("bad")
+
+fn twice(s: Str) -> Result[Int, Int]:
+  Ok(parse(s)? * 2)
+
+fn main():
+  print(twice("1"))

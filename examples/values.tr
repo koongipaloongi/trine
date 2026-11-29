@@ -1,0 +1,27 @@
+# Mutable value semantics: no aliasing surprises, no lifetimes.
+# Assigning a list gives you an independent value. Under the hood it is shared until
+# someone writes, then copied only if it is actually shared (copy-on-write).
+# Run with --stats to see the cost lens: how many updates were in place vs copied.
+
+fn zero_first(xs):
+  var ys = xs
+  ys[0] = 0          # copies: the caller still holds xs
+  ys
+
+fn main():
+  let a = [1, 2, 3]
+  var b = a
+  b[0] = 99          # copy: a and b shared a buffer
+  print(a)           # [1, 2, 3]  -- a is unaffected
+  print(b)           # [99, 2, 3]
+  b[1] = 98          # in place: b is now the only owner
+  print(b)
+
+  print(zero_first(a))
+  print(a)           # still [1, 2, 3]
+
+  var big = []
+  for i in range(1000):
+    big = push(big, i * i)   # appends in place: the old value is dead (reuse analysis)
+  print(len(big))
+  print(big[999])

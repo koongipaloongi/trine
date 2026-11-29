@@ -1,0 +1,46 @@
+fn a(i, j):
+  1.0 / float((i + j) * (i + j + 1) / 2 + i + 1)
+
+fn mul_av(v, n):
+  var out = []
+  var i = 0
+  while i < n:
+    var s = 0.0
+    var j = 0
+    while j < n:
+      s = s + a(i, j) * v[j]
+      j = j + 1
+    out = push(out, s)
+    i = i + 1
+  out
+
+fn mul_atv(v, n):
+  var out = []
+  var i = 0
+  while i < n:
+    var s = 0.0
+    var j = 0
+    while j < n:
+      s = s + a(j, i) * v[j]
+      j = j + 1
+    out = push(out, s)
+    i = i + 1
+  out
+
+fn main():
+  let n = 1000
+  var u = []
+  for i in range(n):
+    u = push(u, 1.0)
+  var v = []
+  for k in range(10):
+    v = mul_atv(mul_av(u, n), n)
+    u = mul_atv(mul_av(v, n), n)
+  var vbv = 0.0
+  var vv = 0.0
+  var i = 0
+  while i < n:
+    vbv = vbv + u[i] * v[i]
+    vv = vv + v[i] * v[i]
+    i = i + 1
+  print(int(sqrt(vbv / vv) * 1000000000.0))

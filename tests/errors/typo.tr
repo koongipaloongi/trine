@@ -1,0 +1,5 @@
+fn compute(n):
+  n * 2
+
+fn main():
+  print(compte(4))

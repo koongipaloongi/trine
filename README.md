@@ -1,1 +1,164 @@
-# trine
+# Trine v0
+
+> Easy by default, safe by proof, fast by schedule. See [CHARTER.md](CHARTER.md).
+
+Python-like syntax, full type inference, mutable value semantics, exhaustive matching, checked
+arithmetic, a content-addressed store, Perceus reference counting with borrowing and in-place reuse,
+verified bounds-check elimination, and a native backend with type-directed unboxing. Natively
+compiled Trine is **about Rust's time and 1.1–1.2× C's** (geometric mean over 7 benchmarks, from 0.3× to
+2.8× of Rust; this machine's timings vary run to run) and **about 20× faster than CPython**, with integer overflow still checked wherever the
+verifier can't prove it impossible (`docs/BENCHMARKS.md`).
+
+## Try it
+
+```sh
+cargo build --release
+./target/release/trine run   examples/higher_order.tr
+./target/release/trine check examples/higher_order.tr     # inferred types, zero annotations
+./target/release/trine run   examples/values.tr --stats   # cost lens: in-place vs copied updates
+./target/release/trine hash  examples/shapes.tr           # content hash of each definition
+./target/release/trine store examples/calc.tr             # write .trine/ store, show what changed
+./target/release/trine rc    examples/calc.tr             # bet 1: refcount ops, naive vs Perceus
+./target/release/trine ir    examples/calc.tr             # ownership IR with dup / move / drop
+./target/release/trine bounds examples/json.tr            # bet 2: prove index operations in bounds
+./target/release/trine build  examples/raytrace.tr -o rt  # native executable (needs a C compiler)
+cargo test
+```
+
+**Bet 1 result** ([docs/BET1.md](docs/BET1.md)): Perceus + borrow inference removes 100% of refcount
+overhead on 6 of 7 golden programs and 92.6% on the seventh, with byte-identical output and zero
+ownership bugs.
+
+**Bet 2 result** ([docs/BET2.md](docs/BET2.md)): 99.97% of run-time bounds checks erased with no
+annotations; every proof independently confirmed by Z3.
+
+**Bet 3 result** ([docs/BET3.md](docs/BET3.md)): write a kernel once as plain math (`grid`/`sum`),
+make it fast in a separate `.sched` file (layout, loop order, tiling, vectorization) that cannot
+change results. Matmul n=512: 3.75 s → 0.079 s with a two-line schedule (naive Rust: 0.18 s);
+1,500+ fuzzed shape×schedule trials byte-identical to the interpreter.
+
+**Maps and sets** ([docs/COLLECTIONS.md](docs/COLLECTIONS.md)): `{k: v}`, `m[k] = v`, `get`, `in`,
+`set`/`add`/`remove`, insertion-ordered; values that update in place when unique.
+
+**Capabilities** ([docs/CAPABILITIES.md](docs/CAPABILITIES.md)): a program touches nothing it
+isn't granted. `main(sys)` receives the only system capability; files are reached through `Dir`
+values for directories granted with `--allow-read=`/`--allow-write=`, which can't be escaped
+(`..`, absolute paths and symlinks are refused). A function's type bounds what it can reach, and
+`trine caps` lists it: `(Str) -> Int` can only compute.
+
+**Modules** ([docs/MODULES.md](docs/MODULES.md)): `import "lib/geometry.tr" as geo`, then
+`geo.area(s)`; only `pub` definitions are visible.
+
+**Security model** ([docs/SECURITY.md](docs/SECURITY.md)): what Trine guarantees when running code
+you didn't write, what backs each guarantee, and what isn't covered yet.
+
+**For tools and AI agents** ([docs/AGENTS.md](docs/AGENTS.md)): `--json` gives every error a
+stable code and machine-applicable fixes; `trine fix --apply` applies them; `trine repl`, `trine fmt`, `trine lint`
+and `trine doc` format, check and document code; the one-page
+language card ([docs/CARD.md](docs/CARD.md)) teaches the language in ~2k tokens, and the tests
+run every example in it.
+
+**Text** ([docs/TEXT.md](docs/TEXT.md)): `parse_int`/`parse_float` return Options (bad input is a
+value, not a crash), plus `trim`, `starts_with`/`ends_with`, `format_float`. A small-object pool
+makes allocation-heavy code fast: the binary-trees benchmark beats C.
+
+**Fast `run`** ([docs/RUN.md](docs/RUN.md)): `trine run` uses a cached native build when the
+program ran before (7 ms for `json.tr`), otherwise interprets immediately and switches to native
+mid-run once a background build lands (first run of `fib(35)`: 0.24 s instead of 19 s).
+
+**Benchmarks v1** ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)): 7 programs in Trine, C, Rust and
+Python with identical output: Trine is 1.1–1.2× C's time and about Rust's (geometric mean over runs), ~20× faster
+than Python, with overflow and bounds safety kept. The gaps (records, strings) are published with
+their causes.
+
+**Bet 4 result** ([docs/BET4.md](docs/BET4.md)): the content-addressed store lives in `.trine/`,
+ignores itself, and is a pure cache: git status/diff/merge/clone never see it. It adds
+information: after a merge, `unknown name area` comes with "`area` was renamed to `surface`
+(same hash)", and `trine semdiff` shows renames and dependency-only changes for review.
+
+**Generics** ([docs/GENERICS.md](docs/GENERICS.md)): `type Tree[a] = ...`, built-in `Option[a]` /
+`Result[a, e]`, and `?` to pass failures up, all inferred without annotations.
+
+**Records** ([docs/RECORDS.md](docs/RECORDS.md)): `type Vec2 = Vec2(x: Float, y: Float)`,
+`v.x`, `v.with(y: 0.0)`, named arguments and patterns. Updates are value semantics but run in
+place when the record is unique, including nested records and list elements.
+
+**Traits** ([docs/TRAITS.md](docs/TRAITS.md)): `trait`/`impl` with inferred requirements
+(`dot : (List[a], List[a], a) -> a where a: Num`); generic code is specialized per type at
+compile time, so it runs as fast as hand-annotated code.
+
+```
+$ trine check examples/higher_order.tr
+map     : (List[a], (a) -> b) -> List[b]
+filter  : (List[a], (a) -> Bool) -> List[a]
+fold    : (List[a], b, (b, a) -> b) -> b
+compose : ((a) -> b, (b) -> c) -> (a) -> c
+```
+
+## The language so far
+
+```trine
+type Shape =
+  | Circle(r: Float)
+  | Rect(w: Float, h: Float)
+
+fn area(s):                      # annotations optional everywhere
+  match s:                       # must be exhaustive, checked at compile time
+    Circle(r) => 3.14159 * r * r
+    Rect(w, h) => w * h
+
+fn main():
+  let a = [1, 2, 3]
+  var b = a                      # an independent value, not an alias
+  b[0] = 99                      # copy-on-write; `a` is unchanged
+  print(map(b, fn(x) => x * 2))
+```
+
+- `let` is immutable and `var` is mutable. Lists and data types are **values** (no shared mutable aliasing).
+- Lambdas capture by value. `return`, `while`, `for x in list`, `if/elif/else` as expressions.
+- Ints never wrap: overflow, division by zero and out-of-bounds indexing are caught errors, never UB.
+- Builtins: `print len push range str sqrt float int abs min max chars join split`.
+
+## What's in the box
+
+| File | What it does |
+|---|---|
+| `src/lexer.rs` | Indentation-aware lexer (Python-style INDENT/DEDENT) |
+| `src/parser.rs` | Recursive-descent parser |
+| `src/types.rs` | Hindley–Milner inference, let-polymorphism by call-graph SCC, exhaustiveness, mutability |
+| `src/interp.rs` | Interpreter ("Explore" dial) with copy-on-write, `xs = push(xs, v)` reuse, cost lens |
+| `src/ir.rs` | Ownership IR: owned/borrowed operands, lambdas lifted |
+| `src/perceus.rs` | dup/drop insertion: naive, Perceus (liveness), borrow inference, borrowed binders |
+| `src/irvm.rs` | IR VM: counts dups/drops/frees, detects use-after-move, double drop, leaks |
+| `src/bounds.rs` | Bet 2: inferred refinements, symbolic execution, Houdini loop invariants, Fourier–Motzkin prover |
+| `src/fuzz.rs` | Differential fuzzer (6 engines must agree) + syntax-mutation fuzzer |
+| `tools/bench.py` | Performance baseline and regression check (`docs/PERF.md`) |
+| `tools/z3_check.py` | Cross-checks every bounds proof with Z3 |
+| `src/cgen.rs`, `runtime/trine_rt.h` | Native backend: ownership IR → C → machine code (`trine build`) |
+| `src/records.rs` | Records: named arguments/patterns to positions; field access and `with` to `match` |
+| `src/mono.rs` | Specialization of trait-constrained generic functions at known types |
+| `src/sched.rs` | Bet 3: schedule parser/validator, pure-kernel extraction, guarded loop-nest emitter |
+| `tools/sched_fuzz.py` | Random shapes × random schedules vs the interpreter, byte for byte |
+| `src/hash.rs` | SHA-256 + normalized forms (local names erased, references replaced by hashes) + `.trine` store |
+| `examples/` | Golden programs with expected `.out` output |
+| `tests/` | Golden, error-message and hash-property tests |
+
+## The foundation, working
+
+```
+$ trine store p.tr          # after renaming total -> sum_all and acc -> running
+renamed   total -> sum_all  (same hash c9825e86e557, nothing to rebuild)
+
+$ trine store p.tr          # after changing sum_all's body
+changed   sum_all  c9825e86e557 -> 6f8a3b9889b8
+changed   average  e4fa534f09a1 -> 7293f6969514     # dependents re-hash automatically
+changed   main     a748dc9cdf0c -> d13304909b3a
+```
+
+## Next milestones (from the roadmap)
+
+1. **REPL** using the existing `eval_expr` / `parse_expr_only` hooks, with types shown per line.
+2. ~~Ownership IR + refcount elision (bet 1)~~ done (docs/BET1.md). ~~Drop-reuse / FBIP~~ done (docs/FBIP.md). Full plan: ROADMAP.md.
+3. **Refinement prototype**: Z3-backed proofs of `0 <= i < len(xs)` to erase bounds checks (bet 2).
+4. **Generics on user types** (`Option[a]`, `Result[a, e]`) and `?` error propagation.
+5. **Cranelift backend**, then benchmarks against C and Rust, published whatever they show.

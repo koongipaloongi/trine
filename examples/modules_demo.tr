@@ -1,0 +1,23 @@
+# Modules: `import "file.tr"` (or `... as name`) gives the file's `pub` definitions as
+# `name.thing`. Only `pub` names are visible; impls always are. See docs/MODULES.md.
+
+import "modules/geometry.tr" as geo
+import "modules/stats.tr"
+
+impl geo.Describe for Int:
+  fn describe(self) -> Str: f"the number {self}"
+
+fn label(s: geo.Shape) -> Str:
+  match s:
+    geo.Circle(_) => "round"
+    geo.Rect(w: w, h: h) => if w == h: "square" else: "oblong"
+
+fn main():
+  let shapes = [geo.Circle(1.0), geo.Rect(2.0, 3.0), stats.unit_square()]
+  print(geo.total(shapes))
+  print(stats.largest_area(shapes))
+  print(stats.mean([1.0, 2.0, 4.5]))
+  for s in shapes:
+    print(f"{label(s)}: {geo.describe(s)}")
+  print(geo.describe(7))
+  print(shapes[0])

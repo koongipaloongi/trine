@@ -1,0 +1,49 @@
+type T =
+  | A(Int)
+  | B(Int, Int)
+  | C
+
+fn f0():
+  print([])
+  let v1 = fn(x) => (7 * x)
+  var v2 = 0
+  while v2 < 3:
+    var v3 = 0
+    while v3 < 2:
+      let v4 = 7
+      v3 = v3 + 1
+    for v5 in range(1):
+      match C:
+        A(v6) => print(v6)
+        B(v7, v8) => print(12)
+        C => print("c")
+    let v9 = match A(v2):
+      A(v10) => 10
+      B(v11, v12) => len([1, 2])
+      C => 10
+    v2 = v2 + 1
+  range(0)
+
+fn f1(v13):
+  let v14 = match A(12):
+    A(v15) => 2
+    B(v16, v17) => v17
+    C => 9
+  let v18 = fn(x) => x
+  let v19 = match B(v14, v14):
+    A(v20) => (6 * (10 / 0))
+    B(v21, v22) => 6
+    C => 6
+  push([], v13[1])
+
+fn f2(v23, v24):
+  let v25 = (not false)
+  let v26 = fn(x) => min(7, (if 0 >= 0 and 0 < len(v24): v24[0] else: 0))
+  abs(v23[1])
+
+fn main():
+  let v27 = range(3)
+  let v28 = fn(x) => (max(9000000000000000000, 6) / (if true: 12 else: -3))
+  let v29 = (min((7 / 3), 2) * ((7 * 9) / f2(v27, v27)))
+  print(v29)
+  print("end")

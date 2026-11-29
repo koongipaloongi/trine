@@ -1,0 +1,27 @@
+name: ci
+# The platform rule (ROADMAP, Road to 1.0): a feature isn't done until it passes on every target.
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-13, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Toolchain
+        run: rustup show && cc --version || true
+        shell: bash
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release -- --test-threads=2
+      - name: Conformance
+        if: runner.os != 'Windows'
+        run: python3 tools/conform.py

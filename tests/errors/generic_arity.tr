@@ -1,0 +1,5 @@
+fn f(o: Option[Int, Int]) -> Int:
+  1
+
+fn main():
+  print(f(None))

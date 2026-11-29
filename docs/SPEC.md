@@ -1,0 +1,229 @@
+# The Trine language: syntax and static rules (39a)
+
+This is the reference: what is a program, what is well-typed, what a program means. The
+card (CARD.md) teaches; this document decides. Where the implementation and this text
+disagree, that is a bug in one of them; `tests/golden.rs` (`spec_lists_every_keyword_and_builtin`)
+checks that every keyword, operator and built-in function the compiler knows is defined here.
+
+Notation: EBNF. `x?` optional, `x*` repetition, `x+` one or more, `'tok'` a literal token,
+`NEWLINE INDENT DEDENT` layout tokens (§1.3).
+
+## 1. Lexical structure
+
+### 1.1 Characters and comments
+
+Source is UTF-8. `#` starts a comment to the end of the line (outside strings). Tabs are not
+allowed in indentation. Lines end at `\n` (a `\r` before it is dropped).
+
+### 1.2 Tokens
+
+```
+int      = digit (digit | '_')*                  -- '_' separators ignored; must fit in 64 bits
+float    = digit (digit | '_')* '.' digit+       -- no exponent form; `1.` is Int then '.'
+string   = '"' (char | escape)* '"'               -- escape: \n \t \" \\ ; no newline inside
+fstring  = 'f"' (char | escape | '{{' | '}}' | '{' expr (':.' digit+)? '}')* '"'
+ident    = (letter | '_') (letter | digit | '_')*
+```
+
+Keywords: `fn let var if elif else while for in return match type trait impl where true false
+and or not`, and `_`. Contextual words (identifiers except in these positions): `import`,
+`as`, `pub`, `const`, `extern`, `yields`, `yield`, `with`.
+
+Operators and punctuation: `( ) [ ] { } , : -> => = == != < <= > >= + - * / % | . ?`.
+
+### 1.3 Layout
+
+Indentation is significant, as in Python. At the start of each non-blank, non-comment line
+outside brackets, the lexer compares its indentation with a stack of open widths: deeper pushes
+and emits INDENT; shallower pops, emitting one DEDENT per level, and must land exactly on an
+open width ("inconsistent indentation" otherwise). Each logical line ends with NEWLINE. Inside
+`( [ {` newlines and indentation are ignored. At the end of input all open levels are closed.
+
+The canonical token stream is printed by `trine tokens FILE`; `selfhost/lexer.tr` is a second,
+independent implementation of this section and is tested to agree byte for byte.
+
+## 2. Grammar
+
+### 2.1 Programs and items
+
+```
+program   = (item | NEWLINE)*
+item      = 'pub'? (fndef | typedef | traitdef | constdef | externdef)
+          | impldef | import
+import    = 'import' string ('as' ident)? NEWLINE
+fndef     = 'fn' ident params ('->' type)? ('yields' type)? where? ':' block
+params    = '(' (param (',' param)*)? ')'
+param     = ident (':' type)?
+where     = 'where' ident ':' name (',' ident ':' name)*
+typedef   = 'type' ident ('[' ident (',' ident)* ']')? '=' variants
+variants  = '|'? variant ('|' variant)*
+          | NEWLINE INDENT ('|' variant NEWLINE)+ DEDENT
+variant   = Ident ('(' fields? ')')?
+fields    = field (',' field)*        -- all named or none
+field     = (ident ':')? type
+traitdef  = 'trait' Ident ':' NEWLINE INDENT (sig NEWLINE)+ DEDENT
+sig       = 'fn' ident '(' 'self' (',' param)* ')' ('->' type)?
+impldef   = 'impl' name 'for' type where? ':' NEWLINE INDENT fndef+ DEDENT
+constdef  = 'const' UPPER (':' type)? '=' expr NEWLINE
+externdef = 'extern' 'fn' ident params ('->' type)? NEWLINE
+type      = name ('[' type (',' type)* ']')?
+          | '(' (type (',' type)*)? ')' '->' type
+name      = ident ('.' ident)?        -- `mod.Name` for an imported module's names
+```
+
+### 2.2 Blocks and statements
+
+```
+block     = expr                                   -- on the same line
+          | NEWLINE INDENT stmt+ DEDENT
+stmt      = ('let' | 'var') ident (':' type)? '=' expr NEWLINE
+          | target '=' expr NEWLINE               -- target: ident | ident '[' expr ']'
+          | 'while' expr ':' block
+          | 'for' ident 'in' expr ':' block
+          | 'return' expr? NEWLINE
+          | 'yield' expr NEWLINE                  -- only in a generator (§3.7)
+          | expr NEWLINE
+```
+
+### 2.3 Expressions (lowest precedence first)
+
+```
+expr      = or
+or        = and ('or' and)*
+and       = not ('and' not)*
+not       = 'not' not | cmp
+cmp       = add (('==' | '!=' | '<' | '<=' | '>' | '>=' | 'in') add)?   -- no chaining
+add       = mul (('+' | '-') mul)*
+mul       = unary (('*' | '/' | '%') unary)*
+unary     = '-' unary | postfix
+postfix   = primary ( '(' args? ')' | '[' expr ']' | '.' ident | '.' 'with' '(' named ')' | '?' )*
+args      = expr (',' expr)* (',' ident ':' expr)* | ident ':' expr (',' ident ':' expr)*
+primary   = int | float | string | fstring | 'true' | 'false' | ident
+          | '(' ')' | '(' expr ')'
+          | '[' (expr (',' expr)*)? ']'
+          | '{' (expr ':' expr (',' expr ':' expr)*)? '}'
+          | 'fn' params '=>' expr                  -- lambda
+          | 'if' expr ':' block ('elif' expr ':' block)* ('else' ':' block)?
+          | 'match' expr ':' NEWLINE INDENT (pattern '=>' (expr | block) NEWLINE?)+ DEDENT
+pattern   = '_' | '-'? int | string | 'true' | 'false' | ident
+          | Name ('(' pattern (',' pattern)* (',' ident ':' pattern)* ')')?
+```
+
+An identifier starting with an uppercase letter in a pattern is a constructor; lowercase binds.
+`elif`/`else` may start the next line at the same indentation. Operator chains and nesting are
+bounded (resource limits of the parser; the error says so).
+
+Desugarings (done by the parser, so later stages never see them): f-strings become `+` of
+`str(...)` / `format_float(x, N)`; `const` becomes a literal; `extern fn` becomes a function
+whose body calls `#extern`; `yield e` becomes `#yield(e)`; trait methods get dispatchers.
+
+## 3. Static semantics
+
+### 3.1 Types
+
+Base types `Int Float Bool Str Unit`; `List[a]`, `Map[k, v]`, `Set[a]`; function types
+`(a, b) -> c`; `Option[a]` (`Some(x)`, `None`) and `Result[a, e]` (`Ok(x)`, `Err(e)`) from the
+prelude; user types from `type`; capabilities `Sys`, `Dir`, `Py` (§3.6); generators `Gen[a]`.
+There is no null, no subtyping and no implicit conversion (`float(i)`, `int(x)`, `str(x)`).
+
+### 3.2 Inference
+
+Hindley–Milner with let-polymorphism at top-level functions: every function gets the most
+general type its body allows (`trine check` prints it). Annotations are optional and only ever
+restrict. Lambdas, `let` and `var` are monomorphic. Mutually recursive functions are typed
+together (strongly connected components of the call graph).
+
+### 3.3 Operators
+
+`+` is defined on Int, Float and Str; `- * / %` on Int and Float (both sides the same type);
+comparisons `< <= > >=` on Int, Float, Str; `== !=` on any type except functions and
+capabilities (structural); `in` tests membership in List, Map (keys), Set, and Str (substring);
+`and or not` on Bool. `x?` on `Option`/`Result` returns early from the enclosing function with
+the `None`/`Err`; the function's own result must be the same kind.
+
+### 3.4 Traits
+
+`trait T:` declares methods whose first parameter is `self`; `impl T for Type:` provides them.
+A function using a method on a type variable gets a `where a: T` requirement, inferred or
+written. Built-in traits: `Num` (Int, Float), `Add` (Int, Float, Str), `Ord`, `Sized`
+(`len`), `Key` (map keys / set elements: no functions, capabilities or Floats), `Iter[e]` (what
+`for x in c` needs of a `c` whose type isn't known: `List[e]`, `Set[e]`, `Gen[e]`, or `Map[e, v]`,
+which loops over its keys; inferred only, not written). Capabilities
+can't implement traits. Calls are specialized when the type is known (no dispatch at run time).
+
+### 3.5 Values, records and ownership
+
+All values are immutable values (copy-on-write): assignment and argument passing never create
+aliasing visible to the program. `var` rebinds a name; `xs[i] = v` and `push` produce the new
+value (in place when not shared). Records are single-variant types with named fields:
+`p.x` reads, `p.with(x: 1.0)` copies with changes. Pattern matching must be exhaustive.
+
+### 3.6 Capabilities
+
+`main(sys)` receives the only `Sys`; no expression can create one. Outside-world operations
+take a capability: `args env read_line read_all now seed dir` take `Sys`; `read_file write_file
+list_dir subdir readonly python` take a `Dir`; `py_call` takes a `Py`. A function whose
+parameters' types can't contain a capability or a function can't affect the outside world;
+`trine caps` reports this per function and per module. Grants (`--allow-read`, `--allow-write`,
+`--allow-env`, `--allow-python`, `--allow-c`) decide at run time which capabilities can be
+obtained.
+
+### 3.7 Generators
+
+`fn f(...) yields T:` has type `(...) -> Gen[T]`; its body has type Unit and may use
+`yield e` with `e : T`. `yield` anywhere else (including lambdas) is an error. `for x in g`
+accepts `Gen[T]` with `x : T`.
+
+Dynamically: calling a generator runs nothing and returns the generator value (one step, as a
+call). `for x in g` runs `g`'s body from the start; each `yield v` runs the loop body with
+`x = v` (one step), then the generator continues. A `return` in the loop body leaves the loop's
+function; a `return` in the generator ends the loop. Generators can't be compared with `==`.
+
+### 3.8 Tasks
+
+`spawn(f)` with `f : () -> T` returns a `Task[T]`; `wait(t)` returns the `T`. The argument is a
+lambda or the name of a function without parameters. Rules, checked statically:
+
+- A task gets data, not authority: a lambda passed to `spawn` can't capture a value whose type
+  contains a capability or a function.
+- A task stays in the function that spawned it: `Task` can't appear in a function's parameter or
+  result types, inside another type (a list of tasks, an `Option[Task[T]]`, ...), or among a
+  lambda's captures.
+
+Dynamically, a program with tasks behaves exactly as if each task ran to completion at its
+`spawn`: same output in the same order, same error (and nothing the program did after a failed
+spawn is visible). Native code runs tasks on their own threads; a task that hasn't been waited
+for is joined when it is dropped, at the latest when its function returns. Tasks can't be
+compared with `==`.
+
+### 3.9 Modules
+
+`import "path.tr" as m` makes the module's `pub` names available as `m.name` (functions,
+types, constructors, traits). A module has no authority of its own. Import cycles are errors.
+
+## 4. Dynamic semantics
+
+- Evaluation is strict, left to right (arguments, operands, list/map literals, fields).
+- Int is 64-bit two's complement and **never wraps**: overflow is a run-time error. `/` on
+  Ints is floor division and `%` its matching remainder (sign of the divisor); dividing by
+  zero is an error. Float is IEEE-754 double; comparing NaN with `< <= > >=` is an error.
+- Indexing is bounds-checked; out of range is an error (the native compiler removes checks it
+  proves unnecessary, never changing behavior).
+- `print(x)` writes `str(x)` and a newline. Strings are sequences of Unicode characters:
+  `len(s)` counts characters, `s[i]` is a one-character string.
+- Maps and sets iterate in insertion order. `for` over a Map yields its keys.
+- A program's observable behavior (output, errors, exit status) is the same on every engine:
+  the interpreter, the VM and native code (the conformance suite enforces this).
+- Resource limits (`--max-steps`, `--max-mem`, `--max-time`, `--max-output`) stop a run with
+  an error; a step is a call or a loop test, counted identically by every engine.
+
+## 5. Built-in functions
+
+Output and conversion: `print str float int format_float`. Numbers: `abs min max sqrt sum`
+(`sum(n, zero, f)` adds `f(i)` for i in 0..n). Lists: `len push range grid par_map`.
+Strings: `chars join split trim starts_with ends_with ord chr parse_int parse_float`.
+Collections: `get keys values remove add set union intersection difference`. Tasks: `spawn wait`
+(§3.8). Capabilities:
+`args env read_line read_all now seed dir read_file write_file list_dir subdir readonly
+python py_call` (§3.6). Randomness: `random random_below` (pure SplitMix64 on a seed).
+Placeholders: `todo(msg)` type-checks as anything and fails when run.

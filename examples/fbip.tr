@@ -1,0 +1,41 @@
+# Functional but in-place: code that rebuilds a uniquely owned tree reuses the tree's own memory.
+# Written as pure functions, executed as in-place updates. Compare: trine rc examples/fbip.tr
+
+type Tree =
+  | Leaf
+  | Node(Tree, Int, Tree)
+
+fn build(depth, start):
+  if depth == 0: Leaf
+  else: Node(build(depth - 1, start * 2), start, build(depth - 1, start * 2 + 1))
+
+fn inc(t):
+  match t:
+    Leaf => Leaf
+    Node(l, x, r) => Node(inc(l), x + 1, inc(r))
+
+fn mirror(t):
+  match t:
+    Leaf => Leaf
+    Node(l, x, r) => Node(mirror(r), x, mirror(l))
+
+fn sum(t):
+  match t:
+    Leaf => 0
+    Node(l, x, r) => sum(l) + x + sum(r)
+
+fn leftmost(t):
+  match t:
+    Leaf => -1
+    Node(Leaf, x, _) => x
+    Node(l, _, _) => leftmost(l)
+
+fn main():
+  var t = build(10, 1)
+  print("nodes sum " + str(sum(t)) + ", leftmost " + str(leftmost(t)))
+  var i = 0
+  while i < 10:
+    t = inc(t)
+    i = i + 1
+  t = mirror(t)
+  print("after 10 x inc + mirror: sum " + str(sum(t)) + ", leftmost " + str(leftmost(t)))

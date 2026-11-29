@@ -1,0 +1,797 @@
+//! IR virtual machine: executes ownership IR and counts the reference-count traffic.
+//!
+//! The counts are what a compiled program would execute: one *dup* per reference created,
+//! one *drop* per reference released, only for heap values (scalars are unboxed in both
+//! strategies, so they are never counted). In Perceus mode the VM also acts as a checker:
+//! reading a moved slot, dropping twice, or returning with a live owned value is reported as
+//! an error, because it would be a use-after-free, double free or leak in compiled code.
+
+use crate::ast::{Span, UnOp};
+use crate::error::Error;
+use crate::interp::{binop_value, bump, call_builtin, IrClosure, Value};
+use crate::ir::*;
+use std::rc::Rc;
+
+pub struct Vm<'a> {
+    p: &'a IrProgram,
+    naive: bool,
+    depth: usize,
+    /// per function: its alias slots (borrowed parameters and borrowed locals)
+    alias_slots: Vec<Vec<usize>>,
+}
+
+enum Flow {
+    Normal,
+    Break,
+    Return(Value),
+}
+
+type VR<T> = Result<T, Error>;
+
+fn rt(sp: Span, msg: impl Into<String>) -> Error {
+    Error::new(sp, msg).kind("runtime error")
+}
+
+/// A step for the resource limits (S4), counted like the interpreter counts them.
+fn step(sp: Span) -> VR<()> {
+    crate::interp::tick(sp).map_err(|c| match c {
+        crate::interp::Ctrl::Err(e) => e,
+        _ => rt(sp, "internal error: step"),
+    })
+}
+
+fn bug(msg: String) -> Error {
+    Error::new(Span::default(), msg).kind("ownership bug")
+}
+
+thread_local! {
+    /// Addresses of string literals: immortal objects that live in the program image and are
+    /// never reference counted (as in Koka, Lean and Swift). Applies to every strategy equally.
+    static STATIC_STRS: std::cell::RefCell<std::collections::HashSet<usize>> = Default::default();
+}
+
+fn is_static(v: &Value) -> bool {
+    match v {
+        Value::Str(r) => STATIC_STRS.with(|s| s.borrow().contains(&(Rc::as_ptr(r) as *const u8 as usize))),
+        _ => false,
+    }
+}
+
+fn register_statics(ops: &[Op]) {
+    for op in ops {
+        match op {
+            Op::Lit { lit: Lit::Str(r), .. } => STATIC_STRS.with(|s| {
+                s.borrow_mut().insert(Rc::as_ptr(r) as *const u8 as usize);
+            }),
+            Op::If { then, els, .. } => {
+                register_statics(then);
+                register_statics(els);
+            }
+            Op::Loop { body } => register_statics(body),
+            Op::Match { arms, .. } => arms.iter().for_each(|(_, b)| register_statics(b)),
+            _ => {}
+        }
+    }
+}
+
+thread_local! {
+    /// Heap objects that borrowed (alias) slots of the current frame point at. The VM's aliases
+    /// hold real `Rc` clones, which compiled code doesn't have: discounting them makes "is this
+    /// the last reference?" match native code (callers' aliases aren't seen: a rare overcount).
+    static ALIASES: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// aliases held by the frames of callers (fixed while the callee runs)
+    static OUTER: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn heap_ptr(v: &Value) -> usize {
+    match v {
+        Value::Str(r) => Rc::as_ptr(r) as *const u8 as usize,
+        Value::List(r) => Rc::as_ptr(r) as *const u8 as usize,
+        Value::Ctor(_, r) => Rc::as_ptr(r) as *const u8 as usize,
+        Value::Map(r) | Value::Set(r) => Rc::as_ptr(r) as *const u8 as usize,
+        Value::IrClosure(r) => Rc::as_ptr(r) as *const u8 as usize,
+        _ => 0,
+    }
+}
+
+/// References to `v` as compiled code counts them (aliases excluded).
+fn rc_native(v: &Value) -> usize {
+    let n = v.rc_count();
+    if n <= 1 {
+        return n;
+    }
+    let p = heap_ptr(v);
+    let here = ALIASES.with(|a| a.borrow().iter().filter(|x| **x == p).count());
+    let outer = OUTER.with(|a| a.borrow().iter().filter(|x| **x == p).count());
+    n - (here + outer).min(n - 1)
+}
+
+fn clear_aliases() {
+    ALIASES.with(|a| a.borrow_mut().clear());
+}
+
+fn counted(v: &Value) -> bool {
+    v.is_heap() && !is_static(v)
+}
+
+fn count_dup(v: &Value) {
+    if counted(v) {
+        bump(|s| s.dups += 1);
+    }
+}
+
+/// Release one reference. If it was the last one, the object is freed, which in turn releases
+/// every reference the object holds (counted recursively, as compiled code would execute them).
+/// Bounds checks: executed (needed at run time) vs elided (proven by the verifier).
+/// Elided accesses are still validated here, so a verifier bug is reported, never silent.
+fn count_check(checked: bool) {
+    bump(|s| if checked { s.bounds_checked += 1 } else { s.bounds_elided += 1 });
+}
+
+fn count_drop(v: &Value) {
+    if counted(v) {
+        let frees = rc_native(v) == 1;
+        bump(|s| {
+            s.drops += 1;
+            if frees {
+                s.frees += 1
+            }
+        });
+        if frees {
+            release_children(v);
+        }
+    }
+}
+
+fn release_children(v: &Value) {
+    match v {
+        Value::List(xs) => xs.iter().for_each(count_drop),
+        Value::Ctor(_, fs) => fs.iter().for_each(count_drop),
+        Value::IrClosure(c) if !c.lent => c.env.iter().for_each(count_drop),
+        Value::Map(t) | Value::Set(t) => t.iter().for_each(|(k, v)| {
+            count_drop(k);
+            count_drop(v);
+        }),
+        _ => {}
+    }
+}
+
+/// Empty a uniquely owned constructor cell for reuse. Fields still held elsewhere (by binders that
+/// took them over) are moved, not released, when `moved_out` is set; all others are released.
+fn clear_cell(v: &mut Value, moved_out: bool) {
+    if let Value::Ctor(_, rc) = v {
+        if let Some(fields) = Rc::get_mut(rc) {
+            for f in fields.iter_mut() {
+                if !(moved_out && rc_native(f) > 1) {
+                    count_drop(f);
+                }
+                *f = Value::Unit;
+            }
+        }
+    }
+}
+
+/// Copying a list duplicates a reference to every heap element.
+fn count_copy(xs: &[Value]) {
+    let heap = xs.iter().filter(|x| counted(x)).count() as u64;
+    bump(|s| {
+        s.copies += 1;
+        s.allocations += 1;
+        s.dups += heap;
+    });
+}
+
+fn matches(p: &Pat, v: &Value, binds: &mut Vec<(Slot, Value, bool)>) -> bool {
+    match (p, v) {
+        (Pat::Wild, _) => true,
+        (Pat::Bind(s), v) => {
+            binds.push((*s, v.clone(), false));
+            true
+        }
+        (Pat::BindBor(s), v) => {
+            binds.push((*s, v.clone(), true));
+            true
+        }
+        (Pat::Int(a), Value::Int(b)) => a == b,
+        (Pat::Str(a), Value::Str(b)) => a.as_str() == b.as_ref(),
+        (Pat::Bool(a), Value::Bool(b)) => a == b,
+        (Pat::Ctor(n, subs), Value::Ctor(m, fields)) => n == m && subs.len() == fields.len() && subs.iter().zip(fields.iter()).all(|(q, f)| matches(q, f, binds)),
+        _ => false,
+    }
+}
+
+impl<'a> Vm<'a> {
+    pub fn new(p: &'a IrProgram, naive: bool) -> Self {
+        STATIC_STRS.with(|s| s.borrow_mut().clear());
+        for f in &p.fns {
+            register_statics(&f.body);
+        }
+        let alias_slots = p.fns.iter().map(|f| (0..f.n_slots as usize).filter(|&s| (s < f.n_params && f.borrowed[s]) || f.borrowed_slots[s]).collect()).collect();
+        OUTER.with(|o| o.borrow_mut().clear());
+        Vm { p, naive, depth: 0, alias_slots }
+    }
+
+    pub fn run_main(&mut self) -> VR<()> {
+        let main = *self.p.index.get("main").ok_or_else(|| rt(Span { line: 1, col: 1 }, "no `main` function to run"))?;
+        let args = if self.p.fns[main].n_params == 1 { vec![crate::sysio::sys()] } else { vec![] };
+        let v = self.call(main, args, Span::default())?;
+        count_drop(&v);
+        Ok(())
+    }
+
+    fn slot_name(&self, fi: usize, s: Slot) -> String {
+        format!("`{}` in {}", self.p.fns[fi].slot_names[s as usize], self.p.fns[fi].name)
+    }
+
+    fn read(&self, frame: &mut [Option<Value>], a: &Arg, fi: usize) -> VR<Value> {
+        let s = a.slot as usize;
+        match a.mode {
+            Mode::Copy => {
+                let v = frame[s].clone().ok_or_else(|| bug(format!("use after move: {}", self.slot_name(fi, a.slot))))?;
+                count_dup(&v);
+                Ok(v)
+            }
+            Mode::Move => frame[s].take().ok_or_else(|| bug(format!("use after move: {}", self.slot_name(fi, a.slot)))),
+            Mode::Bor => frame[s].clone().ok_or_else(|| bug(format!("borrow after move: {}", self.slot_name(fi, a.slot)))),
+            Mode::Own => Err(bug(format!("un-annotated operand {}", self.slot_name(fi, a.slot)))),
+        }
+    }
+
+    fn write(&self, frame: &mut [Option<Value>], s: Slot, v: Value, fi: usize) -> VR<()> {
+        if let Some(old) = frame[s as usize].replace(v) {
+            if counted(&old) && !self.p.fns[fi].borrowed_slots[s as usize] {
+                if self.naive {
+                    count_drop(&old);
+                } else {
+                    return Err(bug(format!("leak: overwrote a live value in {}", self.slot_name(fi, s))));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the current frame's alias slots (see ALIASES).
+    fn set_aliases(&self, frame: &[Option<Value>], fi: usize) {
+        ALIASES.with(|a| {
+            let mut a = a.borrow_mut();
+            a.clear();
+            for &s in &self.alias_slots[fi] {
+                if let Some(v) = &frame[s] {
+                    if v.is_heap() {
+                        a.push(heap_ptr(v));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Before a call: this frame's aliases stay alive (and unchanged) until the call returns.
+    fn push_outer(&self, frame: &[Option<Value>], fi: usize) -> usize {
+        OUTER.with(|o| {
+            let mut o = o.borrow_mut();
+            let mark = o.len();
+            for &s in &self.alias_slots[fi] {
+                if let Some(v) = &frame[s] {
+                    if v.is_heap() {
+                        o.push(heap_ptr(v));
+                    }
+                }
+            }
+            mark
+        })
+    }
+
+    fn pop_outer(mark: usize) {
+        OUTER.with(|o| o.borrow_mut().truncate(mark));
+    }
+
+    fn call(&mut self, fi: usize, args: Vec<Value>, sp: Span) -> VR<Value> {
+        self.depth += 1;
+        if self.depth > 20_000 {
+            return Err(rt(sp, "stack overflow: recursion is too deep"));
+        }
+        bump(|s| s.calls += 1);
+        if !self.p.fns[fi].uncounted {
+            step(sp)?;
+        }
+        let p = self.p;
+        let f = &p.fns[fi];
+        let mut frame: Vec<Option<Value>> = vec![None; f.n_slots as usize];
+        for (i, a) in args.into_iter().enumerate() {
+            frame[i] = Some(a);
+        }
+        let flow = self.exec(&f.body, &mut frame, fi)?;
+        let ret = match flow {
+            Flow::Return(v) => v,
+            _ => Value::Unit,
+        };
+        for (s, slot) in frame.iter_mut().enumerate() {
+            if let Some(v) = slot.take() {
+                if (s < f.n_params && f.borrowed[s]) || f.borrowed_slots[s] {
+                    continue; // lent to us; the owner releases it
+                }
+                if f.slot_names[s].starts_with("reuse.") {
+                    count_drop(&v); // an unused reuse token is a plain free
+                    continue;
+                }
+                if counted(&v) {
+                    if self.naive {
+                        count_drop(&v);
+                    } else {
+                        return Err(bug(format!("leak: {} still owned at return", self.slot_name(fi, s as Slot))));
+                    }
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(ret)
+    }
+
+    fn call_value(&mut self, fv: Value, args: Vec<Value>, sp: Span) -> VR<Value> {
+        match fv {
+            Value::IrClosure(c) => {
+                let callee = &self.p.fns[c.func];
+                let mut all = Vec::with_capacity(c.env.len() + args.len());
+                for (k, ev) in c.env.iter().enumerate() {
+                    if !callee.borrowed[k] {
+                        count_dup(ev);
+                    }
+                    all.push(ev.clone());
+                }
+                all.extend(args);
+                self.call(c.func, all, sp)
+            }
+            Value::Func(name) => {
+                let fi = self.p.index[name.as_ref()];
+                let borrowed = self.p.fns[fi].borrowed.clone();
+                // An unknown call site passes ownership; lend borrowed params and release them after.
+                let lent: Vec<Value> = args.iter().enumerate().filter(|(i, _)| borrowed[*i]).map(|(_, v)| v.clone()).collect();
+                let r = self.call(fi, args, sp)?;
+                lent.iter().for_each(count_drop);
+                Ok(r)
+            }
+            Value::Builtin(b) => {
+                let r = if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" { self.higher(b, &args, sp)? } else { call_builtin(b, &args, sp)? };
+                args.iter().for_each(count_drop);
+                Ok(r)
+            }
+            Value::CtorFn(n, _) => {
+                bump(|s| s.allocations += 1);
+                Ok(Value::Ctor(n, Rc::new(args)))
+            }
+            other => Err(rt(sp, format!("{} is not a function", other.repr()))),
+        }
+    }
+
+    /// grid / sum: builtins that call back into the program.
+    fn higher(&mut self, b: &str, args: &[Value], sp: Span) -> VR<Value> {
+        match (b, args) {
+            ("grid", [Value::Int(n), Value::Int(m), f]) => {
+                let mut rows = Vec::new();
+                for i in 0..*n {
+                    let mut row = Vec::new();
+                    for j in 0..*m {
+                        row.push(self.call_value(f.clone(), vec![Value::Int(i), Value::Int(j)], sp)?);
+                    }
+                    bump(|s| s.allocations += 1);
+                    rows.push(Value::List(Rc::new(row)));
+                }
+                bump(|s| s.allocations += 1);
+                Ok(Value::List(Rc::new(rows)))
+            }
+            ("spawn", [f]) => {
+                let v = self.call_value(f.clone(), vec![], sp)?;
+                Ok(Value::Ctor(Rc::from("#Task"), Rc::new(vec![v])))
+            }
+            ("par_map", [f, Value::List(xs)]) => {
+                let mut out = Vec::with_capacity(xs.len());
+                for x in xs.iter() {
+                    out.push(self.call_value(f.clone(), vec![x.clone()], sp)?);
+                }
+                bump(|s| s.allocations += 1);
+                Ok(Value::List(Rc::new(out)))
+            }
+            ("sum", [Value::Int(k), init, f]) => {
+                let mut acc = init.clone();
+                for t in 0..*k {
+                    let v = self.call_value(f.clone(), vec![Value::Int(t)], sp)?;
+                    acc = binop_value(crate::ast::BinOp::Add, acc, v, sp)?;
+                }
+                Ok(acc)
+            }
+            _ => Err(rt(sp, format!("bad arguments to `{}`", b))),
+        }
+    }
+
+    fn exec(&mut self, ops: &[Op], frame: &mut Vec<Option<Value>>, fi: usize) -> VR<Flow> {
+        for op in ops {
+            match op {
+                Op::Lit { dst, lit } => {
+                    let v = match lit {
+                        Lit::Int(i) => Value::Int(*i),
+                        Lit::Float(f) => Value::Float(*f),
+                        Lit::Bool(b) => Value::Bool(*b),
+                        Lit::Unit => Value::Unit,
+                        Lit::Str(s) => {
+                            bump(|s| s.allocations += 1);
+                            Value::Str(s.clone())
+                        }
+                    };
+                    self.write(frame, *dst, v, fi)?;
+                }
+                Op::Mov { dst, src } => {
+                    let v = self.read(frame, src, fi)?;
+                    self.write(frame, *dst, v, fi)?;
+                }
+                Op::Bin { dst, op, a, b, sp, checked } => {
+                    let x = self.read(frame, a, fi)?;
+                    let y = self.read(frame, b, fi)?;
+                    if !*checked {
+                        // proven free of overflow: still validated here, so a verifier bug is reported
+                        if let (Value::Int(p), Value::Int(q)) = (&x, &y) {
+                            let ok = match op {
+                                crate::ast::BinOp::Add => p.checked_add(*q).is_some(),
+                                crate::ast::BinOp::Sub => p.checked_sub(*q).is_some(),
+                                crate::ast::BinOp::Mul => p.checked_mul(*q).is_some(),
+                                _ => true,
+                            };
+                            if !ok {
+                                return Err(bug(format!("verifier bug: {} {:?} {} proven not to overflow", p, op, q)));
+                            }
+                            bump(|s| s.overflow_elided += 1);
+                        }
+                    }
+                    let consumed = a.mode == Mode::Move && counted(&x);
+                    let reused = consumed && matches!((&x, *op), (Value::Str(rc), crate::ast::BinOp::Add) if Rc::strong_count(rc) == 1);
+                    if reused {
+                        bump(|s| s.in_place += 1); // unique string: appended in place
+                    } else if consumed {
+                        count_drop(&x);
+                    }
+                    let v = binop_value(*op, x, y, *sp)?;
+                    self.write(frame, *dst, v, fi)?;
+                }
+                Op::Un { dst, op, a, sp } => {
+                    let x = self.read(frame, a, fi)?;
+                    let v = match (op, x) {
+                        (UnOp::Neg, Value::Int(i)) => Value::Int(i.checked_neg().ok_or_else(|| rt(*sp, "integer overflow"))?),
+                        (UnOp::Neg, Value::Float(f)) => Value::Float(-f),
+                        (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
+                        (_, v) => return Err(rt(*sp, format!("bad operand {}", v.repr()))),
+                    };
+                    self.write(frame, *dst, v, fi)?;
+                }
+                Op::List { dst, items } => {
+                    let mut v = Vec::with_capacity(items.len());
+                    for a in items {
+                        v.push(self.read(frame, a, fi)?);
+                    }
+                    bump(|s| s.allocations += 1);
+                    self.write(frame, *dst, Value::List(Rc::new(v)), fi)?;
+                }
+                Op::Ctor { dst, name, fields, reuse } => {
+                    let mut v = Vec::with_capacity(fields.len());
+                    for a in fields {
+                        v.push(self.read(frame, a, fi)?);
+                    }
+                    if let Some(tok) = reuse {
+                        if let Some(Value::Ctor(old_name, mut rc)) = frame[*tok as usize].take() {
+                            if rc.len() == v.len() {
+                                if let Some(cell) = Rc::get_mut(&mut rc) {
+                                    *cell = v; // build in place: no free, no allocation
+                                    bump(|s| s.reuses += 1);
+                                    self.write(frame, *dst, Value::Ctor(name.clone(), rc), fi)?;
+                                    continue;
+                                }
+                            }
+                            count_drop(&Value::Ctor(old_name, rc)); // wrong size: free it after all
+                        }
+                    }
+                    if !v.is_empty() {
+                        bump(|s| s.allocations += 1);
+                    }
+                    self.write(frame, *dst, Value::Ctor(name.clone(), Rc::new(v)), fi)?;
+                }
+                Op::Call { dst, func, args, sp } => {
+                    let mut av = Vec::with_capacity(args.len());
+                    for a in args {
+                        av.push(self.read(frame, a, fi)?);
+                    }
+                    let mark = self.push_outer(frame, fi);
+                    let v = self.call(*func, av, *sp);
+                    Self::pop_outer(mark);
+                    self.write(frame, *dst, v?, fi)?;
+                }
+                Op::CallVal { dst, f, args, sp } => {
+                    let fv = self.read(frame, f, fi)?;
+                    let mut av = Vec::with_capacity(args.len());
+                    for a in args {
+                        av.push(self.read(frame, a, fi)?);
+                    }
+                    let mark = self.push_outer(frame, fi);
+                    let v = self.call_value(fv, av, *sp);
+                    Self::pop_outer(mark);
+                    self.write(frame, *dst, v?, fi)?;
+                }
+                Op::Builtin { dst, name, args, sp } => {
+                    let mut av = Vec::with_capacity(args.len());
+                    for a in args {
+                        av.push(self.read(frame, a, fi)?);
+                    }
+                    let v = if *name == "grid" || *name == "sum" || *name == "par_map" || *name == "spawn" {
+                        self.higher(name, &av, *sp)?
+                    } else if (*name == "add" || *name == "remove" || *name == "#mset") && args[0].mode != Mode::Bor {
+                        // the collection is handed over: changed in place when nobody else has it
+                        if av[0].rc_count() != 1 {
+                            if let Value::Map(t) | Value::Set(t) = &av[0] {
+                                let ks: Vec<Value> = t.iter().flat_map(|(k, v)| [k.clone(), v.clone()]).collect();
+                                count_copy(&ks);
+                            }
+                        } else {
+                            bump(|s| s.in_place += 1);
+                        }
+                        crate::interp::builtin_own(name, av, *sp)?
+                    } else {
+                        call_builtin(name, &av, *sp)?
+                    };
+                    self.write(frame, *dst, v, fi)?;
+                }
+                Op::Push { dst, list, item, sp } => {
+                    let lv = self.read(frame, list, fi)?;
+                    let iv = self.read(frame, item, fi)?;
+                    match lv {
+                        Value::List(mut rc) => {
+                            if Rc::get_mut(&mut rc).is_some() {
+                                bump(|s| s.in_place += 1);
+                            } else {
+                                count_copy(&rc);
+                            }
+                            Rc::make_mut(&mut rc).push(iv);
+                            self.write(frame, *dst, Value::List(rc), fi)?;
+                        }
+                        other => return Err(rt(*sp, format!("push: {} is not a list", other.repr()))),
+                    }
+                }
+                Op::Index { dst, base, idx, sp, borrow, checked, take, .. } => {
+                    if *take {
+                        // a unique list gives up the element (it is overwritten next): no copy
+                        let i = match &frame[idx.slot as usize] {
+                            Some(Value::Int(i)) => Some(*i),
+                            _ => None,
+                        };
+                        if let (Some(i), Some(Value::List(xs))) = (i, frame[base.slot as usize].as_mut()) {
+                            if let Some(v) = Rc::get_mut(xs) {
+                                if i >= 0 && (i as usize) < v.len() {
+                                    count_check(*checked);
+                                    let el = std::mem::replace(&mut v[i as usize], Value::Unit);
+                                    self.write(frame, *dst, el, fi)?;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    let b = self.read(frame, base, fi)?;
+                    let iv = self.read(frame, idx, fi)?;
+                    if let Value::Map(t) = &b {
+                        let v = match t.get(&iv) {
+                            Some(v) => v.clone(),
+                            None => return Err(rt(*sp, format!("key {} is not in the map", iv.repr()))),
+                        };
+                        if !*borrow {
+                            count_dup(&v);
+                        }
+                        drop(b);
+                        self.write(frame, *dst, v, fi)?;
+                        continue;
+                    }
+                    let i = match iv {
+                        Value::Int(i) => i,
+                        _ => return Err(rt(*sp, "index must be an Int")),
+                    };
+                    count_check(*checked);
+                    let v = match &b {
+                        Value::List(xs) => {
+                            if i < 0 || i as usize >= xs.len() {
+                                if !*checked {
+                                    return Err(bug(format!("verifier bug: index {} proven in bounds but list has length {}", i, xs.len())));
+                                }
+                                return Err(rt(*sp, format!("index {} is out of bounds for a list of length {}", i, xs.len())));
+                            }
+                            let v = xs[i as usize].clone();
+                            if !*borrow {
+                                count_dup(&v);
+                            }
+                            v
+                        }
+                        Value::Str(s) if !*checked && (i < 0 || i as usize >= s.chars().count()) => {
+                            return Err(bug(format!("verifier bug: index {} proven in bounds but string has length {}", i, s.chars().count())));
+                        }
+                        Value::Str(s) => match s.chars().nth(i.max(0) as usize).filter(|_| i >= 0) {
+                            Some(c) => {
+                                bump(|s| s.allocations += 1);
+                                Value::Str(c.to_string().into())
+                            }
+                            None => return Err(rt(*sp, format!("index {} is out of bounds for a string of length {}", i, s.chars().count()))),
+                        },
+                        other => return Err(rt(*sp, format!("can't index into {}", other.repr()))),
+                    };
+                    drop(b);
+                    self.write(frame, *dst, v, fi)?;
+                }
+                Op::SetIndex { list, idx, val, sp, checked, .. } => {
+                    let iv = self.read(frame, idx, fi)?;
+                    let v = self.read(frame, val, fi)?;
+                    if let Some(Value::Map(rc)) = frame[*list as usize].as_mut() {
+                        if Rc::get_mut(rc).is_some() {
+                            bump(|s| s.in_place += 1);
+                        } else {
+                            let ks: Vec<Value> = rc.iter().flat_map(|(k, v)| [k.clone(), v.clone()]).collect();
+                            count_copy(&ks);
+                        }
+                        let t = Rc::make_mut(rc);
+                        if let Some(old) = t.get(&iv) {
+                            count_drop(&old.clone());
+                            // the old key object stays; the new key is released
+                            count_drop(&iv);
+                        }
+                        t.insert(iv, v);
+                        continue;
+                    }
+                    let i = match iv {
+                        Value::Int(i) => i,
+                        _ => return Err(rt(*sp, "index must be an Int")),
+                    };
+                    let name = self.slot_name(fi, *list);
+                    count_check(*checked);
+                    match frame[*list as usize].as_mut() {
+                        Some(Value::List(rc)) => {
+                            if i < 0 || i as usize >= rc.len() {
+                                if !*checked {
+                                    return Err(bug(format!("verifier bug: index {} proven in bounds but list has length {}", i, rc.len())));
+                                }
+                                return Err(rt(*sp, format!("index {} is out of bounds for a list of length {}", i, rc.len())));
+                            }
+                            if Rc::get_mut(rc).is_some() {
+                                bump(|s| s.in_place += 1);
+                            } else {
+                                count_copy(rc);
+                            }
+                            let old = std::mem::replace(&mut Rc::make_mut(rc)[i as usize], v);
+                            count_drop(&old);
+                        }
+                        Some(_) => return Err(rt(*sp, "not a list")),
+                        None => return Err(bug(format!("assignment into moved slot {}", name))),
+                    }
+                }
+                Op::Closure { dst, func, caps, lent } => {
+                    let mut env = Vec::with_capacity(caps.len());
+                    for a in caps {
+                        env.push(self.read(frame, a, fi)?);
+                    }
+                    bump(|s| s.allocations += 1);
+                    self.write(frame, *dst, Value::IrClosure(Rc::new(IrClosure { func: *func, env, lent: *lent, generator: self.p.fns[*func].name.strip_suffix("$gen").map(Rc::from) })), fi)?;
+                }
+                Op::FnVal { dst, func } => {
+                    let v = Value::Func(self.p.fns[*func].name.as_str().into());
+                    self.write(frame, *dst, v, fi)?;
+                }
+                Op::CtorFn { dst, name, arity } => self.write(frame, *dst, Value::CtorFn(name.clone(), *arity), fi)?,
+                Op::BuiltinVal { dst, name } => self.write(frame, *dst, Value::Builtin(name), fi)?,
+                Op::If { cond, then, els } => {
+                    let c = self.read(frame, cond, fi)?;
+                    let branch = match c {
+                        Value::Bool(true) => then,
+                        Value::Bool(false) => els,
+                        _ => return Err(rt(Span::default(), "condition must be a Bool")),
+                    };
+                    match self.exec(branch, frame, fi)? {
+                        Flow::Normal => {}
+                        other => return Ok(other),
+                    }
+                }
+                Op::Loop { body } => loop {
+                    // the position is only worked out when the step limit is reached
+                    step(Span::default()).map_err(|mut e| {
+                        e.span = crate::ir::loop_span(body);
+                        e
+                    })?;
+                    match self.exec(body, frame, fi)? {
+                        Flow::Normal => {}
+                        Flow::Break => break,
+                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                    }
+                },
+                Op::Break => return Ok(Flow::Break),
+                Op::Match { scrut, arms, sp } => {
+                    // Is the scrutinee uniquely owned right now (before we take a borrow of it)?
+                    self.set_aliases(frame, fi);
+                    let unique = frame[scrut.slot as usize].as_ref().map_or(false, |x| counted(x) && rc_native(x) == 1);
+                    clear_aliases();
+                    let v = self.read(frame, scrut, fi)?;
+                    let mut chosen = None;
+                    for (k, (pat, _)) in arms.iter().enumerate() {
+                        let mut binds = Vec::new();
+                        if matches(pat, &v, &mut binds) {
+                            chosen = Some((k, binds));
+                            break;
+                        }
+                    }
+                    drop(v);
+                    match chosen {
+                        Some((k, binds)) => {
+                            let body = &arms[k].1;
+                            // Drop specialization: the arm drops the unique scrutinee up front, so its
+                            // fields move into the binders (no dups) and the cell is freed or reused
+                            // without releasing them.
+                            let prefix = body.iter().take_while(|o| matches!(o, Op::Drop { .. } | Op::DropReuse { .. })).count();
+                            let pos = body[..prefix].iter().position(|o| matches!(o, Op::Drop { slot } | Op::DropReuse { slot, .. } if *slot == scrut.slot));
+                            // (flat patterns only, as native code does it: see cgen's drop specialization)
+                            let top_ctor = matches!(arms[k].0, Pat::Ctor(_, ref subs) if !subs.is_empty() && subs.iter().all(|q| matches!(q, Pat::Wild | Pat::Bind(_) | Pat::BindBor(_))))
+                                && scrut.mode == crate::ir::Mode::Bor;
+                            let moved = self.p.drop_specialization && unique && top_ctor && pos.is_some();
+                            for (s, fv, borrowed) in binds {
+                                if !borrowed && !moved {
+                                    count_dup(&fv);
+                                }
+                                self.write(frame, s, fv, fi)?;
+                            }
+                            let flow = if moved {
+                                let idx = pos.unwrap();
+                                let mut cell = frame[scrut.slot as usize].take().unwrap();
+                                self.set_aliases(frame, fi);
+                                clear_cell(&mut cell, true);
+                                match &body[idx] {
+                                    Op::DropReuse { token, .. } => frame[*token as usize] = Some(cell),
+                                    _ => count_drop(&cell),
+                                }
+                                clear_aliases();
+                                match self.exec(&body[..idx], frame, fi)? {
+                                    Flow::Normal => self.exec(&body[idx + 1..], frame, fi)?,
+                                    other => other,
+                                }
+                            } else {
+                                self.exec(body, frame, fi)?
+                            };
+                            match flow {
+                                Flow::Normal => {}
+                                other => return Ok(other),
+                            }
+                        }
+                        None => return Err(rt(*sp, "no match arm matched")),
+                    }
+                }
+                Op::Ret { val } => {
+                    let v = self.read(frame, val, fi)?;
+                    return Ok(Flow::Return(v));
+                }
+                Op::DropReuse { slot, token } => {
+                    let v = frame[*slot as usize].take().ok_or_else(|| bug(format!("double drop: {}", self.slot_name(fi, *slot))))?;
+                    self.set_aliases(frame, fi);
+                    let reusable = matches!(&v, Value::Ctor(_, rc) if !rc.is_empty()) && rc_native(&v) == 1;
+                    if reusable {
+                        // Keep the cell; release its fields (anyone who needs them holds a dup).
+                        let mut v = v;
+                        clear_cell(&mut v, false);
+                        frame[*token as usize] = Some(v);
+                    } else {
+                        count_drop(&v);
+                        frame[*token as usize] = None;
+                    }
+                    clear_aliases();
+                }
+                Op::Drop { slot } => {
+                    let v = frame[*slot as usize].take().ok_or_else(|| bug(format!("double drop: {}", self.slot_name(fi, *slot))))?;
+                    if counted(&v) && !self.alias_slots[fi].is_empty() {
+                        // (children freed with it may be aliased here too)
+                        self.set_aliases(frame, fi);
+                        count_drop(&v);
+                        clear_aliases();
+                    } else {
+                        count_drop(&v);
+                    }
+                }
+            }
+        }
+        Ok(Flow::Normal)
+    }
+}

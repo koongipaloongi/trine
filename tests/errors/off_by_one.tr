@@ -1,0 +1,8 @@
+fn last(xs):
+  var i = 0
+  while i <= len(xs):
+    i = i + 1
+  xs[i - 1]
+
+fn main():
+  print(last([1, 2, 3]))

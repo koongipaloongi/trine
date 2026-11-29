@@ -1,0 +1,7 @@
+type Shape =
+  | Circle(name: Str, r: Float)
+  | Rect(name: Str, w: Float, h: Float)
+
+fn main():
+  let s = Circle("c", 1.0)
+  print(s.r)

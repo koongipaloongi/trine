@@ -1,0 +1,31 @@
+# Matrix multiply as a pure kernel (bet 3). The algorithm never changes; schedules only change speed.
+
+fn rand_matrix(n, m, seed):
+  var s = seed
+  var rows = []
+  for i in range(n):
+    var row = []
+    for j in range(m):
+      s = (s * 1103515245 + 12345) % 2147483648
+      row = push(row, float(s % 2000 - 1000) / 7.0)
+    rows = push(rows, row)
+  rows
+
+fn matmul(a, b):
+  let n = len(a)
+  let k = len(b)
+  let m = len(b[0])
+  grid(n, m, fn(i, j) => sum(k, 0.0, fn(t) => a[i][t] * b[t][j]))
+
+fn main():
+  let n = 96
+  let a = rand_matrix(n, n, 1)
+  let b = rand_matrix(n, n, 2)
+  let c = matmul(a, b)
+  var total = 0.0
+  for row in c:
+    for x in row:
+      total = total + x
+  print(total)
+  print(c[0][0])
+  print(c[n - 1][n - 1])

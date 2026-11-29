@@ -1,0 +1,342 @@
+# The Trine lexer, written in Trine (roadmap 38a).
+#
+# Prints the same canonical token list as `trine tokens FILE` (src/lexer.rs: `dump`), and the
+# test suite compares the two on every example. Run it with:
+#   trine run selfhost/lexer.tr --allow-read=DIR -- DIR FILE.tr
+#
+# One known difference: outside strings and comments, a non-ASCII character counts as a letter
+# here (Rust's `is_alphabetic` knows the Unicode tables; Trine doesn't have them yet).
+
+type Lexed = Lexed(text: Str, next: Int, delta: Int)
+
+fn pos(line: Int, col: Int) -> Str:
+  str(line) + ":" + str(col)
+
+fn is_digit(c: Str) -> Bool:
+  let o = ord(c)
+  o >= 48 and o <= 57
+
+fn is_alpha(c: Str) -> Bool:
+  let o = ord(c)
+  (o >= 65 and o <= 90) or (o >= 97 and o <= 122) or o >= 128
+
+fn is_alnum(c: Str) -> Bool:
+  is_alpha(c) or is_digit(c)
+
+fn esc(s: Str) -> Str:
+  var o = "\""
+  for c in chars(s):
+    if c == "\n":
+      o = o + "\\n"
+    elif c == "\t":
+      o = o + "\\t"
+    elif c == "\"":
+      o = o + "\\\""
+    elif c == "\\":
+      o = o + "\\\\"
+    else:
+      o = o + c
+  o + "\""
+
+# like Rust's str::lines: split on \n, drop a trailing \r, no empty piece after a final \n
+fn src_lines(src: Str) -> List[Str]:
+  var parts = split(src, "\n")
+  var out = []
+  let n = len(parts)
+  for k in range(n):
+    let p = parts[k]
+    if k < n - 1 or p != "":
+      if ends_with(p, chr(13)):
+        let cs = chars(p)
+        var q = ""
+        for j in range(len(cs) - 1):
+          q = q + cs[j]
+        out = push(out, q)
+      else:
+        out = push(out, p)
+  out
+
+fn keyword(w: Str) -> Str:
+  let kws = {"fn": "Fn", "let": "Let", "var": "Var", "if": "If", "elif": "Elif", "else": "Else", "while": "While", "for": "For", "in": "In", "return": "Return", "match": "Match", "type": "Type", "trait": "Trait", "impl": "Impl", "where": "Where", "true": "True", "false": "False", "and": "And", "or": "Or", "not": "Not", "_": "Underscore"}
+  match get(kws, w):
+    Some(k) => k
+    None => "Ident " + w
+
+fn lex_number(cs: List[Str], start: Int, ln: Int) -> Result[Lexed, Str]:
+  let n = len(cs)
+  var i = start
+  var text = ""
+  while i < n and (is_digit(cs[i]) or cs[i] == "_"):
+    if cs[i] != "_":
+      text = text + cs[i]
+    i = i + 1
+  var is_float = false
+  if i + 1 < n and cs[i] == "." and is_digit(cs[i + 1]):
+    is_float = true
+    text = text + "."
+    i = i + 1
+    while i < n and is_digit(cs[i]):
+      text = text + cs[i]
+      i = i + 1
+  let p = pos(ln, start + 1)
+  if is_float:
+    match parse_float(text):
+      Some(f) => Ok(Lexed(p + " Float " + str(f), i, 0))
+      None => Err(p + " bad float literal")
+  else:
+    match parse_int(text):
+      Some(v) => Ok(Lexed(p + " Int " + str(v), i, 0))
+      None => Err(p + " integer literal too large for Int")
+
+fn escape_char(c: Str) -> Option[Str]:
+  if c == "n":
+    Some("\n")
+  elif c == "t":
+    Some("\t")
+  elif c == "\"":
+    Some("\"")
+  elif c == "\\":
+    Some("\\")
+  else:
+    None
+
+fn lex_string(cs: List[Str], start: Int, ln: Int) -> Result[Lexed, Str]:
+  let n = len(cs)
+  var i = start + 1
+  var s = ""
+  var done = false
+  while not done:
+    if i >= n:
+      return Err(pos(ln, start + 1) + " unterminated string literal")
+    let ch = cs[i]
+    if ch == "\"":
+      i = i + 1
+      done = true
+    elif ch == "\\" and i + 1 < n:
+      i = i + 1
+      match escape_char(cs[i]):
+        Some(e) =>
+          s = s + e
+        None =>
+          return Err(pos(ln, i + 1) + " unknown escape \\" + cs[i])
+      i = i + 1
+    else:
+      s = s + ch
+      i = i + 1
+  Ok(Lexed(pos(ln, start + 1) + " Str " + esc(s), i, 0))
+
+fn all_digits(cs: List[Str], from: Int) -> Bool:
+  var ok = from < len(cs)
+  for k in range(from, len(cs)):
+    if not is_digit(cs[k]):
+      ok = false
+  ok
+
+fn join_range(cs: List[Str], a: Int, b: Int) -> Str:
+  var o = ""
+  for k in range(a, b):
+    o = o + cs[k]
+  o
+
+# the f-string part `{...}` whose `{` is at `i`: (part text, index after the `}`)
+fn lex_fpart(cs: List[Str], i: Int, ln: Int) -> Result[Lexed, Str]:
+  let n = len(cs)
+  let start = i + 1
+  var j = start
+  var depth = 0
+  var in_str = false
+  var found = false
+  while j < n and not found:
+    let d = cs[j]
+    if in_str:
+      if d == "\\":
+        j = j + 1
+      elif d == "\"":
+        in_str = false
+    elif d == "\"":
+      in_str = true
+    elif d == "(" or d == "[" or d == "{":
+      depth = depth + 1
+    elif d == ")" or d == "]" or (d == "}" and depth > 0):
+      depth = depth - 1
+    elif d == "}":
+      found = true
+    if not found:
+      j = j + 1
+  if j >= n:
+    return Err(pos(ln, i + 1) + " unclosed `{` in an f-string")
+  let inner = slice(cs, start, j)
+  # an optional `:.N` at the end: the last ":." followed only by digits
+  var k = -1
+  for t in range(len(inner) - 1):
+    if inner[t] == ":" and inner[t + 1] == ".":
+      k = t
+  var src = join_range(inner, 0, len(inner))
+  var dec = "-"
+  if k >= 0 and all_digits(inner, k + 2):
+    src = join_range(inner, 0, k)
+    match parse_int(join_range(inner, k + 2, len(inner))):
+      Some(v) =>
+        if v <= 4294967295:
+          dec = str(v)
+      None =>
+        dec = "-"
+  if trim(src) == "":
+    return Err(pos(ln, i + 1) + " empty `{}` in an f-string")
+  Ok(Lexed("Expr(" + esc(src) + " " + pos(ln, start + 1) + " " + dec + ")", j + 1, 0))
+
+fn slice(cs: List[Str], a: Int, b: Int) -> List[Str]:
+  var o = []
+  for k in range(a, b):
+    o = push(o, cs[k])
+  o
+
+fn lex_fstring(cs: List[Str], start: Int, ln: Int) -> Result[Lexed, Str]:
+  let n = len(cs)
+  var i = start + 2
+  var parts = []
+  var lit = ""
+  var done = false
+  while not done:
+    if i >= n:
+      return Err(pos(ln, start + 1) + " unterminated string literal")
+    let ch = cs[i]
+    let next = if i + 1 < n: cs[i + 1] else: ""
+    if ch == "\"":
+      i = i + 1
+      done = true
+    elif ch == "\\" and i + 1 < n:
+      match escape_char(next):
+        Some(e) =>
+          lit = lit + e
+        None =>
+          return Err(pos(ln, i + 2) + " unknown escape \\" + next)
+      i = i + 2
+    elif (ch == "{" and next == "{") or (ch == "}" and next == "}"):
+      lit = lit + ch
+      i = i + 2
+    elif ch == "}":
+      return Err(pos(ln, i + 1) + " a lone `}` in an f-string: write `}}` for a brace")
+    elif ch == "{":
+      let part = lex_fpart(cs, i, ln)?
+      if lit != "":
+        parts = push(parts, "Lit(" + esc(lit) + ")")
+        lit = ""
+      parts = push(parts, part.text)
+      i = part.next
+    else:
+      lit = lit + ch
+      i = i + 1
+  if lit != "" or len(parts) == 0:
+    parts = push(parts, "Lit(" + esc(lit) + ")")
+  Ok(Lexed(pos(ln, start + 1) + " FStr " + join(parts, " "), i, 0))
+
+fn lex_word(cs: List[Str], start: Int, ln: Int) -> Lexed:
+  let n = len(cs)
+  var i = start
+  var w = ""
+  while i < n and (is_alnum(cs[i]) or cs[i] == "_"):
+    w = w + cs[i]
+    i = i + 1
+  Lexed(pos(ln, start + 1) + " " + keyword(w), i, 0)
+
+fn lex_symbol(cs: List[Str], i: Int, ln: Int) -> Result[Lexed, Str]:
+  let c = cs[i]
+  let two = if i + 1 < len(cs): c + cs[i + 1] else: c
+  let twos = {"->": "Arrow", "=>": "FatArrow", "==": "EqEq", "!=": "Ne", "<=": "Le", ">=": "Ge"}
+  let ones = {"(": "LParen", ")": "RParen", "[": "LBracket", "{": "LBrace", "}": "RBrace", "]": "RBracket", ",": "Comma", ":": "Colon", "=": "Assign", "<": "Lt", ">": "Gt", "+": "Plus", "-": "Minus", "*": "Star", "/": "Slash", "%": "Percent", "|": "Pipe", ".": "Dot", "?": "Question"}
+  let p = pos(ln, i + 1)
+  match get(twos, two):
+    Some(t) => Ok(Lexed(p + " " + t, i + 2, 0))
+    None =>
+      match get(ones, c):
+        None => Err(p + " unexpected character '" + c + "'")
+        Some(t) =>
+          let delta = if c == "(" or c == "[" or c == "{": 1 elif c == ")" or c == "]" or c == "}": -1 else: 0
+          Ok(Lexed(p + " " + t, i + 1, delta))
+
+fn lex(src: Str) -> Result[List[Str], Str]:
+  var out = []
+  var indents = [0]
+  var depth = 0
+  let lines = src_lines(src)
+  for ln0 in range(len(lines)):
+    let ln = ln0 + 1
+    let cs = chars(lines[ln0])
+    let n = len(cs)
+    var i = 0
+    while i < n and (cs[i] == " " or cs[i] == "\t"):
+      if cs[i] == "\t":
+        return Err(pos(ln, i + 1) + " tabs are not allowed for indentation; use spaces")
+      i = i + 1
+    let width = i
+    if i < n and cs[i] != "#":
+      if depth == 0:
+        let cur = indents[len(indents) - 1]
+        if width > cur:
+          indents = push(indents, width)
+          out = push(out, pos(ln, 1) + " Indent")
+        elif width < cur:
+          while width < indents[len(indents) - 1]:
+            indents = pop(indents)
+            out = push(out, pos(ln, 1) + " Dedent")
+          if width != indents[len(indents) - 1]:
+            return Err(pos(ln, 1) + " inconsistent indentation: this line doesn't line up with any enclosing block")
+      while i < n:
+        let c = cs[i]
+        let next = if i + 1 < n: cs[i + 1] else: ""
+        if c == " ":
+          i = i + 1
+        elif c == "#":
+          i = n
+        elif is_digit(c):
+          let t = lex_number(cs, i, ln)?
+          out = push(out, t.text)
+          i = t.next
+        elif c == "f" and next == "\"":
+          let t = lex_fstring(cs, i, ln)?
+          out = push(out, t.text)
+          i = t.next
+        elif is_alpha(c) or c == "_":
+          let t = lex_word(cs, i, ln)
+          out = push(out, t.text)
+          i = t.next
+        elif c == "\"":
+          let t = lex_string(cs, i, ln)?
+          out = push(out, t.text)
+          i = t.next
+        else:
+          let t = lex_symbol(cs, i, ln)?
+          depth = depth + t.delta
+          out = push(out, t.text)
+          i = t.next
+      if depth == 0:
+        out = push(out, pos(ln, n + 1) + " Newline")
+  let end = pos(len(lines) + 1, 1)
+  while len(indents) > 1:
+    indents = pop(indents)
+    out = push(out, end + " Dedent")
+  Ok(push(out, end + " Eof"))
+
+fn pop(xs: List[Int]) -> List[Int]:
+  var o = []
+  for k in range(len(xs) - 1):
+    o = push(o, xs[k])
+  o
+
+fn main(sys):
+  let a = args(sys)
+  if len(a) != 2:
+    print("usage: trine run selfhost/lexer.tr --allow-read=DIR -- DIR FILE.tr")
+  else:
+    match dir(sys, a[0]):
+      Err(e) => print(e)
+      Ok(d) =>
+        match read_file(d, a[1]):
+          Err(e) => print(e)
+          Ok(src) =>
+            match lex(src):
+              Ok(toks) =>
+                for t in toks:
+                  print(t)
+              Err(e) => print("error " + e)

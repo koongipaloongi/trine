@@ -1,0 +1,2155 @@
+/* Trine native runtime.
+ *
+ * Values are tagged (16 bytes). Heap objects carry a reference count; literals are immortal
+ * (rc < 0) and never counted. The generated code performs exactly the dup / move / drop operations
+ * the ownership pass decided, so this file contains no reference-counting policy of its own.
+ *
+ * Every user-visible behaviour (printing, errors, integer semantics) matches the reference
+ * interpreter byte for byte; the differential tests depend on it.
+ */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE /* pthread_timedjoin_np for --max-time */
+#endif
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#include <string.h>
+#include <math.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#define dup trine_posix_dup_ /* the runtime's dup() is reference counting */
+#include <unistd.h>
+#undef dup
+#include <dirent.h>
+#include <limits.h>
+
+/* T_IMM: a one-field constructor whose field is a scalar (`Some(3)`, `Ok(2.5)`), held in the value
+   itself instead of a heap cell: aux = constructor id | field tag << 24, u = the field (42a) */
+enum { T_UNIT, T_INT, T_FLOAT, T_BOOL, T_OBJ, T_FN, T_BUILTIN, T_CTORFN, T_IMM };
+enum { K_STR, K_LIST, K_CTOR, K_CLOSURE, K_MAP, K_SET, K_CAP, K_TASK };
+
+/* `cls`: the small-object pool class it came from (16-byte steps), 0 = malloc */
+typedef struct Obj { int64_t rc; int32_t kind; int32_t cls; } Obj;
+typedef struct V { int32_t tag; int32_t aux; union { int64_t i; double f; Obj *o; } u; } V;
+
+typedef struct { Obj h; int64_t len; int64_t nchars; int32_t ascii; char data[]; } Str;
+/* Lists adapt their storage to their contents (like PyPy's list strategies): all-Int lists hold raw
+ * int64, all-Float raw double, all-Bool one byte per element, anything else tagged values. A list
+ * switches to tagged storage only if a value of another kind is stored into it. */
+enum { ST_EMPTY, ST_INT, ST_FLOAT, ST_BOOL, ST_V };
+/* 45b: a list of all-Float records (compiled code's `TRk`) stores their fields flat, N doubles
+ * per element, with storage ST_R0 + k. Only compiled code that knows the record type reads and
+ * writes it as such; any other access first turns it into tagged storage (boxing each element),
+ * which is unobservable: elements are values. */
+#define ST_R0 8
+static const int *trine_rec_n;    /* fields per record kind k */
+static const int *trine_rec_ctor; /* constructor id of record kind k */
+/* `dcls`: pool class of the element buffer `d` (0 = malloc) */
+typedef struct List_ { Obj h; int64_t len; int64_t cap; int32_t st; int32_t dcls; void *d; } List;
+#define LI(l) ((int64_t *)(l)->d)
+#define LF(l) ((double *)(l)->d)
+#define LB(l) ((uint8_t *)(l)->d)
+#define LV(l) ((V *)(l)->d)
+typedef struct { Obj h; int32_t ctor; int32_t n; V f[]; } Ctor;
+/* lent: the environment is borrowed from the creating frame (non-escaping closure), not owned. */
+typedef struct { Obj h; int32_t fn; int32_t n; int32_t lent; V env[]; } Closure;
+/* Maps and sets (a set's values are unused): insertion-ordered hash tables. Entries live in
+   arrays in insertion order (removed ones are marked dead until compaction); `ix` is an
+   open-addressing index of entry numbers (-1 = empty). */
+typedef struct { Obj h; int64_t n, cap, live, ixcap; V *k, *v; uint64_t *hs; uint8_t *alive; int64_t *ix; } Map;
+#define AS_MAP(x) ((Map *)(x).u.o)
+/* a capability (see "capability-gated I/O"): Sys, or a directory (`root` canonical, `shown` as written) */
+/* py: a running Python script (37a): its process and the pipes to and from its driver */
+typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py, pid; FILE *to, *from; } Cap;
+static void py_close(Cap *c);
+#define AS_CAP(x) ((Cap *)(x).u.o)
+static void map_free_parts(Map *m);
+static int map_eq(Map *a, Map *b, int line, int col);
+struct Buf;
+
+static const char *trine_path = "program.tr";
+static const char *const *trine_ctor_names;
+static const char *const *trine_fn_names;
+/* live objects, per thread (tasks allocate on their own threads); threads add theirs to
+   rt_live_done when they finish */
+static __thread int64_t trine_live = 0;
+static int64_t rt_live_done = 0;
+
+#define UNIT ((V){T_UNIT, 0, {.i = 0}})
+static inline V mk_int(int64_t i) { V v = {T_INT, 0, {.i = i}}; return v; }
+static inline V mk_float(double f) { V v = {T_FLOAT, 0, {.f = f}}; return v; }
+static inline V mk_bool(int b) { V v = {T_BOOL, 0, {.i = b != 0}}; return v; }
+static inline V mk_obj(void *o) { V v = {T_OBJ, 0, {.o = (Obj *)o}}; return v; }
+static inline V mk_fn(int idx) { V v = {T_FN, idx, {.i = 0}}; return v; }
+static inline V mk_builtin(int idx) { V v = {T_BUILTIN, idx, {.i = 0}}; return v; }
+static inline V mk_ctorfn(int ctor, int arity) { V v = {T_CTORFN, ctor, {.i = arity}}; return v; }
+
+#define IS_OBJ(v, k) ((v).tag == T_OBJ && (v).u.o->kind == (k))
+#define AS_STR(v) ((Str *)(v).u.o)
+#define AS_LIST(v) ((List *)(v).u.o)
+#define AS_CTOR(v) ((Ctor *)(v).u.o)
+/* constructor access that works on both representations (cell or T_IMM) */
+#define IS_CTOR(v) ((v).tag == T_IMM || IS_OBJ(v, K_CTOR))
+#define CTOR_ID(v) ((v).tag == T_IMM ? ((v).aux & 0xffffff) : AS_CTOR(v)->ctor)
+#define CTOR_IS(v, id) ((v).tag == T_IMM ? ((v).aux & 0xffffff) == (id) : (IS_OBJ(v, K_CTOR) && AS_CTOR(v)->ctor == (id)))
+#define CTOR_N(v) ((v).tag == T_IMM ? 1 : AS_CTOR(v)->n)
+#define CTOR_F(v, i) ((v).tag == T_IMM ? imm_field(v) : AS_CTOR(v)->f[i])
+static inline V imm_field(V v) { V r = {(int32_t)((uint32_t)v.aux >> 24), 0, {.i = v.u.i}}; return r; }
+static inline V mk_imm(int ctor, V x) { V r = {T_IMM, ctor | (x.tag << 24), {.i = x.u.i}}; return r; }
+#define IS_SCALAR(x) ((x).tag <= T_BOOL)
+#define AS_CLO(v) ((Closure *)(v).u.o)
+
+/* ---------------- errors ---------------- */
+
+#include <setjmp.h>
+/* set on a par_map worker thread: an error there unwinds to the worker instead of exiting, and the
+   map is then rerun on the main thread so the error reported is the first one, as in sequence */
+static __thread jmp_buf *rt_worker_jb;
+/* scoped tasks (28b): on a task's thread, an error is recorded and unwinds the task */
+static __thread jmp_buf *rt_task_jb;
+static void rt_task_error(const char *text);
+static int rt_tasks_pending(void);
+static void rt_main_error(const char *text);
+static void rt_error(int line, int col, const char *msg) {
+    if (rt_worker_jb) longjmp(*rt_worker_jb, 1);
+    if (rt_task_jb || rt_tasks_pending()) {
+        char t[1024];
+        snprintf(t, sizeof t, "%s:%d:%d: runtime error: %s\n", trine_path, line, col, msg);
+        if (rt_task_jb) rt_task_error(t); /* does not return */
+        rt_main_error(t);                 /* does not return */
+    }
+    fflush(stdout);
+    fprintf(stderr, "%s:%d:%d: runtime error: %s\n", trine_path, line, col, msg);
+    exit(1);
+}
+static void rt_errorf(int line, int col, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+#include <stdarg.h>
+static void rt_errorf(int line, int col, const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    rt_error(line, col, buf);
+}
+
+/* ---------------- allocation & reference counting ---------------- */
+
+/* Small objects (<= 256 bytes: most strings, constructors, closures, list headers) come from
+   per-size free lists: freeing pushes the cell, allocating pops one, no malloc/free in steady
+   state. Single-threaded (the program runs on one thread). Under AddressSanitizer the pool is off
+   so use-after-free is still detected. */
+#if defined(__SANITIZE_ADDRESS__) && !defined(TRINE_NO_POOL)
+#define TRINE_NO_POOL
+#endif
+#define POOL_MAX 256
+/* per thread: a task's thread has its own free lists (28b); cells freed on another thread join
+   that thread's lists */
+static __thread void *pool_free[POOL_MAX / 16 + 1];
+/* resource limits (S4; set from --max-steps / --max-mem / --max-time / --max-output) */
+static int64_t rt_steps = INT64_MAX;
+static int64_t rt_max_steps = -1, rt_max_mem = -1, rt_max_output = -1, rt_emitted = 0;
+static double rt_max_time = -1;
+static void rt_error(int line, int col, const char *msg);
+static void rt_oom(void) {
+    if (rt_max_mem >= 0) {
+        char m[96]; snprintf(m, sizeof m, "memory limit reached (--max-mem=%lld)", (long long)rt_max_mem);
+        rt_error(0, 0, m);
+    }
+    fflush(stdout); fprintf(stderr, "out of memory\n"); exit(1);
+}
+/* a call's depth or step budget ran out (the check is one predictable branch per call) */
+static void rt_call_limit(int64_t dp, int line, int col);
+static void rt_steps_out(int line, int col) {
+    rt_errorf(line, col, "step limit reached (--max-steps=%lld)", (long long)rt_max_steps);
+}
+#define STEP_LOOP(l, c) do { if (__builtin_expect(--rt_steps < 0, 0)) rt_steps_out(l, c); } while (0)
+#ifdef TRINE_COUNT_STEPS
+#define STEP_CALL() (--rt_steps < 0)
+#else
+#define STEP_CALL() 0
+#endif
+static void *rt_alloc(size_t n) {
+    void *p;
+#ifndef TRINE_NO_POOL
+    if (n <= POOL_MAX) {
+        size_t c = (n + 15) >> 4;
+        p = pool_free[c];
+        if (p) pool_free[c] = *(void **)p;
+        else if (!(p = malloc(c << 4))) rt_oom();
+        ((Obj *)p)->cls = (int32_t)c;
+        trine_live++;
+        return p;
+    }
+#endif
+    p = malloc(n);
+    if (!p) rt_oom();
+    ((Obj *)p)->cls = 0;
+    trine_live++;
+    return p;
+}
+/* element buffers: pooled when small (their class is kept in the list), else malloc */
+static void *buf_alloc(size_t n, int32_t *cls) {
+#ifndef TRINE_NO_POOL
+    if (n <= POOL_MAX) {
+        size_t c = (n + 15) >> 4;
+        void *p = pool_free[c];
+        if (p) pool_free[c] = *(void **)p;
+        else if (!(p = malloc(c << 4))) rt_oom();
+        *cls = (int32_t)c;
+        return p;
+    }
+#endif
+    void *p = malloc(n);
+    if (!p) rt_oom();
+    *cls = 0;
+    return p;
+}
+static inline void buf_free(void *p, int32_t cls) {
+    if (!p) return;
+#ifndef TRINE_NO_POOL
+    if (cls > 0) {
+#ifdef TRINE_VERIFY_BOUNDS
+        memset(p, 0xAB, (size_t)cls << 4);
+#endif
+        *(void **)p = pool_free[cls]; pool_free[cls] = p; return;
+    }
+#endif
+    (void)cls;
+    free(p);
+}
+/* release an object's own cell (not its children) */
+static inline void rt_free(Obj *o) {
+#ifndef TRINE_NO_POOL
+    int32_t c = o->cls;
+    if (c > 0 && c <= POOL_MAX / 16) {
+#ifdef TRINE_VERIFY_BOUNDS
+        memset(o, 0xAB, (size_t)c << 4); /* debug builds: a use after free reads garbage, not stale data */
+#endif
+        *(void **)o = pool_free[c]; pool_free[c] = o; return;
+    }
+#endif
+    free(o);
+}
+static void free_obj(Obj *o);
+static void rt_task_release(Obj *o);
+/* rc >= 0: an ordinary count. rc == -1: immortal. rc <= -2: shared between threads (28b): the
+   count is -(rc + 1), changed atomically. A shared object is never "unique" (rc == 1 tests fail),
+   so nothing updates it in place. */
+static inline void dup(V v) {
+    if (v.tag != T_OBJ) return;
+    Obj *o = v.u.o;
+    if (o->rc >= 0) o->rc++;
+    else if (o->rc < -1) __atomic_fetch_sub(&o->rc, 1, __ATOMIC_RELAXED);
+}
+static inline void drop(V v) {
+    if (v.tag != T_OBJ) return;
+    Obj *o = v.u.o;
+    if (o->rc >= 0) { if (--o->rc == 0) free_obj(o); }
+    else if (o->rc < -1 && __atomic_fetch_add(&o->rc, 1, __ATOMIC_ACQ_REL) == -2) free_obj(o);
+}
+static inline V cpy(V v) { dup(v); return v; }
+static void free_obj(Obj *o) {
+    switch (o->kind) {
+    case K_LIST: { List *l = (List *)o; if (l->st == ST_V) for (int64_t i = 0; i < l->len; i++) drop(LV(l)[i]); buf_free(l->d, l->dcls); break; }
+    case K_CTOR: { Ctor *c = (Ctor *)o; for (int i = 0; i < c->n; i++) drop(c->f[i]); break; }
+    case K_CLOSURE: { Closure *c = (Closure *)o; if (!c->lent) for (int i = 0; i < c->n; i++) drop(c->env[i]); break; }
+    case K_MAP: case K_SET: map_free_parts((Map *)o); break;
+    case K_CAP: if (((Cap *)o)->py) py_close((Cap *)o); free(((Cap *)o)->root); free(((Cap *)o)->shown); break;
+    case K_TASK: rt_task_release(o); break;
+    default: break;
+    }
+    trine_live--;
+    rt_free(o);
+}
+
+/* ---------------- strings ---------------- */
+
+static int64_t utf8_count(const char *s, int64_t n, int *ascii) {
+    int64_t c = 0; *ascii = 1;
+    int64_t i = 0;
+    /* ASCII runs eight bytes at a time */
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w; memcpy(&w, s + i, 8);
+        if (w & UINT64_C(0x8080808080808080)) break;
+        c += 8;
+    }
+    for (; i < n; i++) {
+        unsigned char b = (unsigned char)s[i];
+        if (b >= 0x80) *ascii = 0;
+        if ((b & 0xC0) != 0x80) c++;
+    }
+    return c;
+}
+static Str *str_new(const char *s, int64_t n) {
+    Str *r = rt_alloc(sizeof(Str) + n + 1);
+    r->h.rc = 1; r->h.kind = K_STR; r->len = n;
+    memcpy(r->data, s, n); r->data[n] = 0;
+    r->nchars = utf8_count(s, n, &r->ascii);
+    return r;
+}
+static V str_v(const char *s, int64_t n) { return mk_obj(str_new(s, n)); }
+/* a piece of a string known to be ASCII (no need to count characters) */
+static V str_v_ascii(const char *p, int64_t n) {
+    Str *r = rt_alloc(sizeof(Str) + n + 1);
+    r->h.rc = 1; r->h.kind = K_STR; r->len = n; r->nchars = n; r->ascii = 1;
+    memcpy(r->data, p, n); r->data[n] = 0;
+    return mk_obj(r);
+}
+
+/* immortal literal (created once at startup) */
+static V str_lit(const char *s, int64_t n) {
+    Str *r = malloc(sizeof(Str) + n + 1);
+    r->h.rc = -1; r->h.kind = K_STR; r->len = n;
+    memcpy(r->data, s, n); r->data[n] = 0;
+    r->nchars = utf8_count(s, n, &r->ascii);
+    return mk_obj(r);
+}
+/* byte offset of the i-th character */
+static int64_t utf8_offset(Str *s, int64_t i) {
+    if (s->ascii) return i;
+    int64_t c = 0;
+    for (int64_t b = 0; b < s->len; b++) {
+        if (((unsigned char)s->data[b] & 0xC0) != 0x80) { if (c == i) return b; c++; }
+    }
+    return s->len;
+}
+static int64_t utf8_len_at(Str *s, int64_t off) {
+    int64_t e = off + 1;
+    while (e < s->len && ((unsigned char)s->data[e] & 0xC0) == 0x80) e++;
+    return e - off;
+}
+
+/* ---------------- list storage ---------------- */
+
+static inline int st_of(V x) {
+    switch (x.tag) { case T_INT: return ST_INT; case T_FLOAT: return ST_FLOAT; case T_BOOL: return ST_BOOL; default: return ST_V; }
+}
+static inline size_t st_width(int st) {
+    if (st >= ST_R0) return 8 * (size_t)trine_rec_n[st - ST_R0];
+    switch (st) { case ST_INT: case ST_FLOAT: return 8; case ST_BOOL: return 1; default: return sizeof(V); }
+}
+static void list_generalize(struct List_ *l);
+/* element i as a value (borrowed when the storage is tagged) */
+static inline V list_get(List *l, int64_t i) {
+    switch (l->st) {
+    case ST_INT: return mk_int(LI(l)[i]);
+    case ST_FLOAT: return mk_float(LF(l)[i]);
+    case ST_BOOL: return mk_bool(LB(l)[i]);
+    case ST_V: case ST_EMPTY: return LV(l)[i];
+    default: list_generalize(l); return LV(l)[i]; /* flat records: box them all, once */
+    }
+}
+static List *list_new(int64_t n) {
+    (void)n;
+    List *l = rt_alloc(sizeof(List));
+    l->h.rc = 1; l->h.kind = K_LIST; l->len = 0; l->cap = 0; l->st = ST_EMPTY; l->dcls = 0; l->d = NULL;
+    return l;
+}
+static void list_grow(List *l, int64_t need) {
+    if (need <= l->cap) return;
+    int64_t c = l->cap ? l->cap : 4;
+    while (c < need) c *= 2;
+    size_t w = st_width(l->st == ST_EMPTY ? ST_V : l->st);
+    if (l->dcls == 0 && l->d && w * c > POOL_MAX) {
+        l->d = realloc(l->d, w * c);
+        if (!l->d) rt_oom();
+    } else {
+        int32_t nc;
+        void *nd = buf_alloc(w * c, &nc);
+        if (l->d) { if (l->st != ST_EMPTY && l->len) memcpy(nd, l->d, st_width(l->st) * l->len); buf_free(l->d, l->dcls); }
+        l->d = nd; l->dcls = nc;
+    }
+    l->cap = c;
+}
+/* switch to tagged storage (a value of another kind is being stored) */
+static Ctor *ctor_new(int ctor, int n);
+static void list_generalize(List *l) {
+    if (l->st == ST_V) return;
+    int64_t c = l->cap ? l->cap : 4;
+    int32_t nc;
+    V *nv = buf_alloc(sizeof(V) * c, &nc);
+    if (l->st >= ST_R0) {
+        int k = l->st - ST_R0, n = trine_rec_n[k], id = trine_rec_ctor[k];
+        for (int64_t i = 0; i < l->len; i++) {
+            Ctor *r = ctor_new(id, n);
+            for (int j = 0; j < n; j++) r->f[j] = mk_float(LF(l)[i * n + j]);
+            nv[i] = mk_obj(r);
+        }
+    } else
+    for (int64_t i = 0; i < l->len; i++) nv[i] = list_get(l, i);
+    buf_free(l->d, l->dcls);
+    l->d = nv; l->dcls = nc; l->cap = c; l->st = ST_V;
+}
+static inline void list_store(List *l, int64_t i, V x) {
+    switch (l->st) {
+    case ST_INT: LI(l)[i] = x.u.i; break;
+    case ST_FLOAT: LF(l)[i] = x.u.f; break;
+    case ST_BOOL: LB(l)[i] = (uint8_t)x.u.i; break;
+    default: LV(l)[i] = x;
+    }
+}
+/* append x (ownership of x moves into the list) */
+static void list_push_slow(List *l, V x);
+static inline void list_push_raw(List *l, V x) {
+    /* common case: room left and the value matches the storage */
+    if (l->len < l->cap && l->st == st_of(x)) { list_store(l, l->len, x); l->len++; return; }
+    list_push_slow(l, x);
+}
+static void list_push_slow(List *l, V x) {
+    int s = st_of(x);
+    if (l->st == ST_EMPTY) { if (l->cap) { buf_free(l->d, l->dcls); l->d = NULL; l->dcls = 0; l->cap = 0; } l->st = s; }
+    else if (l->st != s && l->st != ST_V) list_generalize(l);
+    list_grow(l, l->len + 1);
+    list_store(l, l->len, x);
+    l->len++;
+}
+/* replace element i (ownership of x moves in; the old element is released) */
+static inline void list_set(List *l, int64_t i, V x) {
+    int s = st_of(x);
+    if (l->st != s && l->st != ST_V) list_generalize(l);
+    if (l->st == ST_V) { V old = LV(l)[i]; LV(l)[i] = x; drop(old); }
+    else list_store(l, i, x);
+}
+
+/* Interned single-character strings: immortal, so indexing a string or splitting it into
+ * characters allocates nothing and needs no reference counting. */
+static V char_cache[128];
+typedef struct { char key[5]; V v; } CharSlot;
+static CharSlot char_table[4096];
+static V rt_char_str(const char *p, int64_t n) {
+    if (n == 1 && (unsigned char)p[0] < 128) {
+        V *c = &char_cache[(unsigned char)p[0]];
+        if (c->tag != T_OBJ) *c = str_lit(p, 1);
+        return *c;
+    }
+    if (rt_task_jb) return str_v(p, n); /* on a task's thread: the table isn't shared */
+    uint32_t h = 2166136261u;
+    for (int64_t i = 0; i < n; i++) h = (h ^ (unsigned char)p[i]) * 16777619u;
+    for (uint32_t k = 0; k < 4096; k++) {
+        CharSlot *e = &char_table[(h + k) & 4095];
+        if (e->v.tag != T_OBJ) { memcpy(e->key, p, n); e->key[n] = 0; e->v = str_lit(p, n); return e->v; }
+        if ((int64_t)strlen(e->key) == n && memcmp(e->key, p, n) == 0) return e->v;
+    }
+    return str_lit(p, n); /* table full: still immortal, never freed */
+}
+
+/* growable byte buffer for formatting */
+typedef struct { char *p; int64_t n, cap; } Buf;
+static void buf_put(Buf *b, const char *s, int64_t n) {
+    if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2; b->p = realloc(b->p, b->cap); }
+    memcpy(b->p + b->n, s, n); b->n += n; b->p[b->n] = 0;
+}
+static void buf_s(Buf *b, const char *s) { buf_put(b, s, strlen(s)); }
+
+/* Rust's `{:?}` for f64: shortest round-trip digits; exponent form outside [1e-5, 1e16). */
+static void fmt_float(Buf *b, double x) {
+    if (isnan(x)) { buf_s(b, "NaN"); return; }
+    if (isinf(x)) { buf_s(b, x < 0 ? "-inf" : "inf"); return; }
+    if (x == 0) { buf_s(b, signbit(x) ? "-0.0" : "0.0"); return; }
+    char tmp[64];
+    int prec;
+    for (prec = 1; prec <= 17; prec++) {
+        snprintf(tmp, sizeof tmp, "%.*e", prec - 1, x);
+        if (strtod(tmp, NULL) == x) break;
+    }
+    /* tmp = [-]d.ddde[+-]xx  -> digits and exponent */
+    char digits[32]; int nd = 0, neg = 0, i = 0;
+    if (tmp[0] == '-') { neg = 1; i = 1; }
+    for (; tmp[i] && tmp[i] != 'e'; i++) if (tmp[i] != '.') digits[nd++] = tmp[i];
+    digits[nd] = 0;
+    int exp10 = atoi(tmp + i + 1);
+    while (nd > 1 && digits[nd - 1] == '0') digits[--nd] = 0;
+    if (neg) buf_s(b, "-");
+    double ax = fabs(x);
+    if (ax >= 1e16 || ax < 1e-5) {
+        buf_put(b, digits, 1);
+        if (nd > 1) { buf_s(b, "."); buf_put(b, digits + 1, nd - 1); }
+        char e[16]; snprintf(e, sizeof e, "e%d", exp10); buf_s(b, e);
+    } else if (exp10 >= 0) {
+        if (nd <= exp10 + 1) {
+            buf_put(b, digits, nd);
+            for (int k = nd; k <= exp10; k++) buf_s(b, "0");
+            buf_s(b, ".0");
+        } else {
+            buf_put(b, digits, exp10 + 1); buf_s(b, "."); buf_put(b, digits + exp10 + 1, nd - exp10 - 1);
+        }
+    } else {
+        buf_s(b, "0.");
+        for (int k = 0; k < -exp10 - 1; k++) buf_s(b, "0");
+        buf_put(b, digits, nd);
+    }
+}
+
+/* Rust's `{:?}` for str */
+static void fmt_str_repr(Buf *b, Str *s) {
+    buf_s(b, "\"");
+    for (int64_t i = 0; i < s->len; i++) {
+        unsigned char c = (unsigned char)s->data[i];
+        switch (c) {
+        case '"': buf_s(b, "\\\""); break;
+        case '\\': buf_s(b, "\\\\"); break;
+        case '\n': buf_s(b, "\\n"); break;
+        case '\t': buf_s(b, "\\t"); break;
+        case '\r': buf_s(b, "\\r"); break;
+        case 0: buf_s(b, "\\0"); break;
+        default:
+            if (c < 0x20 || c == 0x7f) { char e[16]; snprintf(e, sizeof e, "\\u{%x}", c); buf_s(b, e); }
+            else buf_put(b, (const char *)&c, 1);
+        }
+    }
+    buf_s(b, "\"");
+}
+
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait"};
+
+static int trine_fn_uncounted(int fn);
+static const char *trine_gen_name(int fn);
+static void fmt_repr(Buf *b, V v) {
+    char t[32];
+    switch (v.tag) {
+    case T_UNIT: buf_s(b, "()"); return;
+    case T_INT: snprintf(t, sizeof t, "%lld", (long long)v.u.i); buf_s(b, t); return;
+    case T_FLOAT: fmt_float(b, v.u.f); return;
+    case T_BOOL: buf_s(b, v.u.i ? "true" : "false"); return;
+    case T_FN: buf_s(b, "<fn "); buf_s(b, trine_fn_names[v.aux]); buf_s(b, ">"); return;
+    case T_CTORFN: buf_s(b, "<fn "); buf_s(b, trine_ctor_names[v.aux]); buf_s(b, ">"); return;
+    case T_BUILTIN: buf_s(b, "<builtin "); buf_s(b, builtin_names[v.aux]); buf_s(b, ">"); return;
+    case T_IMM: {
+        const char *nm = trine_ctor_names[CTOR_ID(v)], *dot = strrchr(nm, '.');
+        buf_s(b, dot ? dot + 1 : nm); buf_s(b, "("); fmt_repr(b, imm_field(v)); buf_s(b, ")");
+        return;
+    }
+    }
+    switch (v.u.o->kind) {
+    case K_STR: fmt_str_repr(b, AS_STR(v)); return;
+    case K_LIST: {
+        List *l = AS_LIST(v); buf_s(b, "[");
+        for (int64_t i = 0; i < l->len; i++) { if (i) buf_s(b, ", "); fmt_repr(b, list_get(l, i)); }
+        buf_s(b, "]"); return;
+    }
+    case K_CTOR: {
+        Ctor *c = AS_CTOR(v);
+        { const char *nm = trine_ctor_names[c->ctor], *dot = strrchr(nm, '.'); buf_s(b, dot ? dot + 1 : nm); } /* without the module */
+        if (c->n) { buf_s(b, "("); for (int i = 0; i < c->n; i++) { if (i) buf_s(b, ", "); fmt_repr(b, c->f[i]); } buf_s(b, ")"); }
+        return;
+    }
+    case K_CLOSURE: {
+        const char *g = trine_gen_name(((Closure *)v.u.o)->fn);
+        if (g) { buf_s(b, "<generator "); buf_s(b, g); buf_s(b, ">"); } else buf_s(b, "<lambda>");
+        return;
+    }
+    case K_TASK: buf_s(b, "<task>"); return;
+    case K_CAP: {
+        Cap *c = AS_CAP(v);
+        if (c->sys) { buf_s(b, "<sys>"); return; }
+        if (c->py) { buf_s(b, "<python "); buf_s(b, c->shown); buf_s(b, ">"); return; }
+        buf_s(b, "<dir "); buf_s(b, c->shown); buf_s(b, c->write ? ">" : " (read-only)>"); return;
+    }
+    case K_MAP: case K_SET: {
+        Map *m = AS_MAP(v); int first = 1;
+        if (v.u.o->kind == K_SET && m->live == 0) { buf_s(b, "set()"); return; }
+        buf_s(b, "{");
+        for (int64_t e = 0; e < m->n; e++) {
+            if (!m->alive[e]) continue;
+            if (!first) buf_s(b, ", ");
+            first = 0;
+            fmt_repr(b, m->k[e]);
+            if (v.u.o->kind == K_MAP) { buf_s(b, ": "); fmt_repr(b, m->v[e]); }
+        }
+        buf_s(b, "}"); return;
+    }
+    }
+}
+/* Display: strings raw, everything else as repr */
+static void fmt_display(Buf *b, V v) {
+    if (IS_OBJ(v, K_STR)) buf_put(b, AS_STR(v)->data, AS_STR(v)->len);
+    else fmt_repr(b, v);
+}
+
+/* ---------------- lists: operations ---------------- */
+
+/* copy-on-write: a fresh list holding new references to every element */
+static List *list_clone(List *src) {
+    List *l = list_new(src->len);
+    l->st = src->st;
+    if (src->len) {
+        list_grow(l, src->len);
+        if (src->st == ST_V) for (int64_t i = 0; i < src->len; i++) LV(l)[i] = cpy(LV(src)[i]);
+        else memcpy(l->d, src->d, st_width(src->st) * src->len);
+    }
+    l->len = src->len;
+    return l;
+}
+/* push consumes `list` and `x` */
+static inline V rt_push(V list, V x, int line, int col) {
+    if (!IS_OBJ(list, K_LIST)) rt_error(line, col, "bad arguments to `push`");
+    List *l = AS_LIST(list);
+    if (l->h.rc == 1) { list_push_raw(l, x); return list; }        /* unique: in place */
+    List *c = list_clone(l); drop(list); list_push_raw(c, x); return mk_obj(c);
+}
+#define PUSH_TYPED(NAME, CT, ST, ARR, MK)                                                   \
+    static inline V NAME(V list, CT x, int line, int col) {                                  \
+        List *l = AS_LIST(list);                                                             \
+        if (l->h.rc == 1 && l->st == ST && l->len < l->cap) { ARR(l)[l->len++] = x; return list; } \
+        return rt_push(list, MK(x), line, col);                                              \
+    }
+PUSH_TYPED(rt_push_i, int64_t, ST_INT, LI, mk_int)
+PUSH_TYPED(rt_push_f, double, ST_FLOAT, LF, mk_float)
+PUSH_TYPED(rt_push_b, int, ST_BOOL, LB, mk_bool)
+
+static void bounds_fail(int64_t i, int64_t len, int line, int col) {
+    rt_errorf(line, col, "index %lld is out of bounds for a list of length %lld", (long long)i, (long long)len);
+}
+#ifdef TRINE_VERIFY_BOUNDS
+#define VERIFY_ERASED(checked, i, len, line, col) \
+    if (!(checked) && ((i) < 0 || (i) >= (len))) rt_errorf(line, col, "verifier bug: index %lld proven in bounds", (long long)(i));
+#define ARITH_ERASED(x, OP, F, y, line, col) \
+    ({ int64_t r_; if (__builtin_##F##_overflow((x), (y), &r_)) rt_errorf(line, col, "verifier bug: arithmetic proven not to overflow"); r_; })
+#else
+#define VERIFY_ERASED(checked, i, len, line, col)
+#define ARITH_ERASED(x, OP, F, y, line, col) ((x) OP (y))
+#endif
+
+/* xs[i] = v on a slot: in place when unique, copy otherwise. Consumes v. */
+static void rt_set_index_slow(V *slot, int64_t i, V val, int checked, int line, int col);
+/* element write: unique, tagged storage in bounds is the common case and stays inline */
+static inline void rt_set_index(V *slot, int64_t i, V val, int checked, int line, int col) {
+    if (IS_OBJ(*slot, K_LIST)) {
+        List *l = AS_LIST(*slot);
+        if (l->h.rc == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
+            VERIFY_ERASED(checked, i, l->len, line, col)
+            V old = LV(l)[i]; LV(l)[i] = val; drop(old); return;
+        }
+    }
+    rt_set_index_slow(slot, i, val, checked, line, col);
+}
+static void rt_set_index_slow(V *slot, int64_t i, V val, int checked, int line, int col) {
+    if (!IS_OBJ(*slot, K_LIST)) rt_error(line, col, "not a list");
+    List *l = AS_LIST(*slot);
+    if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col);
+    VERIFY_ERASED(checked, i, l->len, line, col)
+    if (l->h.rc != 1) { List *c = list_clone(l); drop(*slot); *slot = mk_obj(c); l = c; }
+    list_set(l, i, val);
+}
+#define SET_TYPED(NAME, CT, ST, ARR, MK)                                                     \
+    static inline void NAME(V *slot, int64_t i, CT x, int checked, int line, int col) {      \
+        List *l = AS_LIST(*slot);                                                            \
+        if (l->h.rc == 1 && l->st == ST && (!checked || (i >= 0 && i < l->len))) {           \
+            VERIFY_ERASED(checked, i, l->len, line, col)                                     \
+            ARR(l)[i] = x; return;                                                           \
+        }                                                                                    \
+        rt_set_index(slot, i, MK(x), checked, line, col);                                    \
+    }
+SET_TYPED(rt_set_index_i, int64_t, ST_INT, LI, mk_int)
+SET_TYPED(rt_set_index_f, double, ST_FLOAT, LF, mk_float)
+SET_TYPED(rt_set_index_b, int, ST_BOOL, LB, mk_bool)
+
+/* element read; for tagged storage the result is borrowed (the caller dups unless the IR borrows) */
+static V rt_index_slow(V base, int64_t i, int checked, int line, int col);
+static inline V rt_index(V base, int64_t i, int checked, int line, int col) {
+    if (IS_OBJ(base, K_LIST)) {
+        List *l = AS_LIST(base);
+        if (l->st == ST_V && (!checked || (i >= 0 && i < l->len))) { VERIFY_ERASED(checked, i, l->len, line, col) return LV(l)[i]; }
+    }
+    return rt_index_slow(base, i, checked, line, col);
+}
+static V rt_index_slow(V base, int64_t i, int checked, int line, int col) {
+    if (IS_OBJ(base, K_LIST)) {
+        List *l = AS_LIST(base);
+        if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col);
+        VERIFY_ERASED(checked, i, l->len, line, col)
+        return list_get(l, i);
+    }
+    if (IS_OBJ(base, K_STR)) {
+        Str *s = AS_STR(base);
+        if (i < 0 || i >= s->nchars)
+            rt_errorf(line, col, "index %lld is out of bounds for a string of length %lld", (long long)i, (long long)s->nchars);
+        int64_t off = utf8_offset(s, i);
+        return rt_char_str(s->data + off, utf8_len_at(s, off)); /* interned: immortal */
+    }
+    rt_error(line, col, "can't index into this value");
+    return UNIT;
+}
+/* `xs[i]` that is overwritten right after: a unique list gives up the element (leaving Unit)
+   instead of sharing it, so the element stays unique and can be updated in place. */
+static inline V rt_index_take(V *slot, int64_t i, int checked, int line, int col) {
+    if (IS_OBJ(*slot, K_LIST)) {
+        List *l = AS_LIST(*slot);
+        if (l->h.rc == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
+            VERIFY_ERASED(checked, i, l->len, line, col)
+            V *d = (V *)l->d;
+            V el = d[i];
+            d[i] = UNIT;
+            return el;
+        }
+    }
+    return cpy(rt_index(*slot, i, checked, line, col));
+}
+/* Lists whose elements are always heap objects (the type says so: records, strings, lists, ...):
+   when non-empty their storage is tagged, so element access needs no storage or kind test. */
+#ifdef TRINE_VERIFY_BOUNDS
+#define VERIFY_OBJ_LIST(l, line, col) if ((l)->len && (l)->st != ST_V) rt_errorf(line, col, "internal error: object list with scalar storage");
+#else
+#define VERIFY_OBJ_LIST(l, line, col)
+#endif
+static inline V rt_index_o(V base, int64_t i, int checked, int line, int col) {
+    List *l = AS_LIST(base);
+    if (__builtin_expect(l->st >= ST_R0, 0)) list_generalize(l);
+    if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col);
+    VERIFY_ERASED(checked, i, l->len, line, col)
+    VERIFY_OBJ_LIST(l, line, col)
+    return LV(l)[i];
+}
+static inline V rt_index_take_o(V *slot, int64_t i, int checked, int line, int col) {
+    List *l = AS_LIST(*slot);
+    if (__builtin_expect(l->st >= ST_R0, 0)) list_generalize(l);
+    if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col);
+    VERIFY_ERASED(checked, i, l->len, line, col)
+    VERIFY_OBJ_LIST(l, line, col)
+    if (l->h.rc == 1) { V el = LV(l)[i]; LV(l)[i] = UNIT; return el; }
+    return cpy(LV(l)[i]);
+}
+static inline void rt_set_index_o(V *slot, int64_t i, V val, int checked, int line, int col) {
+    List *l = AS_LIST(*slot);
+    if (l->h.rc == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
+        VERIFY_ERASED(checked, i, l->len, line, col)
+        V old = LV(l)[i]; LV(l)[i] = val; drop(old); return;
+    }
+    rt_set_index_slow(slot, i, val, checked, line, col);
+}
+#define INDEX_TYPED(NAME, CT, ST, ARR, FIELD)                                                \
+    static inline CT NAME(V base, int64_t i, int checked, int line, int col) {               \
+        List *l = AS_LIST(base);                                                             \
+        if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col);            \
+        VERIFY_ERASED(checked, i, l->len, line, col)                                         \
+        if (l->st == ST) return ARR(l)[i];                                                   \
+        return (CT)list_get(l, i).u.FIELD;                                                   \
+    }
+INDEX_TYPED(rt_index_i, int64_t, ST_INT, LI, i)
+INDEX_TYPED(rt_index_f, double, ST_FLOAT, LF, f)
+INDEX_TYPED(rt_index_b, int, ST_BOOL, LB, i)
+
+/* ---------------- equality & ordering ---------------- */
+
+static int rt_eq(V a, V b, int line, int col) {
+    if (a.tag == T_IMM || b.tag == T_IMM) {
+        if (!IS_CTOR(a) || !IS_CTOR(b) || CTOR_ID(a) != CTOR_ID(b) || CTOR_N(a) != CTOR_N(b)) return 0;
+        return rt_eq(CTOR_F(a, 0), CTOR_F(b, 0), line, col);
+    }
+    if (a.tag != b.tag) {
+        if (a.tag == T_FN || a.tag == T_BUILTIN || a.tag == T_CTORFN || b.tag == T_FN || b.tag == T_BUILTIN || b.tag == T_CTORFN)
+            rt_error(line, col, "functions can't be compared for equality");
+        return 0;
+    }
+    switch (a.tag) {
+    case T_UNIT: return 1;
+    case T_INT: case T_BOOL: return a.u.i == b.u.i;
+    case T_FLOAT: return a.u.f == b.u.f;
+    case T_OBJ: break;
+    default: rt_error(line, col, "functions can't be compared for equality");
+    }
+    if (a.u.o->kind == K_CAP || b.u.o->kind == K_CAP) rt_error(line, col, "capabilities can't be compared for equality");
+    if (a.u.o->kind == K_TASK || b.u.o->kind == K_TASK) rt_error(line, col, "tasks can't be compared for equality");
+    if (a.u.o == b.u.o && a.u.o->kind != K_CLOSURE) return 1;
+    if (a.u.o->kind != b.u.o->kind) return 0;
+    switch (a.u.o->kind) {
+    case K_STR: return AS_STR(a)->len == AS_STR(b)->len && memcmp(AS_STR(a)->data, AS_STR(b)->data, AS_STR(a)->len) == 0;
+    case K_LIST: {
+        List *x = AS_LIST(a), *y = AS_LIST(b);
+        if (x->len != y->len) return 0;
+        for (int64_t i = 0; i < x->len; i++) if (!rt_eq(list_get(x, i), list_get(y, i), line, col)) return 0;
+        return 1;
+    }
+    case K_CTOR: {
+        Ctor *x = AS_CTOR(a), *y = AS_CTOR(b);
+        if (x->ctor != y->ctor) return 0;
+        for (int i = 0; i < x->n; i++) if (!rt_eq(x->f[i], y->f[i], line, col)) return 0;
+        return 1;
+    }
+    case K_MAP: case K_SET: return map_eq(AS_MAP(a), AS_MAP(b), line, col);
+    default: rt_error(line, col, "functions can't be compared for equality");
+    }
+    return 0;
+}
+static int rt_cmp(V a, V b, int line, int col) {
+    if (a.tag == T_INT && b.tag == T_INT) return (a.u.i > b.u.i) - (a.u.i < b.u.i);
+    if (a.tag == T_FLOAT && b.tag == T_FLOAT) {
+        if (isnan(a.u.f) || isnan(b.u.f)) rt_error(line, col, "can't compare NaN");
+        return (a.u.f > b.u.f) - (a.u.f < b.u.f);
+    }
+    if (IS_OBJ(a, K_STR) && IS_OBJ(b, K_STR)) {
+        Str *x = AS_STR(a), *y = AS_STR(b);
+        int64_t n = x->len < y->len ? x->len : y->len;
+        int c = memcmp(x->data, y->data, n);
+        if (c) return c < 0 ? -1 : 1;
+        return (x->len > y->len) - (x->len < y->len);
+    }
+    rt_error(line, col, "values are not comparable");
+    return 0;
+}
+
+/* inline fast paths: Int/Int comparisons and equality never leave the caller */
+#define CMP_FAST(a, b, OP, line, col) \
+    ((a).tag == T_INT && (b).tag == T_INT ? ((a).u.i OP (b).u.i) : (rt_cmp((a), (b), (line), (col)) OP 0))
+#define EQ_FAST(a, b, line, col) \
+    (((a).tag == T_INT && (b).tag == T_INT) || ((a).tag == T_BOOL && (b).tag == T_BOOL) ? ((a).u.i == (b).u.i) : rt_eq((a), (b), (line), (col)))
+
+/* ---------------- arithmetic ---------------- */
+
+#define OVERFLOW_MSG "integer overflow (Trine Ints never silently wrap)"
+static V arith_slow(int op, V a, V b, int line, int col);
+enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD };
+static inline V rt_add(V a, V b, int line, int col) {
+    if (a.tag == T_INT && b.tag == T_INT) { int64_t r; if (__builtin_add_overflow(a.u.i, b.u.i, &r)) rt_error(line, col, OVERFLOW_MSG); return mk_int(r); }
+    return arith_slow(OP_ADD, a, b, line, col);
+}
+static inline V rt_sub(V a, V b, int line, int col) {
+    if (a.tag == T_INT && b.tag == T_INT) { int64_t r; if (__builtin_sub_overflow(a.u.i, b.u.i, &r)) rt_error(line, col, OVERFLOW_MSG); return mk_int(r); }
+    return arith_slow(OP_SUB, a, b, line, col);
+}
+static inline V rt_mul(V a, V b, int line, int col) {
+    if (a.tag == T_INT && b.tag == T_INT) { int64_t r; if (__builtin_mul_overflow(a.u.i, b.u.i, &r)) rt_error(line, col, OVERFLOW_MSG); return mk_int(r); }
+    return arith_slow(OP_MUL, a, b, line, col);
+}
+static V rt_div(V a, V b, int line, int col) { return arith_slow(OP_DIV, a, b, line, col); }
+static V rt_mod(V a, V b, int line, int col) { return arith_slow(OP_MOD, a, b, line, col); }
+static V arith_slow(int op, V a, V b, int line, int col) {
+    if (a.tag == T_INT && b.tag == T_INT) {
+        int64_t x = a.u.i, y = b.u.i;
+        if (y == 0) rt_error(line, col, "division by zero");
+        if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
+        int64_t q = x / y, r = x % y;
+        if (op == OP_DIV) { if (r < 0) q = y > 0 ? q - 1 : q + 1; return mk_int(q); }
+        if (r < 0) r += y < 0 ? -y : y;
+        return mk_int(r);
+    }
+    if (a.tag == T_FLOAT && b.tag == T_FLOAT) {
+        double x = a.u.f, y = b.u.f;
+        switch (op) {
+        case OP_ADD: return mk_float(x + y);
+        case OP_SUB: return mk_float(x - y);
+        case OP_MUL: return mk_float(x * y);
+        case OP_DIV: return mk_float(x / y);
+        default: { double r = fmod(x, y); if (r < 0) r += fabs(y); return mk_float(r); }
+        }
+    }
+    if (op == OP_ADD && IS_OBJ(a, K_STR) && IS_OBJ(b, K_STR)) {
+        Str *x = AS_STR(a), *y = AS_STR(b);
+        Str *r = rt_alloc(sizeof(Str) + x->len + y->len + 1);
+        r->h.rc = 1; r->h.kind = K_STR; r->len = x->len + y->len;
+        memcpy(r->data, x->data, x->len); memcpy(r->data + x->len, y->data, y->len); r->data[r->len] = 0;
+        r->nchars = x->nchars + y->nchars; r->ascii = x->ascii && y->ascii;
+        return mk_obj(r);
+    }
+    Buf ba = {0}, bb = {0};
+    fmt_repr(&ba, a); fmt_repr(&bb, b);
+    rt_errorf(line, col, "unsupported operands %s and %s", ba.p, bb.p);
+    return UNIT;
+}
+/* `a + b` where the caller gives up `a`: a unique string grows in place (amortized doubling)
+   instead of being copied, so `s = s + t` in a loop is linear */
+static V rt_add_own(V a, V b, int line, int col) {
+    if (IS_OBJ(a, K_STR) && IS_OBJ(b, K_STR) && a.u.o->rc == 1 && a.u.o != b.u.o) {
+        Str *x = AS_STR(a), *y = AS_STR(b);
+        size_t need = sizeof(Str) + x->len + y->len + 1;
+        if (x->h.cls) {
+            /* a pooled string: append in place while it fits its cell, else move it to malloc */
+            if (need <= ((size_t)x->h.cls << 4)) goto append;
+            Str *m = malloc(need * 2);
+            if (!m) rt_oom();
+            memcpy(m, x, sizeof(Str) + x->len + 1);
+            m->h.cls = 0;
+            rt_free(&x->h);
+            x = m;
+            goto append;
+        }
+#ifdef __GLIBC__
+        if (malloc_usable_size(x) < need) x = realloc(x, need * 2);
+#else
+        x = realloc(x, need);
+#endif
+        if (!x) rt_oom();
+    append:
+        memcpy(x->data + x->len, y->data, y->len);
+        x->len += y->len; x->data[x->len] = 0;
+        x->nchars += y->nchars; x->ascii = x->ascii && y->ascii;
+        return mk_obj(x);
+    }
+    V r = rt_add(a, b, line, col);
+    drop(a);
+    return r;
+}
+/* str(Int) without printf */
+static V rt_str_i(int64_t v) {
+    char t[24]; int n = 0; uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    do { t[23 - n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    if (v < 0) t[23 - n++] = '-';
+    return str_v_ascii(t + 24 - n, n);
+}
+/* unboxed Int division / remainder (Euclidean, as in the interpreter) and Float remainder */
+static inline int64_t rt_idiv(int64_t x, int64_t y, int line, int col) {
+    if (y == 0) rt_error(line, col, "division by zero");
+    if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
+    int64_t q = x / y, r = x % y;
+    if (r < 0) q = y > 0 ? q - 1 : q + 1;
+    return q;
+}
+static inline int64_t rt_imod(int64_t x, int64_t y, int line, int col) {
+    if (y == 0) rt_error(line, col, "division by zero");
+    if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
+    int64_t r = x % y;
+    if (r < 0) r += y < 0 ? -y : y;
+    return r;
+}
+static inline double rt_fmod(double x, double y) { double r = fmod(x, y); if (r < 0) r += fabs(y); return r; }
+
+static V rt_neg(V a, int line, int col) {
+    if (a.tag == T_INT) { if (a.u.i == INT64_MIN) rt_error(line, col, "integer overflow"); return mk_int(-a.u.i); }
+    if (a.tag == T_FLOAT) return mk_float(-a.u.f);
+    rt_error(line, col, "bad operand"); return UNIT;
+}
+
+/* ---------------- builtins (arguments borrowed, result owned) ---------------- */
+
+/* ---------------- output in program order (28b) ----------------
+   A task's output appears as if the task ran at its `spawn`: each task writes into its own
+   segment, the code after a `spawn` into a new one after it, and segments are written out in
+   order as they complete. Without tasks, output goes straight to stdout. */
+typedef struct Seg { char *p; int64_t n, cap; int done; char *err; struct Seg *next; } Seg;
+static pthread_mutex_t seg_mu = PTHREAD_MUTEX_INITIALIZER;
+static Seg *seg_head = NULL;
+static __thread Seg *my_seg = NULL;
+static Seg *seg_new(void) { Seg *s = calloc(1, sizeof(Seg)); if (!s) rt_oom(); return s; }
+/* write out completed segments from the front (lock held) */
+static void seg_flush_locked(void) {
+    while (seg_head && seg_head->done && !seg_head->err) {
+        Seg *s = seg_head;
+        if (s->n) fwrite(s->p, 1, s->n, stdout);
+        seg_head = s->next;
+        free(s->p); free(s);
+    }
+}
+static void rt_out(const char *p, int64_t n) {
+    if (!my_seg) { fwrite(p, 1, n, stdout); return; }
+    pthread_mutex_lock(&seg_mu);
+    if (my_seg == seg_head && !rt_task_jb) {
+        /* the program's own segment reached the front: everything before it is out */
+        if (my_seg->n) fwrite(my_seg->p, 1, my_seg->n, stdout);
+        fwrite(p, 1, n, stdout);
+        seg_head = my_seg->next;
+        free(my_seg->p); free(my_seg);
+        my_seg = NULL;
+    } else {
+        Seg *s = my_seg;
+        if (s->n + n > s->cap) { s->cap = (s->n + n) * 2 + 64; s->p = realloc(s->p, s->cap); if (!s->p) rt_oom(); }
+        memcpy(s->p + s->n, p, n); s->n += n;
+    }
+    pthread_mutex_unlock(&seg_mu);
+}
+
+static V rt_print(V v) {
+    Buf b = {0}; fmt_display(&b, v); buf_s(&b, "\n");
+    if (rt_max_output >= 0) {
+        if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
+        rt_emitted += b.n;
+    }
+    rt_out(b.p, b.n); free(b.p);
+    return UNIT;
+}
+static V rt_str(V v) { Buf b = {0}; fmt_display(&b, v); V r = str_v(b.p ? b.p : "", b.n); free(b.p); return r; }
+static inline int64_t rt_len_i(V v, int line, int col) {
+    if (IS_OBJ(v, K_LIST)) return AS_LIST(v)->len;
+    if (IS_OBJ(v, K_MAP) || IS_OBJ(v, K_SET)) return AS_MAP(v)->live;
+    if (IS_OBJ(v, K_STR)) return AS_STR(v)->nchars;
+    rt_error(line, col, "bad arguments to `len`"); return 0;
+}
+static V rt_len(V v, int line, int col) {
+    if (IS_OBJ(v, K_LIST)) return mk_int(AS_LIST(v)->len);
+    if (IS_OBJ(v, K_MAP) || IS_OBJ(v, K_SET)) return mk_int(AS_MAP(v)->live);
+    if (IS_OBJ(v, K_STR)) return mk_int(AS_STR(v)->nchars);
+    rt_error(line, col, "bad arguments to `len`"); return UNIT;
+}
+static V rt_range2(int64_t a, int64_t z) {
+    List *l = list_new(0);
+    l->st = ST_INT;
+    if (z > a) { list_grow(l, z - a); for (int64_t i = a; i < z; i++) LI(l)[i - a] = i; l->len = z - a; }
+    return mk_obj(l);
+}
+static V rt_chars(V s) {
+    Str *x = AS_STR(s); List *l = list_new(x->nchars);
+    for (int64_t off = 0; off < x->len;) { int64_t n = utf8_len_at(x, off); list_push_raw(l, rt_char_str(x->data + off, n)); off += n; }
+    return mk_obj(l);
+}
+static V rt_join(V xs, V sep) {
+    List *l = AS_LIST(xs); Str *s = AS_STR(sep); Buf b = {0};
+    for (int64_t i = 0; i < l->len; i++) { if (i) buf_put(&b, s->data, s->len); fmt_display(&b, list_get(l, i)); }
+    V r = str_v(b.p ? b.p : "", b.n); free(b.p); return r;
+}
+static V rt_split(V sv, V sepv, int line, int col) {
+    Str *s = AS_STR(sv), *sep = AS_STR(sepv);
+    if (sep->len == 0) rt_error(line, col, "split: separator must not be empty");
+    List *l = list_new(4); int64_t start = 0;
+    const char *base = s->data, *end = s->data + s->len;
+    int64_t m = sep->len;
+    const char *p = base;
+    /* find the separator's first byte with memchr, then compare the rest */
+    while (end - p >= m) {
+        const char *q = memchr(p, sep->data[0], (size_t)(end - p - m + 1));
+        if (!q) break;
+        if (m == 1 || memcmp(q + 1, sep->data + 1, m - 1) == 0) {
+            int64_t i = q - base;
+            list_push_raw(l, s->ascii ? str_v_ascii(base + start, i - start) : str_v(base + start, i - start));
+            start = i + m; p = base + start;
+        } else p = q + 1;
+    }
+    list_push_raw(l, s->ascii ? str_v_ascii(base + start, s->len - start) : str_v(base + start, s->len - start));
+    return mk_obj(l);
+}
+/* ---------------- maps and sets ---------------- */
+
+static inline uint64_t mix64(uint64_t h) { h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ULL; h ^= h >> 33; return h; }
+/* structural hash, consistent with rt_eq for key types (Int, Bool, Str, Unit, lists and
+   constructors of those) */
+static uint64_t rt_hash(V v) {
+    switch (v.tag) {
+    case T_INT: return mix64((uint64_t)v.u.i);
+    case T_BOOL: return mix64((uint64_t)v.u.i ^ 0x9e3779b97f4a7c15ULL);
+    case T_UNIT: return 0x2545f4914f6cdd1dULL;
+    case T_IMM: return mix64(mix64((uint64_t)CTOR_ID(v) + 0x51ed27) * 31 + rt_hash(imm_field(v)));
+    case T_OBJ: break;
+    default: return 0;
+    }
+    switch (v.u.o->kind) {
+    case K_STR: { Str *s = AS_STR(v); uint64_t h = 1469598103934665603ULL; for (int64_t i = 0; i < s->len; i++) { h ^= (uint8_t)s->data[i]; h *= 1099511628211ULL; } return mix64(h); }
+    case K_LIST: { List *l = AS_LIST(v); uint64_t h = mix64((uint64_t)l->len + 7); for (int64_t i = 0; i < l->len; i++) h = mix64(h * 31 + rt_hash(list_get(l, i))); return h; }
+    case K_CTOR: { Ctor *c = AS_CTOR(v); uint64_t h = mix64((uint64_t)c->ctor + 0x51ed27); for (int i = 0; i < c->n; i++) h = mix64(h * 31 + rt_hash(c->f[i])); return h; }
+    default: return 0;
+    }
+}
+static Map *map_new(int kind) {
+    Map *m = calloc(1, sizeof(Map));
+    if (!m) { fprintf(stderr, "out of memory\n"); exit(1); }
+    m->h.rc = 1; m->h.kind = kind; trine_live++;
+    return m;
+}
+static void map_free_parts(Map *m) {
+    for (int64_t e = 0; e < m->n; e++) if (m->alive[e]) { drop(m->k[e]); if (m->h.kind == K_MAP) drop(m->v[e]); }
+    free(m->k); free(m->v); free(m->hs); free(m->alive); free(m->ix);
+}
+static void map_reindex(Map *m, int64_t ixcap) {
+    free(m->ix);
+    m->ixcap = ixcap; m->ix = malloc(sizeof(int64_t) * ixcap);
+    if (!m->ix) { fprintf(stderr, "out of memory\n"); exit(1); }
+    for (int64_t j = 0; j < ixcap; j++) m->ix[j] = -1;
+    for (int64_t e = 0; e < m->n; e++) {
+        if (!m->alive[e]) continue;
+        int64_t j = (int64_t)(m->hs[e] & (uint64_t)(ixcap - 1));
+        while (m->ix[j] >= 0) j = (j + 1) & (ixcap - 1);
+        m->ix[j] = e;
+    }
+}
+static int64_t map_find(Map *m, V k, uint64_t h) {
+    if (!m->ixcap) return -1;
+    int64_t j = (int64_t)(h & (uint64_t)(m->ixcap - 1));
+    while (m->ix[j] >= 0) {
+        int64_t e = m->ix[j];
+        if (m->alive[e] && m->hs[e] == h && rt_eq(m->k[e], k, 0, 0)) return e;
+        j = (j + 1) & (m->ixcap - 1);
+    }
+    return -1;
+}
+/* drop dead entries, keeping order */
+static void map_compact(Map *m) {
+    int64_t w = 0;
+    for (int64_t e = 0; e < m->n; e++) if (m->alive[e]) { m->k[w] = m->k[e]; if (m->v) m->v[w] = m->v[e]; m->hs[w] = m->hs[e]; m->alive[w] = 1; w++; }
+    m->n = w;
+    int64_t c = 8; while (c < 2 * (w + 1)) c *= 2;
+    map_reindex(m, c);
+}
+/* insert or replace (ownership of k and v moves in; a replaced key keeps its position) */
+static void map_put(Map *m, V k, V v) {
+    uint64_t h = rt_hash(k);
+    int64_t e = map_find(m, k, h);
+    if (e >= 0) { if (m->h.kind == K_MAP) { drop(m->v[e]); m->v[e] = v; } drop(k); return; }
+    if (m->n > 16 && m->n > 2 * m->live) map_compact(m);
+    if (m->n == m->cap) {
+        int64_t c = m->cap ? m->cap * 2 : 4;
+        m->k = realloc(m->k, sizeof(V) * c); m->v = realloc(m->v, sizeof(V) * c);
+        m->hs = realloc(m->hs, sizeof(uint64_t) * c); m->alive = realloc(m->alive, c);
+        if (!m->k || !m->v || !m->hs || !m->alive) { fprintf(stderr, "out of memory\n"); exit(1); }
+        m->cap = c;
+    }
+    e = m->n++;
+    m->k[e] = k; m->v[e] = m->h.kind == K_MAP ? v : UNIT; m->hs[e] = h; m->alive[e] = 1; m->live++;
+    if (m->h.kind != K_MAP) drop(v);
+    if (2 * (m->n + 1) > m->ixcap) map_reindex(m, m->ixcap ? m->ixcap * 2 : 8);
+    else { int64_t j = (int64_t)(h & (uint64_t)(m->ixcap - 1)); while (m->ix[j] >= 0) j = (j + 1) & (m->ixcap - 1); m->ix[j] = e; }
+}
+static void map_del(Map *m, V k) {
+    int64_t e = map_find(m, k, rt_hash(k));
+    if (e < 0) return;
+    m->alive[e] = 0; m->live--;
+    drop(m->k[e]); if (m->h.kind == K_MAP) drop(m->v[e]);
+}
+/* copy-on-write: a fresh table holding new references */
+static Map *map_clone(Map *src) {
+    Map *m = map_new(src->h.kind);
+    for (int64_t e = 0; e < src->n; e++) if (src->alive[e]) map_put(m, cpy(src->k[e]), src->h.kind == K_MAP ? cpy(src->v[e]) : UNIT);
+    return m;
+}
+/* a table this caller may change: `c` is handed over (consumed) */
+static Map *map_own(V c) {
+    Map *m = AS_MAP(c);
+    if (m->h.rc == 1) return m;
+    Map *x = map_clone(m); drop(c); return x;
+}
+static int map_eq(Map *a, Map *b, int line, int col) {
+    if (a->live != b->live) return 0;
+    for (int64_t e = 0; e < a->n; e++) {
+        if (!a->alive[e]) continue;
+        int64_t f = map_find(b, a->k[e], a->hs[e]);
+        if (f < 0) return 0;
+        if (a->h.kind == K_MAP && !rt_eq(a->v[e], b->v[f], line, col)) return 0;
+    }
+    return 1;
+}
+static V map_list(Map *m, int vals) {
+    List *l = list_new(0);
+    for (int64_t e = 0; e < m->n; e++) if (m->alive[e]) list_push_raw(l, cpy(vals ? m->v[e] : m->k[e]));
+    return mk_obj(l);
+}
+static V rt_key_missing(V k, int line, int col) {
+    Buf b = {0}; fmt_repr(&b, k);
+    rt_errorf(line, col, "key %s is not in the map", b.p);
+    return UNIT;
+}
+/* add(s, x) / remove(c, k) / m[k] = v with the collection handed over: in place when unique */
+static V rt_coll_own(int id, V c, V *a, int line, int col) {
+    if (id == 21 && IS_OBJ(c, K_SET)) { Map *m = map_own(c); map_put(m, cpy(a[0]), UNIT); return mk_obj(m); }
+    if (id == 20 && (IS_OBJ(c, K_SET) || IS_OBJ(c, K_MAP))) { Map *m = map_own(c); map_del(m, a[0]); return mk_obj(m); }
+    if (id == 30 && IS_OBJ(c, K_MAP)) { Map *m = map_own(c); map_put(m, cpy(a[0]), cpy(a[1])); return mk_obj(m); }
+    rt_errorf(line, col, "bad arguments");
+    return UNIT;
+}
+
+/* ---------------- capability-gated I/O (roadmap #21; mirrors src/sysio.rs) ----------------
+   Authority is a value: main(sys) receives the only Sys. Dir capabilities exist only for
+   directories granted on the command line, and can only be narrowed. Names that escape a
+   directory (`..`, absolute paths, symbolic links) are refused; the last step of a write never
+   follows a link. Messages are identical to the interpreter's. */
+
+static Ctor *ctor_new(int ctor, int n);
+static int trine_ctor_ok = -1, trine_ctor_err = -1, trine_ctor_some = -1, trine_ctor_none = -1;
+static char **g_read, **g_write, **g_env, **g_args;
+static int g_nread, g_nwrite, g_nenv = -1 /* -1: none, 0: all */, g_nargs;
+
+static Cap *cap_new(int sys, int write, const char *root, const char *shown) {
+    Cap *c = rt_alloc(sizeof(Cap));
+    c->h.rc = 1; c->h.kind = K_CAP; c->sys = sys; c->write = write;
+    c->root = root ? strdup(root) : NULL; c->shown = shown ? strdup(shown) : NULL;
+    c->py = 0; c->pid = 0; c->to = c->from = NULL;
+    return c;
+}
+static V cap_wrap(int ctor, V x) {
+    if (ctor < 0) { fflush(stdout); fprintf(stderr, "internal error: Option/Result constructors are missing\n"); exit(1); }
+    if (IS_SCALAR(x)) return mk_imm(ctor, x);
+    Ctor *c = ctor_new(ctor, 1); c->f[0] = x; return mk_obj(c);
+}
+static V cap_ok(V x) { return cap_wrap(trine_ctor_ok, x); }
+static V cap_some(V x) { return cap_wrap(trine_ctor_some, x); }
+static V cap_none(void) { return mk_obj(ctor_new(trine_ctor_none, 0)); }
+static V cap_errf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static V cap_errf(const char *fmt, ...) {
+    char buf[2 * PATH_MAX + 256];
+    va_list ap; va_start(ap, fmt); int n = vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    if (n < 0) n = 0;
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    return cap_wrap(trine_ctor_err, str_v(buf, n));
+}
+/* strict UTF-8 (as Rust's str::from_utf8): length of a valid sequence at p, or 0 */
+static int utf8_valid_at(const unsigned char *p, int64_t n) {
+    unsigned c = p[0];
+    if (c < 0x80) return 1;
+    int len; unsigned lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) len = 2;
+    else if (c >= 0xE0 && c <= 0xEF) { len = 3; if (c == 0xE0) lo = 0xA0; if (c == 0xED) hi = 0x9F; }
+    else if (c >= 0xF0 && c <= 0xF4) { len = 4; if (c == 0xF0) lo = 0x90; if (c == 0xF4) hi = 0x8F; }
+    else return 0;
+    if (n < len) return 0;
+    if (p[1] < lo || p[1] > hi) return 0;
+    for (int i = 2; i < len; i++) if (p[i] < 0x80 || p[i] > 0xBF) return 0;
+    return len;
+}
+static int utf8_valid(const char *s, int64_t n) {
+    for (int64_t i = 0; i < n;) { int k = utf8_valid_at((const unsigned char *)s + i, n - i); if (!k) return 0; i += k; }
+    return 1;
+}
+/* each invalid byte becomes U+FFFD (sysio.rs `lossy` does the same) */
+static V str_lossy(const char *s, int64_t n) {
+    if (utf8_valid(s, n)) return str_v(s, n);
+    Buf b = {0};
+    for (int64_t i = 0; i < n;) {
+        int k = utf8_valid_at((const unsigned char *)s + i, n - i);
+        if (k) { buf_put(&b, s + i, k); i += k; } else { buf_s(&b, "\xEF\xBF\xBD"); i++; }
+    }
+    V r = str_v(b.p ? b.p : "", b.n); free(b.p); return r;
+}
+static int path_inside(const char *p, const char *root) {
+    size_t n = strlen(root);
+    if (strncmp(p, root, n) != 0) return 0;
+    return p[n] == 0 || p[n] == '/' || (n == 1 && root[0] == '/');
+}
+static int granted(char **gs, int n, const char *canon) {
+    for (int i = 0; i < n; i++) { char r[PATH_MAX]; if (realpath(gs[i], r) && path_inside(canon, r)) return 1; }
+    return 0;
+}
+/* resolve `name` inside `root` into out (as sysio.rs `resolve`); NULL on success, else the error */
+static V cap_resolve(const char *root, const char *name, int for_write, char *out, int *ok) {
+    *ok = 0;
+    if (!name[0] || name[0] == '/') return cap_errf("'%s' is outside the directory", name);
+    char joined[2 * PATH_MAX];
+    snprintf(joined, sizeof joined, "%s/%s", root, name);
+    char c[PATH_MAX];
+    if (realpath(joined, c)) {
+        if (!path_inside(c, root)) return cap_errf("'%s' is outside the directory", name);
+        strcpy(out, c); *ok = 1; return UNIT;
+    }
+    if (!for_write) return cap_errf("'%s' doesn't exist", name);
+    /* a new file: its parent must exist inside, and its own name must be a plain name */
+    size_t jl = strlen(joined);
+    while (jl > 1 && joined[jl - 1] == '/') joined[--jl] = 0;
+    char *slash = strrchr(joined, '/');
+    const char *file = slash + 1;
+    if (!*file || !strcmp(file, "..") || !strcmp(file, ".")) return cap_errf("'%s' is outside the directory", name);
+    *slash = 0;
+    if (!realpath(joined, c)) return cap_errf("'%s' doesn't exist", name);
+    if (!path_inside(c, root)) return cap_errf("'%s' is outside the directory", name);
+    snprintf(out, PATH_MAX, "%s/%s", strcmp(c, "/") ? c : "", file);
+    *ok = 1; return UNIT;
+}
+static int is_dir(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int cmp_cstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static int rt_allow_c = 0, rt_allow_python = 0;
+static void rt_effect_barrier(void);
+static void rt_need_c(const char *sym, int line, int col) {
+    if (!rt_allow_c) rt_errorf(line, col, "calling the C function `%s` needs permission (run with --allow-c)", sym);
+    rt_effect_barrier();
+}
+static void rt_parse_grants(int argc, char **argv) {
+    g_read = calloc(argc + 1, sizeof(char *)); g_write = calloc(argc + 1, sizeof(char *));
+    g_env = calloc(argc + 1, sizeof(char *)); g_args = calloc(argc + 1, sizeof(char *));
+    for (int i = 1; i < argc; i++) {
+        char *a = argv[i];
+        if (!strcmp(a, "--")) { for (int j = i + 1; j < argc; j++) g_args[g_nargs++] = argv[j]; break; }
+        else if (!strncmp(a, "--allow-read=", 13)) g_read[g_nread++] = a + 13;
+        else if (!strncmp(a, "--allow-write=", 14)) g_write[g_nwrite++] = a + 14;
+        else if (!strcmp(a, "--allow-env")) g_nenv = 0;
+        else if (!strcmp(a, "--allow-c")) rt_allow_c = 1;
+        else if (!strcmp(a, "--allow-python")) rt_allow_python = 1;
+        else if (!strncmp(a, "--max-steps=", 12)) {
+#ifndef TRINE_COUNT_STEPS
+            fprintf(stderr, "this executable was built without step counting: build it with `trine build --max-steps=N` to use --max-steps\n");
+            exit(2);
+#endif
+            rt_max_steps = atoll(a + 12); rt_steps = rt_max_steps;
+        }
+        else if (!strncmp(a, "--max-mem=", 10)) rt_max_mem = atoll(a + 10);
+        else if (!strncmp(a, "--max-time=", 11)) rt_max_time = atof(a + 11);
+        else if (!strncmp(a, "--max-output=", 13)) rt_max_output = atoll(a + 13);
+        else if (!strncmp(a, "--allow-env=", 12)) {
+            if (g_nenv < 0) g_nenv = 0;
+            char *names = strdup(a + 12);
+            for (char *t = strtok(names, ","); t; t = strtok(NULL, ",")) g_env[g_nenv++] = t;
+        }
+        /* anything else is ignored (as the interpreter ignores its own flags) */
+    }
+}
+
+/* ids 31..40: args env read_line read_all dir read_file write_file list_dir subdir readonly */
+static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
+    rt_effect_barrier(); /* tasks spawned before an effect must have succeeded (28b) */
+    int sys = n >= 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys;
+    int dir = n >= 1 && IS_OBJ(a[0], K_CAP) && !AS_CAP(a[0])->sys && !AS_CAP(a[0])->py;
+    switch (id) {
+    case 31: if (sys && n == 1) { List *l = list_new(0); for (int i = 0; i < g_nargs; i++) list_push_raw(l, str_v(g_args[i], (int64_t)strlen(g_args[i]))); return mk_obj(l); } break;
+    case 32: if (sys && n == 2 && IS_OBJ(a[1], K_STR)) {
+                const char *name = AS_STR(a[1])->data;
+                int allowed = g_nenv == 0;
+                for (int i = 0; i < g_nenv && !allowed; i++) allowed = !strcmp(g_env[i], name);
+                if (g_nenv < 0) allowed = 0;
+                if (!allowed) return cap_errf("no permission to read $%s (run with --allow-env=%s)", name, name);
+                const char *v = getenv(name);
+                if (!v || !utf8_valid(v, (int64_t)strlen(v))) return cap_errf("$%s is not set", name);
+                return cap_ok(str_v(v, (int64_t)strlen(v)));
+            } break;
+    case 33: if (sys && n == 1) {
+                fflush(stdout);
+                char *ln = NULL; size_t cap = 0;
+                ssize_t k = getline(&ln, &cap, stdin);
+                if (k <= 0) { free(ln); return cap_none(); }
+                if (ln[k - 1] == '\n') { k--; if (k > 0 && ln[k - 1] == '\r') k--; }
+                if (!utf8_valid(ln, k)) { free(ln); return cap_none(); }
+                V s = str_v(ln, k); free(ln); return cap_some(s);
+            } break;
+    case 34: if (sys && n == 1) {
+                fflush(stdout);
+                Buf b = {0}; char t[1 << 16]; size_t k;
+                while ((k = fread(t, 1, sizeof t, stdin)) > 0) buf_put(&b, t, (int64_t)k);
+                V s = str_lossy(b.p ? b.p : "", b.n); free(b.p); return s;
+            } break;
+    case 35: if (sys && n == 2 && IS_OBJ(a[1], K_STR)) {
+                const char *p = AS_STR(a[1])->data;
+                char c[PATH_MAX];
+                if (!realpath(p, c)) {
+                    /* don't reveal whether an ungranted path exists */
+                    char ab[2 * PATH_MAX + 2];
+                    if (p[0] == '/') snprintf(ab, sizeof ab, "%s", p);
+                    else { char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0; snprintf(ab, sizeof ab, "%s/%s", cwd, p); }
+                    if (granted(g_read, g_nread, ab) || granted(g_write, g_nwrite, ab)) return cap_errf("'%s' doesn't exist", p);
+                    return cap_errf("no permission for '%s' (run with --allow-read=%s or --allow-write=%s)", p, p, p);
+                }
+                int w = granted(g_write, g_nwrite, c), r = w || granted(g_read, g_nread, c);
+                if (!r) return cap_errf("no permission for '%s' (run with --allow-read=%s or --allow-write=%s)", p, p, p);
+                if (!is_dir(c)) return cap_errf("'%s' is not a directory", p);
+                return cap_ok(mk_obj(cap_new(0, w, c, p)));
+            } break;
+    case 36: if (dir && n == 2 && IS_OBJ(a[1], K_STR)) {
+                const char *name = AS_STR(a[1])->data; char p[PATH_MAX]; int ok;
+                V e = cap_resolve(AS_CAP(a[0])->root, name, 0, p, &ok);
+                if (!ok) return e;
+                if (is_dir(p)) return cap_errf("'%s' is a directory", name);
+                int fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+                if (fd < 0) return cap_errf("can't read '%s'", name);
+                Buf b = {0}; char t[1 << 16]; ssize_t k;
+                while ((k = read(fd, t, sizeof t)) > 0) buf_put(&b, t, k);
+                close(fd);
+                if (k < 0) { free(b.p); return cap_errf("can't read '%s'", name); }
+                if (!utf8_valid(b.p ? b.p : "", b.n)) { free(b.p); return cap_errf("'%s' is not valid UTF-8", name); }
+                V s = str_v(b.p ? b.p : "", b.n); free(b.p); return cap_ok(s);
+            } break;
+    case 37: if (dir && n == 3 && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) {
+                const char *name = AS_STR(a[1])->data; char p[PATH_MAX]; int ok;
+                if (!AS_CAP(a[0])->write) return cap_errf("can't write '%s': the directory is read-only", name);
+                V e = cap_resolve(AS_CAP(a[0])->root, name, 1, p, &ok);
+                if (!ok) return e;
+                if (is_dir(p)) return cap_errf("'%s' is a directory", name);
+                int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+                if (fd < 0) return cap_errf("can't write '%s'", name);
+                Str *s = AS_STR(a[2]); int64_t off = 0;
+                while (off < s->len) { ssize_t k = write(fd, s->data + off, s->len - off); if (k <= 0) break; off += k; }
+                close(fd);
+                if (off < s->len) return cap_errf("can't write '%s'", name);
+                return cap_ok(UNIT);
+            } break;
+    case 38: if (dir && n == 1) {
+                DIR *d = opendir(AS_CAP(a[0])->root);
+                if (!d) return cap_errf("can't read '%s'", AS_CAP(a[0])->shown);
+                char **names = NULL; int64_t k = 0, cap = 0; struct dirent *de;
+                while ((de = readdir(d))) {
+                    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+                    if (k == cap) { cap = cap ? cap * 2 : 16; names = realloc(names, sizeof(char *) * cap); }
+                    names[k++] = strdup(de->d_name);
+                }
+                closedir(d);
+                if (k) qsort(names, k, sizeof(char *), cmp_cstr);
+                List *l = list_new(0);
+                for (int64_t i = 0; i < k; i++) { list_push_raw(l, str_lossy(names[i], (int64_t)strlen(names[i]))); free(names[i]); }
+                free(names);
+                return cap_ok(mk_obj(l));
+            } break;
+    case 39: if (dir && n == 2 && IS_OBJ(a[1], K_STR)) {
+                const char *name = AS_STR(a[1])->data; char p[PATH_MAX]; int ok;
+                V e = cap_resolve(AS_CAP(a[0])->root, name, 0, p, &ok);
+                if (!ok) return e;
+                if (!is_dir(p)) return cap_errf("'%s' is not a directory", name);
+                const char *sh = AS_CAP(a[0])->shown; size_t sl = strlen(sh);
+                while (sl > 0 && sh[sl - 1] == '/') sl--;
+                char shown[2 * PATH_MAX + 2]; snprintf(shown, sizeof shown, "%.*s/%s", (int)sl, sh, name);
+                return cap_ok(mk_obj(cap_new(0, AS_CAP(a[0])->write, p, shown)));
+            } break;
+    case 40: if (dir && n == 1) return mk_obj(cap_new(0, 0, AS_CAP(a[0])->root, AS_CAP(a[0])->shown)); break;
+    }
+    rt_errorf(line, col, "bad arguments to %s", builtin_names[id]);
+    return UNIT;
+}
+
+/* ---------------- text basics (#46; mirrors src/text.rs) ---------------- */
+static int float_syntax(const char *b, int64_t n) {
+    int64_t i = 0, digits = 0;
+    if (i < n && (b[i] == '+' || b[i] == '-')) i++;
+    while (i < n && b[i] >= '0' && b[i] <= '9') { i++; digits++; }
+    if (i < n && b[i] == '.') { i++; while (i < n && b[i] >= '0' && b[i] <= '9') { i++; digits++; } }
+    if (!digits) return 0;
+    if (i < n && (b[i] == 'e' || b[i] == 'E')) {
+        i++;
+        if (i < n && (b[i] == '+' || b[i] == '-')) i++;
+        int64_t st = i;
+        while (i < n && b[i] >= '0' && b[i] <= '9') i++;
+        if (i == st) return 0;
+    }
+    return i == n;
+}
+static V rt_text_builtin(int id, V *a, int n, int line, int col) {
+    switch (id) {
+    case 41: if (n == 1 && IS_OBJ(a[0], K_STR)) {                                   /* parse_int */
+                Str *s = AS_STR(a[0]); const char *p = s->data; int64_t len = s->len, i = 0; int neg = 0;
+                if (len && (p[0] == '-' || p[0] == '+')) { neg = p[0] == '-'; i = 1; }
+                if (i == len) return cap_none();
+                int64_t v = 0;
+                for (; i < len; i++) {
+                    if (p[i] < '0' || p[i] > '9') return cap_none();
+                    int64_t d = p[i] - '0';
+                    if (__builtin_mul_overflow(v, 10, &v)) return cap_none();
+                    if (neg ? __builtin_sub_overflow(v, d, &v) : __builtin_add_overflow(v, d, &v)) return cap_none();
+                }
+                return cap_some(mk_int(v));
+            } break;
+    case 42: if (n == 1 && IS_OBJ(a[0], K_STR)) {                                   /* parse_float */
+                Str *s = AS_STR(a[0]);
+                if ((int64_t)strlen(s->data) != s->len || !float_syntax(s->data, s->len)) return cap_none();
+                return cap_some(mk_float(strtod(s->data, NULL)));
+            } break;
+    case 43: case 44: if (n == 2 && IS_OBJ(a[0], K_STR) && IS_OBJ(a[1], K_STR)) {     /* starts_with, ends_with */
+                Str *s = AS_STR(a[0]), *p = AS_STR(a[1]);
+                if (p->len > s->len) return mk_bool(0);
+                return mk_bool(memcmp(id == 43 ? s->data : s->data + s->len - p->len, p->data, p->len) == 0);
+            } break;
+    case 45: if (n == 1 && IS_OBJ(a[0], K_STR)) {                                   /* trim */
+                Str *s = AS_STR(a[0]); int64_t i = 0, j = s->len;
+                #define WS_(c) ((c) == ' ' || (c) == '\t' || (c) == '\n' || (c) == '\r')
+                while (i < j && WS_(s->data[i])) i++;
+                while (j > i && WS_(s->data[j - 1])) j--;
+                #undef WS_
+                if (i == 0 && j == s->len) return cpy(a[0]);
+                return s->ascii ? str_v_ascii(s->data + i, j - i) : str_v(s->data + i, j - i);
+            } break;
+    case 46: if (n == 2 && a[0].tag == T_FLOAT && a[1].tag == T_INT) {              /* format_float */
+                double x = a[0].u.f; int64_t d = a[1].u.i;
+                if (d < 0 || d > 17) rt_errorf(line, col, "format_float: %lld decimal places (use 0 to 17)", (long long)d);
+                if (isnan(x)) return str_v("NaN", 3);
+                if (isinf(x)) return x < 0 ? str_v("-inf", 4) : str_v("inf", 3);
+                int k = snprintf(NULL, 0, "%.*f", (int)d, x);
+                char *t = malloc((size_t)k + 1); if (!t) rt_oom();
+                snprintf(t, (size_t)k + 1, "%.*f", (int)d, x);
+                V r = str_v_ascii(t, k); free(t); return r;
+            } break;
+    }
+    rt_errorf(line, col, "bad arguments to `%s`", builtin_names[id]);
+    return UNIT;
+}
+
+/* ---------------- the Python bridge (37a; protocol in sysio.rs, driver text from the compiler) ---------------- */
+#include <sys/wait.h>
+#include <errno.h>
+#include <signal.h>
+static const char *trine_py_driver;
+static void py_close(Cap *c) {
+    if (c->to) fclose(c->to);
+    if (c->from) fclose(c->from);
+    if (c->pid > 0) { int st; waitpid(c->pid, &st, 0); }
+    c->to = c->from = NULL; c->pid = 0;
+}
+static V rt_python(Cap *d, const char *name) {
+    if (!rt_allow_python) return cap_errf("running Python needs permission (run with --allow-python)");
+    char p[PATH_MAX]; int ok;
+    V e = cap_resolve(d->root, name, 0, p, &ok);
+    if (!ok) return e;
+    struct stat st;
+    if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) return cap_errf("'%s' is not a file", name);
+    int in[2], out[2], status[2];
+    if (pipe(in) || pipe(out) || pipe(status)) return cap_errf("can't start python3: %s", strerror(errno));
+    fcntl(status[1], F_SETFD, FD_CLOEXEC);
+    fflush(stdout);
+    signal(SIGPIPE, SIG_IGN);
+    pid_t pid = fork();
+    if (pid < 0) return cap_errf("can't start python3: %s", strerror(errno));
+    if (pid == 0) {
+        dup2(in[0], 0); dup2(out[1], 1);
+        close(in[0]); close(in[1]); close(out[0]); close(out[1]); close(status[0]);
+        execlp("python3", "python3", "-c", trine_py_driver, p, (char *)NULL);
+        int err = errno; ssize_t w = write(status[1], &err, sizeof err); (void)w; _exit(127);
+    }
+    close(in[0]); close(out[1]); close(status[1]);
+    int err = 0; ssize_t k = read(status[0], &err, sizeof err); close(status[0]);
+    if (k == (ssize_t)sizeof err) {
+        close(in[1]); close(out[0]); int s_; waitpid(pid, &s_, 0);
+        return cap_errf("can't start python3: %s", strerror(err));
+    }
+    Cap *c = cap_new(0, 0, NULL, name);
+    c->py = 1; c->pid = pid; c->to = fdopen(in[1], "w"); c->from = fdopen(out[0], "r");
+    return cap_ok(mk_obj(c));
+}
+static V rt_py_call(Cap *c, Str *name, Str *args) {
+    if (!c->to || !c->from) return cap_errf("the Python script has stopped");
+    Buf b = {0};
+    buf_s(&b, "\"");
+    for (int64_t i = 0; i < name->len; i++) {
+        unsigned char ch = (unsigned char)name->data[i];
+        if (ch == '"' || ch == '\\') { char t[2] = {'\\', (char)ch}; buf_put(&b, t, 2); }
+        else if (ch < 0x20) { char t[8]; snprintf(t, sizeof t, "\\u%04x", ch); buf_s(&b, t); }
+        else buf_put(&b, (const char *)&ch, 1);
+    }
+    buf_s(&b, "\"\n");
+    for (int64_t i = 0; i < args->len; i++) { char ch = args->data[i]; if (ch == '\n' || ch == '\r') ch = ' '; buf_put(&b, &ch, 1); }
+    buf_s(&b, "\n");
+    int bad = fwrite(b.p, 1, b.n, c->to) != (size_t)b.n || fflush(c->to) != 0;
+    free(b.p);
+    if (bad) return cap_errf("the Python script has stopped");
+    char *ln = NULL; size_t cap = 0;
+    ssize_t k = getline(&ln, &cap, c->from);
+    if (k <= 0) { free(ln); return cap_errf("the Python script has stopped"); }
+    if (ln[k - 1] == '\n') k--;
+    V r;
+    if (k >= 2 && ln[0] == 'O' && ln[1] == ' ') r = cap_ok(str_lossy(ln + 2, k - 2));
+    else if (k >= 2 && ln[0] == 'E' && ln[1] == ' ') r = cap_wrap(trine_ctor_err, str_lossy(ln + 2, k - 2));
+    else r = cap_errf("the Python script has stopped");
+    free(ln);
+    return r;
+}
+
+static V rt_builtin(int id, V *a, int n, int line, int col) {
+    if ((id == 55 || id == 56) && n >= 2) rt_effect_barrier();
+    if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && !AS_CAP(a[0])->sys && !AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
+    if (id == 56 && n == 3 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) return rt_py_call(AS_CAP(a[0]), AS_STR(a[1]), AS_STR(a[2]));
+    if (id >= 31 && id <= 40) return rt_cap_builtin(id, a, n, line, col);
+    if (id >= 41 && id <= 46) return rt_text_builtin(id, a, n, line, col);
+    if (id == 47 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "not implemented: %s", AS_STR(a[0])->data);
+    if (id == 50 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* now */
+        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+        return mk_float((double)ts.tv_sec + (double)ts.tv_nsec / 1e9);
+    }
+    if (id == 51 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* seed */
+        uint64_t v = 0; FILE *f = fopen("/dev/urandom", "rb");
+        if (!f || fread(&v, 1, 8, f) != 8) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); v = (uint64_t)ts.tv_nsec ^ ((uint64_t)getpid() << 32); }
+        if (f) fclose(f);
+        return mk_int((int64_t)v);
+    }
+    if (id == 52 && n == 1 && a[0].tag == T_INT) {                                     /* random: SplitMix64 */
+        uint64_t z = (uint64_t)a[0].u.i + UINT64_C(0x9E3779B97F4A7C15);
+        z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+        return mk_int((int64_t)(z ^ (z >> 31)));
+    }
+    if (id == 53 && n == 2 && a[0].tag == T_INT && a[1].tag == T_INT) {                /* random_below */
+        if (a[1].u.i <= 0) rt_errorf(line, col, "random_below: the bound must be positive, got %lld", (long long)a[1].u.i);
+        return mk_int((int64_t)((uint64_t)a[0].u.i % (uint64_t)a[1].u.i));
+    }
+    if (id == 48 && n == 1 && IS_OBJ(a[0], K_STR)) {                                   /* ord */
+        Str *s = AS_STR(a[0]);
+        if (s->nchars != 1) rt_errorf(line, col, "ord: expected one character, got %lld", (long long)s->nchars);
+        const unsigned char *p = (const unsigned char *)s->data;
+        uint32_t c = p[0];
+        if (c >= 0xF0) c = ((c & 7) << 18) | ((p[1] & 63) << 12) | ((p[2] & 63) << 6) | (p[3] & 63);
+        else if (c >= 0xE0) c = ((c & 15) << 12) | ((p[1] & 63) << 6) | (p[2] & 63);
+        else if (c >= 0xC0) c = ((c & 31) << 6) | (p[1] & 63);
+        return mk_int(c);
+    }
+    if (id == 49 && n == 1 && a[0].tag == T_INT) {                                     /* chr */
+        int64_t c = a[0].u.i;
+        if (c < 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) rt_errorf(line, col, "chr: %lld is not a Unicode character", (long long)c);
+        char b[4]; int k;
+        if (c < 0x80) { b[0] = (char)c; k = 1; }
+        else if (c < 0x800) { b[0] = (char)(0xC0 | (c >> 6)); b[1] = (char)(0x80 | (c & 63)); k = 2; }
+        else if (c < 0x10000) { b[0] = (char)(0xE0 | (c >> 12)); b[1] = (char)(0x80 | ((c >> 6) & 63)); b[2] = (char)(0x80 | (c & 63)); k = 3; }
+        else { b[0] = (char)(0xF0 | (c >> 18)); b[1] = (char)(0x80 | ((c >> 12) & 63)); b[2] = (char)(0x80 | ((c >> 6) & 63)); b[3] = (char)(0x80 | (c & 63)); k = 4; }
+        return k == 1 ? rt_char_str(b, k) : str_v(b, k); /* only ASCII is interned: chr in a loop mustn't fill the immortal table */
+    }
+    switch (id) {
+    case 18: if (n == 1 && IS_OBJ(a[0], K_MAP)) return map_list(AS_MAP(a[0]), 0); break;   /* keys */
+    case 28: if (n == 1 && IS_OBJ(a[0], K_SET)) return map_list(AS_MAP(a[0]), 0); break;   /* #elements */
+    case 19: if (n == 1 && IS_OBJ(a[0], K_MAP)) return map_list(AS_MAP(a[0]), 1); break;   /* values */
+    case 20: case 21: return rt_coll_own(id, cpy(a[0]), a + 1, line, col);                /* remove, add (copying) */
+    case 22: if (n == 1 && IS_OBJ(a[0], K_LIST)) {                                         /* set(xs) */
+                Map *m = map_new(K_SET); List *l = AS_LIST(a[0]);
+                for (int64_t i = 0; i < l->len; i++) map_put(m, cpy(list_get(l, i)), UNIT);
+                return mk_obj(m);
+            } break;
+    case 23: case 24: case 25: if (n == 2 && IS_OBJ(a[0], K_SET) && IS_OBJ(a[1], K_SET)) { /* union, intersection, difference */
+                Map *x = AS_MAP(a[0]), *y = AS_MAP(a[1]), *m = map_new(K_SET);
+                for (int64_t e = 0; e < x->n; e++) {
+                    if (!x->alive[e]) continue;
+                    int in_y = map_find(y, x->k[e], x->hs[e]) >= 0;
+                    if (id == 23 || (id == 24 && in_y) || (id == 25 && !in_y)) map_put(m, cpy(x->k[e]), UNIT);
+                }
+                if (id == 23) for (int64_t e = 0; e < y->n; e++) if (y->alive[e]) map_put(m, cpy(y->k[e]), UNIT);
+                return mk_obj(m);
+            } break;
+    case 26: { Map *m = map_new(K_MAP); for (int i = 0; i + 1 < n; i += 2) map_put(m, cpy(a[i]), cpy(a[i + 1])); return mk_obj(m); } /* #map */
+    case 27: if (n == 2) {                                                                  /* #in */
+                if (IS_OBJ(a[1], K_MAP) || IS_OBJ(a[1], K_SET)) return mk_bool(map_find(AS_MAP(a[1]), a[0], rt_hash(a[0])) >= 0);
+                if (IS_OBJ(a[1], K_LIST)) { List *l = AS_LIST(a[1]); for (int64_t i = 0; i < l->len; i++) if (rt_eq(a[0], list_get(l, i), line, col)) return mk_bool(1); return mk_bool(0); }
+                if (IS_OBJ(a[1], K_STR) && IS_OBJ(a[0], K_STR)) {
+                    Str *x = AS_STR(a[0]), *s = AS_STR(a[1]);
+                    if (x->len == 0) return mk_bool(1);
+                    for (int64_t i = 0; i + x->len <= s->len; i++) if (memcmp(s->data + i, x->data, x->len) == 0) return mk_bool(1);
+                    return mk_bool(0);
+                }
+            } break;
+    case 29: if (n == 2 && IS_OBJ(a[0], K_MAP)) {                                           /* #mget */
+                Map *m = AS_MAP(a[0]); int64_t e = map_find(m, a[1], rt_hash(a[1]));
+                if (e < 0) return rt_key_missing(a[1], line, col);
+                return cpy(m->v[e]);
+            } break;
+    case 30: return rt_coll_own(30, cpy(a[0]), a + 1, line, col);                           /* #mset (copying) */
+    case 0: if (n == 1) return rt_print(a[0]); break;
+    case 1: if (n == 1) return rt_len(a[0], line, col); break;
+    case 2: if (n == 2) { dup(a[0]); dup(a[1]); return rt_push(a[0], a[1], line, col); } break;
+    case 3: if (n == 1 && a[0].tag == T_INT) return rt_range2(0, a[0].u.i);
+            if (n == 2 && a[0].tag == T_INT && a[1].tag == T_INT) return rt_range2(a[0].u.i, a[1].u.i); break;
+    case 4: if (n == 1) return rt_str(a[0]); break;
+    case 5: if (n == 1 && a[0].tag == T_FLOAT) return mk_float(sqrt(a[0].u.f)); break;
+    case 6: if (n == 1 && a[0].tag == T_INT) return mk_float((double)a[0].u.i); break;
+    case 7: if (n == 1 && a[0].tag == T_FLOAT) {
+                double f = a[0].u.f;
+                if (!isfinite(f) || f >= 9.2e18 || f <= -9.2e18) {
+                    Buf b = {0}; if (isnan(f)) buf_s(&b, "NaN"); else if (isinf(f)) buf_s(&b, f < 0 ? "-inf" : "inf");
+                    else { char t[64]; snprintf(t, sizeof t, "%.0f", f); buf_s(&b, t); }
+                    rt_errorf(line, col, "can't convert %s to Int", b.p);
+                }
+                return mk_int((int64_t)trunc(f));
+            } break;
+    case 8: if (n == 1 && a[0].tag == T_INT) { if (a[0].u.i == INT64_MIN) rt_error(line, col, "integer overflow"); return mk_int(a[0].u.i < 0 ? -a[0].u.i : a[0].u.i); }
+            if (n == 1 && a[0].tag == T_FLOAT) return mk_float(fabs(a[0].u.f)); break;
+    case 9: if (n == 1 && IS_OBJ(a[0], K_STR)) return rt_chars(a[0]); break;
+    case 10: if (n == 2 && IS_OBJ(a[0], K_LIST) && IS_OBJ(a[1], K_STR)) return rt_join(a[0], a[1]); break;
+    case 11: if (n == 2 && IS_OBJ(a[0], K_STR) && IS_OBJ(a[1], K_STR)) return rt_split(a[0], a[1], line, col); break;
+    case 12: if (n == 2) { V r = rt_cmp(a[0], a[1], line, col) > 0 ? a[1] : a[0]; return cpy(r); } break;
+    case 13: if (n == 2) { V r = rt_cmp(a[0], a[1], line, col) < 0 ? a[1] : a[0]; return cpy(r); } break;
+    case 16: if (n == 1) { /* #head: the run-time type, for trait dispatch */
+                const char *h;
+                switch (a[0].tag) {
+                case T_INT: h = "#Int"; break;
+                case T_FLOAT: h = "#Float"; break;
+                case T_BOOL: h = "#Bool"; break;
+                case T_UNIT: h = "#Unit"; break;
+                case T_IMM: h = trine_ctor_names[CTOR_ID(a[0])]; break;
+                case T_OBJ:
+                    if (a[0].u.o->kind == K_STR) h = "#Str";
+                    else if (a[0].u.o->kind == K_LIST) h = "#List";
+                    else if (a[0].u.o->kind == K_MAP) h = "#Map";
+                    else if (a[0].u.o->kind == K_SET) h = "#Set";
+                    else if (a[0].u.o->kind == K_CAP) h = "#Cap";
+                    else if (a[0].u.o->kind == K_CTOR) h = trine_ctor_names[AS_CTOR(a[0])->ctor];
+                    else h = "#Fn";
+                    break;
+                default: h = "#Fn";
+                }
+                return str_v(h, (int64_t)strlen(h));
+            } break;
+    }
+    rt_errorf(line, col, "bad arguments to `%s`", builtin_names[id]);
+    return UNIT;
+}
+
+/* ---------------- scheduled kernels (bet 3) ---------------- */
+
+#define MAX_(a, b) ((a) > (b) ? (a) : (b))
+#define MIN_(a, b) ((a) < (b) ? (a) : (b))
+typedef double vd2_ __attribute__((vector_size(16)));
+typedef double vd4_ __attribute__((vector_size(32)));
+typedef double vd8_ __attribute__((vector_size(64)));
+static inline vd2_ vload2_(const double *p) { vd2_ v; memcpy(&v, p, sizeof v); return v; }
+static inline vd4_ vload4_(const double *p) { vd4_ v; memcpy(&v, p, sizeof v); return v; }
+static inline vd8_ vload8_(const double *p) { vd8_ v; memcpy(&v, p, sizeof v); return v; }
+static inline void vstore2_(double *p, vd2_ v) { memcpy(p, &v, sizeof v); }
+static inline void vstore4_(double *p, vd4_ v) { memcpy(p, &v, sizeof v); }
+static inline void vstore8_(double *p, vd8_ v) { memcpy(p, &v, sizeof v); }
+
+/* shape guard: a list of at least `rows` lists, each holding at least `cols` Floats */
+static int kguard_matrix(V x, int64_t rows, int64_t cols) {
+    if (!IS_OBJ(x, K_LIST)) return 0;
+    List *l = AS_LIST(x);
+    if (l->len < rows) return 0;
+    if (rows > 0 && l->st != ST_V) return 0;
+    for (int64_t r = 0; r < rows; r++) {
+        V row = LV(l)[r];
+        if (!IS_OBJ(row, K_LIST)) return 0;
+        List *rl = AS_LIST(row);
+        if (rl->len < cols || (cols > 0 && rl->st != ST_FLOAT)) return 0;
+    }
+    return 1;
+}
+static int kguard_vector(V x, int64_t n) {
+    if (!IS_OBJ(x, K_LIST)) return 0;
+    List *l = AS_LIST(x);
+    return l->len >= n && (n == 0 || l->st == ST_FLOAT);
+}
+/* layouts: row pointers (no copy), a contiguous row-major copy, or a transposed copy */
+static const double **kl_rows(V x, int64_t rows) {
+    const double **p = malloc(sizeof(double *) * (rows ? rows : 1));
+    for (int64_t r = 0; r < rows; r++) { List *rl = AS_LIST(LV(AS_LIST(x))[r]); p[r] = rl->len ? LF(rl) : NULL; }
+    return p;
+}
+static double *kl_flat(V x, int64_t rows, int64_t cols) {
+    double *p = malloc(sizeof(double) * (rows * cols ? rows * cols : 1));
+    for (int64_t r = 0; r < rows; r++) { List *rl = AS_LIST(LV(AS_LIST(x))[r]); if (cols) memcpy(p + r * cols, LF(rl), sizeof(double) * cols); }
+    return p;
+}
+static double *kl_transposed(V x, int64_t rows, int64_t cols) {
+    double *p = malloc(sizeof(double) * (rows * cols ? rows * cols : 1));
+    for (int64_t r = 0; r < rows; r++) { List *rl = AS_LIST(LV(AS_LIST(x))[r]); for (int64_t c = 0; c < cols; c++) p[c * rows + r] = LF(rl)[c]; }
+    return p;
+}
+
+/* ---------------- constructors & closures ---------------- */
+
+static Ctor *ctor_new(int ctor, int n) {
+    Ctor *c = rt_alloc(sizeof(Ctor) + sizeof(V) * n);
+    c->h.rc = 1; c->h.kind = K_CTOR; c->ctor = ctor; c->n = n;
+    return c;
+}
+/* drop-reuse: if `v` is a uniquely owned constructor, release its fields and keep the cell */
+static Ctor *rt_drop_reuse(V v) {
+    if (IS_OBJ(v, K_CTOR) && v.u.o->rc == 1 && AS_CTOR(v)->n > 0) {
+        Ctor *c = AS_CTOR(v);
+        for (int i = 0; i < c->n; i++) { drop(c->f[i]); c->f[i] = UNIT; }
+        return c;
+    }
+    drop(v);
+    return NULL;
+}
+/* drop-reuse when the constructor is known: only fields whose bit is set in `mask` can hold
+   references (the others are Int/Float/Bool and need no drop) */
+static inline Ctor *rt_drop_reuse_m(V v, uint64_t mask) {
+    if (IS_OBJ(v, K_CTOR) && v.u.o->rc == 1 && AS_CTOR(v)->n > 0) {
+        Ctor *c = AS_CTOR(v);
+        while (mask) { int i = __builtin_ctzll(mask); mask &= mask - 1; if (i < c->n) { drop(c->f[i]); c->f[i] = UNIT; } }
+        return c;
+    }
+    drop(v);
+    return NULL;
+}
+/* drop-reuse inside `match v: C(..)` with C having fields: v is known to be a C cell */
+static inline Ctor *rt_drop_reuse_k(V v, uint64_t mask) {
+    if (v.tag != T_OBJ) return NULL;
+    Ctor *c = AS_CTOR(v);
+    if (c->h.rc == 1) {
+        while (mask) { int i = __builtin_ctzll(mask); mask &= mask - 1; drop(c->f[i]); c->f[i] = UNIT; }
+        return c;
+    }
+    drop(v);
+    return NULL;
+}
+/* allocate a constructor of n fields, reusing `tok` when it has the right size */
+static Ctor *ctor_alloc(Ctor *tok, int ctor, int n) {
+    if (tok) {
+        if (tok->n == n) { tok->ctor = ctor; return tok; }
+        trine_live--; rt_free(&tok->h);
+    }
+    return ctor_new(ctor, n);
+}
+/* a reuse token that ends up unused (the rebuilt value is a T_IMM) */
+static inline void rt_tok_free(V t) { if (t.tag == T_OBJ) { trine_live--; rt_free(t.u.o); } }
+static Closure *closure_new(int fn, int n) {
+    Closure *c = rt_alloc(sizeof(Closure) + sizeof(V) * n);
+    c->h.rc = 1; c->h.kind = K_CLOSURE; c->fn = fn; c->n = n; c->lent = 0;
+    return c;
+}
+
+#define TRINE_MAX_DEPTH 20000
+#define STACK_MSG "stack overflow: recursion is too deep"
+
+/* generated code provides these */
+static V trine_dispatch(int64_t dp, int fn, V *args, int n, int line, int col);
+static int trine_param_borrowed(int fn, int k);
+static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col);
+
+/* grid(n, m, f): rows i = 0..n, columns j = 0..m, element f(i, j), evaluated in row-major order */
+static V rt_grid(int64_t dp, V nv, V mv, V f, int line, int col) {
+    if (nv.tag != T_INT || mv.tag != T_INT) rt_error(line, col, "bad arguments to `grid`");
+    List *rows = list_new(0);
+    for (int64_t i = 0; i < nv.u.i; i++) {
+        List *row = list_new(0);
+        for (int64_t j = 0; j < mv.u.i; j++) {
+            V a[2] = {mk_int(i), mk_int(j)};
+            list_push_raw(row, rt_call_value(dp, f, a, 2, line, col));
+        }
+        list_push_raw(rows, mk_obj(row));
+    }
+    return mk_obj(rows);
+}
+/* sum(k, init, f): acc = init; acc = acc + f(t) for t = 0..k, in order */
+static V rt_sum(int64_t dp, V kv, V init, V f, int line, int col) {
+    if (kv.tag != T_INT) rt_error(line, col, "bad arguments to `sum`");
+    V acc = cpy(init);
+    for (int64_t t = 0; t < kv.u.i; t++) {
+        V a[1] = {mk_int(t)};
+        V v = rt_call_value(dp, f, a, 1, line, col);
+        V next = rt_add(acc, v, line, col);
+        drop(acc); drop(v);
+        acc = next;
+    }
+    return acc;
+}
+
+/* generic loops (`Iter`): a generator is a closure over a generator's driver; anything else
+   loops as a list (a Map's keys, a Set's elements). The argument is borrowed. */
+static int rt_is_gen(V g) { return IS_OBJ(g, K_CLOSURE) && trine_gen_name(((Closure *)g.u.o)->fn) != NULL; }
+static V rt_builtin(int id, V *a, int n, int line, int col);
+static V rt_iter_list(V x, int line, int col) {
+    if (IS_OBJ(x, K_LIST)) return cpy(x);
+    /* builtin ids: 18 `keys`, 28 `#elements` */
+    if (IS_OBJ(x, K_MAP) || IS_OBJ(x, K_SET)) { V a[1] = {x}; return rt_builtin(IS_OBJ(x, K_MAP) ? 18 : 28, a, 1, line, col); }
+    rt_error(line, col, "can only loop over a List, Map, Set or generator");
+    return UNIT;
+}
+
+/* par_map(f, xs): [f(x) for x in xs]. Same result as map, and the same first error. When f is a
+   named function that only does scalar arithmetic (trine_fn_pure: no allocation, no shared state)
+   on a large Int/Float list, chunks run on several threads. */
+static int trine_fn_pure(int fn);
+typedef struct { int64_t dp; V f; List *in; V *out; int64_t lo, hi; int failed; } ParJob;
+static void *par_worker(void *p) {
+    ParJob *j = p;
+    jmp_buf jb;
+    if (setjmp(jb)) { j->failed = 1; rt_worker_jb = NULL; return NULL; }
+    rt_worker_jb = &jb;
+    for (int64_t i = j->lo; i < j->hi; i++) {
+        V a[1] = {list_get(j->in, i)};
+        j->out[i] = trine_dispatch(j->dp + 1, j->f.aux, a, 1, 0, 0);
+    }
+    rt_worker_jb = NULL;
+    return NULL;
+}
+#define PAR_MIN_CHUNK 1024
+static int par_threads(int64_t n) {
+    static int ncpu = 0;
+    if (!ncpu) { long c = sysconf(_SC_NPROCESSORS_ONLN); ncpu = c < 1 ? 1 : c > 64 ? 64 : (int)c; }
+    const char *e = getenv("TRINE_THREADS");
+    int t = e ? atoi(e) : ncpu;
+    if (t < 1) t = 1;
+    if (t > 64) t = 64;
+    int64_t by_size = n / PAR_MIN_CHUNK;
+    return by_size < t ? (int)(by_size < 1 ? 1 : by_size) : t;
+}
+static int par_try(int64_t dp, V f, List *l, List *out, int line, int col) {
+#ifdef TRINE_COUNT_STEPS
+    (void)dp; (void)f; (void)l; (void)out; (void)line; (void)col; return 0;
+#else
+    if (f.tag != T_FN || !trine_fn_pure(f.aux) || (l->st != ST_INT && l->st != ST_FLOAT)) return 0;
+    if (dp + 1 >= TRINE_MAX_DEPTH) return 0;
+    int t = par_threads(l->len);
+    if (t < 2) return 0;
+    V *res = malloc(sizeof(V) * (size_t)l->len);
+    if (!res) return 0;
+    ParJob jobs[64]; pthread_t th[64]; int started[64] = {0};
+    pthread_attr_t attr; pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+    int64_t per = (l->len + t - 1) / t;
+    for (int k = 0; k < t; k++) {
+        int64_t lo = k * per, hi = lo + per > l->len ? l->len : lo + per;
+        jobs[k] = (ParJob){dp, f, l, res, lo, hi, 0};
+        if (k > 0) started[k] = pthread_create(&th[k], &attr, par_worker, &jobs[k]) == 0;
+    }
+    par_worker(&jobs[0]);
+    int failed = jobs[0].failed;
+    for (int k = 1; k < t; k++) {
+        if (started[k]) pthread_join(th[k], NULL); else par_worker(&jobs[k]);
+        failed |= jobs[k].failed;
+    }
+    pthread_attr_destroy(&attr);
+    if (failed) { free(res); return 0; } /* rerun in order for the deterministic first error */
+    (void)line; (void)col;
+    for (int64_t i = 0; i < l->len; i++) list_push_raw(out, res[i]);
+    free(res);
+    return 1;
+#endif
+}
+/* ---------------- scoped tasks (28b) ----------------
+   `spawn(f)` runs f on its own thread; `wait(t)` (or dropping t, at the latest when the function
+   that spawned it returns) joins it. The program behaves as if f ran at the spawn: its output is
+   ordered there (segments, above), its error is the program's error, and everything the program
+   did after the spawn is discarded. The type checker guarantees a task gets data, not
+   capabilities, so it can't affect the outside world except by printing. What it captures is
+   marked shared first (atomic counts from then on). With --max-steps or --max-output, tasks
+   run where they are spawned, which gives the same results and counts. */
+/* settings read once at startup, before any task exists */
+static int rt_task_delay = 0, rt_task_threads = 2;
+static void rt_tasks_init(void) {
+    const char *e = getenv("TRINE_TASK_DELAY_US");
+    if (e) rt_task_delay = atoi(e);
+    e = getenv("TRINE_THREADS");
+    if (e) rt_task_threads = atoi(e);
+}
+typedef struct Task { Obj h; pthread_t th; int threaded, waited, failed; int64_t dp; V f, result; Seg *seg; } Task;
+static __thread Task *rt_cur_task;
+static int rt_running = 0; /* tasks whose thread hasn't finished */
+static pthread_cond_t rt_task_cv = PTHREAD_COND_INITIALIZER;
+static int rt_tasks_pending(void) { return seg_head != NULL || __atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0; }
+
+/* everything `v` reaches becomes shared (its counts change atomically from now on) */
+static void rt_share(V v) {
+    int64_t n = 0, cap = 64;
+    V *st = malloc(sizeof(V) * cap);
+    if (!st) rt_oom();
+    st[n++] = v;
+    while (n) {
+        V x = st[--n];
+        if (x.tag != T_OBJ || x.u.o->rc < 0) continue;
+        Obj *o = x.u.o;
+        if (o->kind == K_LIST && ((List *)o)->st >= ST_R0) list_generalize((List *)o); /* reads must not convert it later */
+        o->rc = -(o->rc < 1 ? 1 : o->rc) - 1;
+#define SHARE_PUSH(e) do { if (n == cap) { cap *= 2; st = realloc(st, sizeof(V) * cap); if (!st) rt_oom(); } st[n++] = (e); } while (0)
+        switch (o->kind) {
+        case K_LIST: { List *l = (List *)o; if (l->st == ST_V) for (int64_t i = 0; i < l->len; i++) SHARE_PUSH(LV(l)[i]); break; }
+        case K_CTOR: { Ctor *c = (Ctor *)o; for (int i = 0; i < c->n; i++) SHARE_PUSH(c->f[i]); break; }
+        case K_CLOSURE: { Closure *c = (Closure *)o; for (int i = 0; i < c->n; i++) SHARE_PUSH(c->env[i]); break; }
+        case K_MAP: case K_SET: { Map *m = (Map *)o; for (int64_t i = 0; i < m->n; i++) if (m->alive[i]) { SHARE_PUSH(m->k[i]); if (o->kind == K_MAP) SHARE_PUSH(m->v[i]); } break; }
+        default: break;
+        }
+#undef SHARE_PUSH
+    }
+    free(st);
+}
+
+/* the program failed: wait for every task, write out the output in program order up to the
+   first error (a task's, if it came first), report it, stop */
+static void rt_fail_all(void) {
+    pthread_mutex_lock(&seg_mu);
+    while (__atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0) pthread_cond_wait(&rt_task_cv, &seg_mu);
+    for (Seg *s = seg_head; s; s = s->next) {
+        if (s->n) fwrite(s->p, 1, s->n, stdout);
+        if (s->err && s->err[0]) { fflush(stdout); fputs(s->err, stderr); exit(1); }
+    }
+    fflush(stdout);
+    exit(1);
+}
+static void rt_main_error(const char *text) {
+    if (!my_seg) {
+        /* the program's output is direct: tasks still running were spawned by it earlier and
+           come first (their segments are all before this point) */
+        pthread_mutex_lock(&seg_mu);
+        Seg *s = seg_new();
+        if (!seg_head) seg_head = s; else { Seg *t = seg_head; while (t->next) t = t->next; t->next = s; }
+        my_seg = s;
+        pthread_mutex_unlock(&seg_mu);
+    }
+    my_seg->err = strdup(text);
+    my_seg->done = 1;
+    rt_fail_all();
+}
+static void rt_task_error(const char *text) {
+    my_seg->err = strdup(text);
+    if (rt_cur_task) rt_cur_task->failed = 1;
+    longjmp(*rt_task_jb, 1);
+}
+
+static void *rt_task_main(void *arg) {
+    Task *t = arg;
+    rt_cur_task = t;
+    my_seg = t->seg;
+    /* testing: let the spawner run ahead, so ordering mistakes show up (the fuzzer sets it) */
+    if (rt_task_delay > 0 && t->threaded) usleep((useconds_t)rt_task_delay);
+    jmp_buf jb;
+    if (!setjmp(jb)) {
+        rt_task_jb = &jb;
+        t->result = rt_call_value(t->dp + 1, t->f, NULL, 0, 0, 0);
+    }
+    rt_task_jb = NULL;
+    pthread_mutex_lock(&seg_mu);
+    my_seg->done = 1;
+    seg_flush_locked();
+    if (t->threaded) __atomic_fetch_add(&rt_live_done, trine_live, __ATOMIC_RELAXED);
+    __atomic_fetch_sub(&rt_running, 1, __ATOMIC_RELEASE);
+    pthread_cond_broadcast(&rt_task_cv);
+    pthread_mutex_unlock(&seg_mu);
+    return NULL;
+}
+
+static int rt_tasks_parallel(void) {
+#ifdef TRINE_COUNT_STEPS
+    return 0;
+#else
+    return rt_max_output < 0 && rt_task_threads != 1;
+#endif
+}
+
+static V rt_spawn(int64_t dp, V f, int line, int col) {
+    Task *t = rt_alloc(sizeof(Task));
+    t->h.rc = 1; t->h.kind = K_TASK;
+    t->threaded = 0; t->waited = 1; t->failed = 0; t->dp = dp; t->seg = NULL; t->result = UNIT; t->f = UNIT;
+    if (rt_tasks_parallel()) {
+        rt_share(f);
+        t->f = cpy(f);
+        Seg *ts = seg_new(), *next = seg_new();
+        pthread_mutex_lock(&seg_mu);
+        Seg *cur = my_seg;
+        if (!cur) { ts->next = next; next->next = NULL; if (seg_head) { Seg *e = seg_head; while (e->next) e = e->next; e->next = ts; } else seg_head = ts; }
+        else { ts->next = next; next->next = cur->next; cur->next = ts; cur->done = 1; }
+        my_seg = next;
+        t->seg = ts;
+        __atomic_fetch_add(&rt_running, 1, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&seg_mu);
+        pthread_attr_t attr; pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+        t->threaded = 1; t->waited = 0;
+        int ok = pthread_create(&t->th, &attr, rt_task_main, t) == 0;
+        pthread_attr_destroy(&attr);
+        if (ok) return mk_obj(t);
+        t->threaded = 0; t->waited = 1;
+        /* no thread: run it here, into its own segment */
+        Seg *mine = my_seg;
+        my_seg = ts;
+        rt_task_main(t);
+        my_seg = mine;
+        if (t->failed) rt_fail_all();
+        return mk_obj(t);
+    }
+    t->result = rt_call_value(dp, f, NULL, 0, line, col);
+    return mk_obj(t);
+}
+static void rt_task_join(Task *t) {
+    if (t->threaded && !t->waited) { pthread_join(t->th, NULL); t->waited = 1; }
+    if (t->failed) {
+        /* the task's error is the program's: on a task's own thread, stop it here (its segment
+           comes after the failed one, so the walk reports the first error) */
+        if (rt_task_jb) { my_seg->err = strdup(""); if (rt_cur_task) rt_cur_task->failed = 1; longjmp(*rt_task_jb, 1); }
+        rt_fail_all();
+    }
+}
+/* before an effect on the outside world (a capability, Python, unchecked C): the tasks spawned
+   so far must have succeeded, as if they had run at their spawns */
+static void rt_effect_barrier(void) {
+    if (!rt_tasks_pending()) return;
+    pthread_mutex_lock(&seg_mu);
+    while (__atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0) pthread_cond_wait(&rt_task_cv, &seg_mu);
+    int failed = 0;
+    for (Seg *s = seg_head; s; s = s->next) if (s->err) failed = 1;
+    pthread_mutex_unlock(&seg_mu);
+    if (failed) rt_fail_all();
+}
+static V rt_wait(V tv, int line, int col) {
+    if (!IS_OBJ(tv, K_TASK)) rt_error(line, col, "bad arguments to `wait`");
+    Task *t = (Task *)tv.u.o;
+    rt_task_join(t);
+    return cpy(t->result);
+}
+static void rt_task_release(Obj *o) {
+    Task *t = (Task *)o;
+    rt_task_join(t);
+    drop(t->result);
+    drop(t->f);
+}
+
+static V rt_par_map(int64_t dp, V f, V xs, int line, int col) {
+    if (xs.tag != T_OBJ || xs.u.o->kind != K_LIST) rt_error(line, col, "bad arguments to `par_map`");
+    List *l = AS_LIST(xs);
+    List *out = list_new(0);
+    if (l->len && par_try(dp, f, l, out, line, col)) return mk_obj(out);
+    for (int64_t i = 0; i < l->len; i++) {
+        V a[1] = {cpy(list_get(l, i))};
+        list_push_raw(out, rt_call_value(dp, f, a, 1, line, col));
+    }
+    return mk_obj(out);
+}
+
+/* calling a function value at call depth dp: arguments are owned */
+static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
+    V r = UNIT;
+    switch (f.tag) {
+    case T_FN:
+        if (__builtin_expect(dp >= TRINE_MAX_DEPTH || STEP_CALL(), 0)) rt_call_limit(dp, line, col);
+        return trine_dispatch(dp + 1, f.aux, args, n, line, col);
+    case T_BUILTIN:
+        if (f.aux == 14 && n == 3) r = rt_grid(dp, args[0], args[1], args[2], line, col);
+        else if (f.aux == 15 && n == 3) r = rt_sum(dp, args[0], args[1], args[2], line, col);
+        else if (f.aux == 54 && n == 2) r = rt_par_map(dp, args[0], args[1], line, col);
+        else if (f.aux == 57 && n == 1) r = rt_spawn(dp, args[0], line, col);
+        else if (f.aux == 58 && n == 1) r = rt_wait(args[0], line, col);
+        else r = rt_builtin(f.aux, args, n, line, col);
+        for (int i = 0; i < n; i++) drop(args[i]);
+        return r;
+    case T_CTORFN: if (n == 1 && IS_SCALAR(args[0])) return mk_imm(f.aux, args[0]);
+    { Ctor *c = ctor_new(f.aux, n); for (int i = 0; i < n; i++) c->f[i] = args[i]; return mk_obj(c); }
+    case T_OBJ:
+        if (f.u.o->kind == K_CLOSURE) {
+            Closure *c = AS_CLO(f);
+            V all[c->n + n + 1];
+            for (int k = 0; k < c->n; k++) { all[k] = c->env[k]; if (!trine_param_borrowed(c->fn, k)) dup(all[k]); }
+            for (int k = 0; k < n; k++) all[c->n + k] = args[k];
+            /* a generator's driver isn't a step (the call that made the generator was) */
+            if (__builtin_expect(dp >= TRINE_MAX_DEPTH || (!trine_fn_uncounted(c->fn) && STEP_CALL()), 0)) rt_call_limit(dp, line, col);
+            return trine_dispatch(dp + 1, c->fn, all, c->n + n, line, col);
+        }
+    }
+    rt_error(line, col, "this value is not a function");
+    return r;
+}
+static void rt_call_limit(int64_t dp, int line, int col) {
+    if (dp >= TRINE_MAX_DEPTH) rt_error(line, col, STACK_MSG);
+    rt_steps_out(line, col);
+}
+static void trine_init_literals(void);
+static V trine_main(void);
+static V trine_sys(void) { return mk_obj(cap_new(1, 0, NULL, NULL)); }
+
+#include <sys/resource.h>
+#include <time.h>
+#include <errno.h>
+/* --max-mem: cap the address space at what the process uses now plus the limit (Linux; reading
+   /proc). Allocation past it fails, and the runtime reports the limit. */
+static void rt_apply_mem_limit(void) {
+    if (rt_max_mem < 0) return;
+    long pages = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f) { if (fscanf(f, "%ld", &pages) != 1) pages = 0; fclose(f); }
+    rlim_t cap = (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE) + (rlim_t)rt_max_mem;
+    struct rlimit rl = { cap, cap };
+    setrlimit(RLIMIT_AS, &rl);
+}
+static void *trine_thread(void *arg) {
+    (void)arg;
+    rt_apply_mem_limit();
+#ifdef TRINE_COUNT_STEPS
+    if (--rt_steps < 0) rt_steps_out(0, 0); /* calling main is the first step */
+#endif
+    trine_init_literals();
+    for (int c = 0; c < 128; c++) { char ch = (char)c; (void)rt_char_str(&ch, 1); } /* before any task can race on it */
+    rt_tasks_init();
+    V r = trine_main();
+    drop(r);
+    /* every task was waited for (the scope rules); write out what is left in order */
+    pthread_mutex_lock(&seg_mu);
+    for (Seg *s = seg_head; s; s = s->next) s->done = 1;
+    seg_flush_locked();
+    pthread_mutex_unlock(&seg_mu);
+    my_seg = NULL;
+    __atomic_fetch_add(&rt_live_done, trine_live, __ATOMIC_RELAXED);
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    rt_parse_grants(argc, argv);
+    static char outbuf[1 << 16];
+    setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)1 << 30); /* deep recursion is limited by depth, not the C stack */
+    pthread_t t;
+    if (pthread_create(&t, &attr, trine_thread, NULL) != 0) { trine_thread(NULL); }
+#ifdef __GLIBC__
+    else if (rt_max_time > 0) {
+        /* --max-time: wait for the program thread with a deadline */
+        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+        double whole = (double)(long long)rt_max_time;
+        dl.tv_sec += (time_t)whole; dl.tv_nsec += (long)((rt_max_time - whole) * 1e9);
+        if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+        if (pthread_timedjoin_np(t, NULL, &dl) == ETIMEDOUT) {
+            fflush(stdout);
+            fprintf(stderr, "%s:0:0: runtime error: time limit reached (--max-time=%g)\n", trine_path, rt_max_time);
+            _exit(1);
+        }
+    }
+#endif
+    else pthread_join(t, NULL);
+    fflush(stdout);
+    if (getenv("TRINE_REPORT_STEPS") && rt_max_steps >= 0) fprintf(stderr, "steps: %lld\n", (long long)(rt_max_steps - rt_steps));
+    if (getenv("TRINE_LEAKCHECK")) fprintf(stderr, "trine: %lld live objects at exit\n", (long long)(rt_live_done + trine_live));
+    return 0;
+}

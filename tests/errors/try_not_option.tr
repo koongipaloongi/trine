@@ -1,0 +1,5 @@
+fn f(x: Int) -> Option[Int]:
+  Some(x? + 1)
+
+fn main():
+  print(f(1))

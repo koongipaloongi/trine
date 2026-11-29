@@ -1,0 +1,5 @@
+type Box[a] = Box(a)
+
+fn main():
+  let xs = [Box(1), Box("two")]
+  print(xs)

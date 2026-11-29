@@ -1,0 +1,85 @@
+# Handoff (2026-11-28, end of session)
+
+Where things stand, what was decided, and what's next. The full plan is in ROADMAP.md
+under **"Road to 1.0"**; this file is the short version, so the next session can resume cold.
+
+## The objective
+
+**A new language on any platform.** 1.0 means: the same program prints the same output on
+Linux, macOS, Windows, WebAssembly (WASI and the browser), x86-64 and arm64, and the
+conformance suite proves it on each. The spec, stdlib names, error codes and CLI are stable.
+It installs from a binary everywhere, and the published benchmarks are reproducible.
+
+Out of scope for 1.0 (proposed, not yet confirmed by the owner): a self-hosting compiler
+(38b+), an LLVM backend (25b/c), JIT tiering (26b), compile-time reflection (22b/c),
+narrower integer storage (27b).
+
+## Milestones, in order
+
+0. **M0 Any platform (first).** P1 runtime platform layer (`rt_platform.h`: POSIX / Win32 /
+   WASI / no-threads) · P2 toolchain discovery (cc/clang/gcc/clang-cl/zig cc, `.exe`, Windows
+   paths) · P3 `trine build --target <triple>` · P4 Windows · P5 macOS x86-64/arm64, Linux arm64 ·
+   P6 WebAssembly: WASI binaries + browser playground (compiler built to wasm, running the VM) ·
+   P7 CI matrix on real machines (tests, 6-tier conformance, fuzz, sanitizers per target) ·
+   P8 prebuilt binaries + installers (shell, PowerShell, Homebrew, winget).
+1. **M1 Language gaps:** `break`/`continue`, tuples + destructuring, string slicing +
+   find/replace/lower/upper, list slicing + sort/sorted(key:)/reverse, enumerate/zip, math module.
+2. **M2 Stdlib + I/O** (with M5): JSON, file append/streams, stdin lines, processes and network
+   (TCP, HTTP client) as capabilities, time formatting.
+3. **M5 Performance:** bench/v1 in the regression gate, field access into flat lists (wide
+   records), nbody within 2× C, VM overheads (P2b), benchmark page from one command.
+4. **M3 Packages:** store per module (18c), tools across modules (18d), git deps pinned by
+   content hash + lock file (35b), shared build cache (35c).
+5. **M4 Concurrency:** atomic RC in general (30), isolation checker (29), async/await (20d).
+6. **M7 Tooling:** incremental LSP (32d), ownership hints (33b), call stacks in runtime
+   errors, `trine test`.
+7. **M8 Interop:** C strings/buffers (36b), `unsafe` blocks (36c), embedded Python (37b).
+8. **M9 Stability:** spec freeze, compatibility policy + editions, migrations via semdiff (39b).
+9. **M10 Release:** capability-model security review, tutorial/tour/gallery, repo basics
+   (history, LICENSE, CONTRIBUTING), 1.0 notes + tag.
+
+Rule from now on: a feature isn't done until it passes on every target in CI, or is explicitly
+unavailable there with a clear error.
+
+Size estimate: about 45 steps, roughly 15–25 sessions at the recent pace. Riskiest: M0, M2
+(network), M4.
+
+## Decisions waiting for the owner
+
+1. **Scope:** confirm 1.0 excludes self-hosting and LLVM.
+2. **Cross-platform testing** (needed for M0). Installing `zig` (cross compilers + libc for
+   every target) and `wasmtime` (to run WASI binaries) from PyPI was **blocked by the
+   environment's permission check**; it was not retried. Options: (a) the owner allows that
+   install; (b) the owner connects a GitHub repository, whose Actions runners give real
+   Windows / macOS / Linux-arm64 machines (this is the real proof, and starts the commit
+   history); (c) both, which was the recommendation. Available here without installs:
+   clang 18 with wasm32/aarch64/x86-64 targets, but no foreign sysroots, so only freestanding
+   compile checks.
+3. Until then, **P1 (the runtime platform layer) can start**, since it needs neither.
+
+## M0 inventory: what is Linux-specific today
+
+- `runtime/trine_rt.h`: ~38 `pthread_` uses (tasks, par_map, the program thread), `fork`/
+  `execlp`/`waitpid` (Python bridge), `getline` (2), `usleep` (task test delay),
+  `setrlimit` (`--max-mem`), `pthread_timedjoin_np` (`--max-time`, glibc only), `__thread` (6),
+  `__builtin_*` (13: overflow checks, expect), `sysconf`, `fcntl`, `opendir`/`realpath`
+  (Dir capabilities), `clock_gettime`.
+- Generated C (`src/cgen.rs`): GNU statement expressions (`ARITH_ERASED`), `__asm__` symbol
+  aliases for `extern fn`, `__attribute__((always_inline))`, compound literals. Plan: Clang/GCC
+  dialect on every platform (clang-cl or MinGW on Windows), not MSVC `cl`.
+- Rust side: `src/ffi.rs` opens `libm.so.6` by its Linux name (macOS: libSystem; Windows:
+  ucrtbase/msvcrt) and supports x86-64/aarch64 calling conventions only; `src/sysio.rs` has one
+  `cfg!(target_os = "linux")` path.
+
+## State of the code (v0.41)
+
+- 52 golden tests + 3 unit tests pass; conformance 98 programs × 6 tiers, 0 mismatches;
+  fuzzing clean (interpreter and native, with sanitizers); benchmarks: no regressions.
+- Latest work this session: 50a `Iter[e]`, 32c go-to-definition, 45a/45b all-Float records as
+  structs / flat lists (limited to 2–4 fields after an nbody regression found during review),
+  20c generators on VM/native, 28b scoped tasks (`spawn`/`wait`, parallel natively, sequential
+  meaning; ThreadSanitizer-clean).
+- Known gaps: nbody ~5× C (22 ms vs 108 ms); `tools/bench.py` doesn't run bench/v1; README's
+  "1.1–1.2× C" needs re-measuring; the `.git` folder is empty (no history yet); no LICENSE;
+  version is still 0.1.0.
+- Every step is packaged as `trine-vX.Y.tar.gz` in /home/claude (latest: v0.41).

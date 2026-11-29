@@ -1,0 +1,52 @@
+# Capability-gated I/O: a program can only touch what it is handed.
+#
+# `main(sys)` receives the one and only system capability. Files are reached through `Dir`
+# capabilities, which exist only for directories granted on the command line and can only be
+# narrowed. Every function's type says what it can reach (`trine caps` lists it):
+#
+#   word_count : (Str) -> Int                     can only compute
+#   summarize  : (Dir) -> Result[Str, Str]        can read files in the directory it's given
+#   main       : (Sys) -> Unit                    can do what the user granted
+#
+# Run with no permissions, it explains what it was denied. Try:
+#   trine run examples/capabilities.tr --allow-read=examples -- hello
+
+fn word_count(text):
+  var n = 0
+  for w in split(text, " "):
+    if w != "":
+      n = n + 1
+  n
+
+fn first_line(text): split(text, "\n")[0]
+
+fn summarize(d):
+  let names = list_dir(d)?
+  var lines = []
+  for name in names:
+    if ends_with_tr(name):
+      let text = read_file(d, name)?
+      lines = push(lines, name + ": " + str(word_count(first_line(text))) + " words on line 1")
+  Ok(join(lines, "\n"))
+
+fn ends_with_tr(name):
+  let cs = chars(name)
+  let n = len(cs)
+  n > 3 and cs[n - 3] == "." and cs[n - 2] == "t" and cs[n - 1] == "r"
+
+fn main(sys):
+  print("arguments: " + str(args(sys)))
+  match env(sys, "HOME"):
+    Ok(h) => print("home is " + h)
+    Err(e) => print(e)
+  match dir(sys, "examples"):
+    Err(e) => print(e)
+    Ok(d) =>
+      match summarize(readonly(d)):
+        Ok(s) => print(s)
+        Err(e) => print("couldn't summarize: " + e)
+      # a Dir can't be used to escape the directory it names
+      match read_file(d, "../README.md"):
+        Ok(t) => print("escaped!")
+        Err(e) => print(e)
+  print(word_count("pure functions need no permission at all"))

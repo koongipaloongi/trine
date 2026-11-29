@@ -1,0 +1,1313 @@
+//! Tree-walking interpreter ("Explore" dial).
+//!
+//! Mutable value semantics: lists and constructor values are immutable shared buffers (Rc).
+//! Mutating a list mutates it in place when this variable holds the only reference, and copies
+//! it otherwise (copy-on-write). The cost lens counts both, so you can see what your code pays.
+
+use crate::ast::*;
+use crate::error::Error;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fmt;
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub enum Value {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Rc<str>),
+    Unit,
+    List(Rc<Vec<Value>>),
+    Ctor(Rc<str>, Rc<Vec<Value>>),
+    CtorFn(Rc<str>, usize),
+    Func(Rc<str>),
+    Builtin(&'static str),
+    Closure(Rc<Closure>),
+    IrClosure(Rc<IrClosure>),
+    /// `Map[k, v]` and `Set[a]` (a set is a table whose values are all `()`).
+    Map(Rc<crate::collections::Table>),
+    Set(Rc<crate::collections::Table>),
+    /// A capability (`Sys` or `Dir`, see sysio.rs): opaque, unforgeable.
+    Cap(Rc<crate::sysio::Cap>),
+    /// A generator call not yet run (20b): the function and its arguments. A value, like a
+    /// list: every `for` over it runs the body from the start.
+    Gen(Rc<(Rc<FnDef>, Vec<Value>)>),
+}
+
+/// A `for` loop driving a generator: where `yield` sends each value (see `Interp::run_gen`).
+struct Handler {
+    id: usize,
+    var: String,
+    body: Block,
+    /// the loop's own variables, set aside while the generator's body runs
+    scopes: Vec<HashMap<String, Value>>,
+}
+
+/// A closure in the IR VM: the lifted lambda function and its captured values.
+pub struct IrClosure {
+    pub func: usize,
+    pub env: Vec<Value>,
+    /// The environment is borrowed from the creating frame, not owned (see `Op::Closure::lent`).
+    pub lent: bool,
+    /// a generator value (20c): the generator's name, for printing
+    pub generator: Option<Rc<str>>,
+}
+
+pub struct Closure {
+    params: Vec<String>,
+    body: Expr,
+    env: Vec<(String, Value)>,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Stats {
+    pub copies: u64,
+    pub in_place: u64,
+    pub calls: u64,
+    pub allocations: u64,
+    pub dups: u64,
+    pub drops: u64,
+    /// Drops that released the last reference (a free any memory manager must do).
+    pub frees: u64,
+    /// Constructor cells reused in place (drop-reuse / FBIP).
+    pub reuses: u64,
+    pub bounds_checked: u64,
+    pub bounds_elided: u64,
+    /// Int `+`/`-` whose overflow check the verifier removed
+    pub overflow_elided: u64,
+}
+
+thread_local! {
+    static STATS: Cell<Stats> = Cell::new(Stats::default());
+    static OUTPUT: RefCell<Option<String>> = RefCell::new(None);
+}
+
+pub fn bump(f: impl Fn(&mut Stats)) {
+    STATS.with(|s| {
+        let mut v = s.get();
+        f(&mut v);
+        s.set(v);
+    });
+}
+
+pub fn stats() -> Stats {
+    STATS.with(|s| s.get())
+}
+
+thread_local! {
+    static EMITTED: Cell<u64> = const { Cell::new(0) };
+    static TIER: RefCell<Option<Box<dyn FnMut() -> bool>>> = const { RefCell::new(None) };
+    static TICKS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The error message that stops the interpreter so the run can continue natively (see `tier_up`).
+pub const TIER_UP: &str = "\u{0}tier-up";
+
+/// Bytes of program output written so far.
+pub fn emitted() -> u64 {
+    EMITTED.with(|e| e.get())
+}
+
+/// Install a check, called every few thousand steps, that returns true when the run should stop
+/// here and continue as a native executable. Trine programs are deterministic (no input), so the
+/// native run can replay from the start and skip the output already written.
+pub fn tier_up(check: Option<Box<dyn FnMut() -> bool>>) {
+    TIER.with(|t| *t.borrow_mut() = check);
+}
+
+thread_local! {
+    /// steps (calls + loop iterations) taken, for `--max-steps` (S4)
+    static STEPS: Cell<u64> = const { Cell::new(0) };
+    static STARTED: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// One step: a call of a Trine function or one loop iteration (S4 resource limits; also the
+/// tier-up check). The VM calls it at the same points.
+#[inline]
+pub fn tick(span: Span) -> Result<(), Ctrl> {
+    let n = TICKS.with(|t| {
+        let n = t.get().wrapping_add(1);
+        t.set(n);
+        n
+    });
+    let g = crate::sysio::grants();
+    if let Some(max) = g.max_steps {
+        let s = STEPS.with(|c| {
+            let s = c.get() + 1;
+            c.set(s);
+            s
+        });
+        if s > max {
+            return Err(Ctrl::Err(Error::new(span, format!("step limit reached (--max-steps={})", max)).kind("runtime error")));
+        }
+    }
+    if n & 4095 == 0 {
+        if let Some(t) = g.max_time {
+            let start = STARTED.with(|c| c.get().unwrap_or_else(|| {
+                let now = std::time::Instant::now();
+                c.set(Some(now));
+                now
+            }));
+            if start.elapsed().as_secs_f64() > t {
+                return Err(Ctrl::Err(Error::new(span, format!("time limit reached (--max-time={})", t)).kind("runtime error")));
+            }
+        }
+        if TIER.with(|t| t.borrow_mut().as_mut().map_or(false, |f| f())) {
+            return Err(Ctrl::Err(Error::new(span, TIER_UP)));
+        }
+    }
+    Ok(())
+}
+
+/// Steps taken so far (counted when `--max-steps` is given).
+pub fn steps() -> u64 {
+    STEPS.with(|c| c.get())
+}
+
+/// Start the `--max-time` clock (called when a run begins).
+pub fn start_clock() {
+    STARTED.with(|c| c.set(Some(std::time::Instant::now())));
+}
+
+/// `--max-output`: would printing `n` more bytes exceed the limit?
+pub fn output_over(n: usize) -> Option<u64> {
+    let max = crate::sysio::grants().max_output?;
+    (emitted() + n as u64 > max).then_some(max)
+}
+
+fn emit(line: &str) {
+    EMITTED.with(|e| e.set(e.get() + line.len() as u64 + 1));
+    OUTPUT.with(|o| {
+        let mut o = o.borrow_mut();
+        match o.as_mut() {
+            Some(buf) => {
+                buf.push_str(line);
+                buf.push('\n');
+            }
+            None => println!("{}", line),
+        }
+    });
+}
+
+/// Capture program output into a string instead of stdout (used by tests).
+pub fn capture_output(on: bool) {
+    OUTPUT.with(|o| *o.borrow_mut() = if on { Some(String::new()) } else { None });
+}
+pub fn take_output() -> String {
+    OUTPUT.with(|o| o.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Str(s) => write!(f, "{}", s),
+            other => write!(f, "{}", other.repr()),
+        }
+    }
+}
+
+impl Value {
+    /// Does this value own a heap object that reference counting must track?
+    /// Current reference count of the heap object (1 = this is the last reference).
+    pub fn rc_count(&self) -> usize {
+        match self {
+            Value::Str(r) => Rc::strong_count(r),
+            Value::List(r) => Rc::strong_count(r),
+            Value::Ctor(_, r) => Rc::strong_count(r),
+            Value::Closure(r) => Rc::strong_count(r),
+            Value::IrClosure(r) => Rc::strong_count(r),
+            Value::Map(r) | Value::Set(r) => Rc::strong_count(r),
+            Value::Cap(r) => Rc::strong_count(r),
+            Value::Gen(r) => Rc::strong_count(r),
+            _ => 0,
+        }
+    }
+
+    pub fn is_heap(&self) -> bool {
+        match self {
+            Value::Str(_) | Value::List(_) | Value::Closure(_) | Value::IrClosure(_) | Value::Map(_) | Value::Set(_) | Value::Cap(_) | Value::Gen(_) => true,
+            Value::Ctor(_, fields) => !fields.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Representation used inside containers: strings are quoted.
+    pub fn repr(&self) -> String {
+        match self {
+            Value::Int(v) => v.to_string(),
+            Value::Float(v) => format!("{:?}", v),
+            Value::Bool(b) => b.to_string(),
+            Value::Str(s) => format!("{:?}", s.as_ref()),
+            Value::Unit => "()".into(),
+            Value::List(xs) => format!("[{}]", xs.iter().map(|x| x.repr()).collect::<Vec<_>>().join(", ")),
+            // constructors from a module print without the module (`Circle`, not `geo.Circle`)
+            Value::Ctor(n, _) if n.as_ref() == "#Task" => "<task>".into(),
+            Value::Ctor(n, xs) if xs.is_empty() => n.rsplit('.').next().unwrap_or(n).to_string(),
+            Value::Ctor(n, xs) => format!("{}({})", n.rsplit('.').next().unwrap_or(n), xs.iter().map(|x| x.repr()).collect::<Vec<_>>().join(", ")),
+            Value::CtorFn(n, _) | Value::Func(n) => format!("<fn {}>", n),
+            Value::Builtin(n) => format!("<builtin {}>", n),
+            Value::IrClosure(c) if c.generator.is_some() => format!("<generator {}>", c.generator.as_ref().unwrap().rsplit('.').next().unwrap_or("")),
+            Value::Closure(_) | Value::IrClosure(_) => "<lambda>".into(),
+            Value::Map(t) => format!("{{{}}}", t.iter().map(|(k, v)| format!("{}: {}", k.repr(), v.repr())).collect::<Vec<_>>().join(", ")),
+            Value::Set(t) if t.len() == 0 => "set()".into(),
+            Value::Set(t) => format!("{{{}}}", t.iter().map(|(k, _)| k.repr()).collect::<Vec<_>>().join(", ")),
+            Value::Cap(c) => crate::sysio::repr(c),
+            Value::Gen(g) => format!("<generator {}>", g.0.name.rsplit('.').next().unwrap_or("")),
+        }
+    }
+}
+
+pub enum Ctrl {
+    Return(Value),
+    Err(Error),
+}
+
+impl From<Ctrl> for Error {
+    fn from(c: Ctrl) -> Self {
+        match c {
+            Ctrl::Err(e) => e,
+            Ctrl::Return(_) => Error::new(Span::default(), "unexpected return"),
+        }
+    }
+}
+
+impl From<Error> for Ctrl {
+    fn from(e: Error) -> Self {
+        Ctrl::Err(e)
+    }
+}
+
+type R<T> = Result<T, Ctrl>;
+
+fn rt(span: Span, msg: impl Into<String>) -> Ctrl {
+    Ctrl::Err(Error::new(span, msg).kind("runtime error"))
+}
+
+pub struct Interp {
+    fns: HashMap<String, Rc<FnDef>>,
+    ctors: HashMap<String, usize>,
+    scopes: Vec<HashMap<String, Value>>,
+    depth: usize,
+    /// generators being driven, innermost last (20b)
+    handlers: Vec<Handler>,
+    next_handler: usize,
+    /// a `return` in a loop body is unwinding through generator bodies to the loop with this id
+    escaping: Option<usize>,
+}
+
+const MAX_DEPTH: usize = 20_000;
+
+impl Interp {
+    pub fn new(prog: &Program) -> Self {
+        let mut fns = HashMap::new();
+        let mut ctors = HashMap::new();
+        for item in &prog.items {
+            match item {
+                Item::Fn(f) => {
+                    fns.insert(f.name.clone(), Rc::new(f.clone()));
+                }
+                Item::Type(t) => {
+                    for v in &t.variants {
+                        ctors.insert(v.name.clone(), v.fields.len());
+                    }
+                }
+                Item::Trait(_) | Item::Impl(_) => {}
+            }
+        }
+        Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None }
+    }
+
+    pub fn run_main(&mut self) -> Result<(), Error> {
+        let main = match self.fns.get("main") {
+            Some(f) => f.clone(),
+            None => return Err(Error::new(Span { line: 1, col: 1 }, "no `main` function to run")),
+        };
+        let args = if main.params.is_empty() { vec![] } else { vec![crate::sysio::sys()] };
+        match self.call_fn(&main, args, main.span) {
+            Ok(_) => Ok(()),
+            Err(Ctrl::Err(e)) => Err(e),
+            Err(Ctrl::Return(_)) => Ok(()),
+        }
+    }
+
+    /// Evaluate a standalone expression (REPL) with no local variables.
+    pub fn eval_expr(&mut self, e: &Expr) -> Result<Value, Error> {
+        self.scopes = vec![HashMap::new()];
+        match self.expr(e) {
+            Ok(v) => Ok(v),
+            Err(Ctrl::Err(e)) => Err(e),
+            Err(Ctrl::Return(v)) => Ok(v),
+        }
+    }
+
+    fn lookup(&self, n: &str, span: Span) -> R<Value> {
+        for s in self.scopes.iter().rev() {
+            if let Some(v) = s.get(n) {
+                return Ok(v.clone());
+            }
+        }
+        if self.fns.contains_key(n) {
+            return Ok(Value::Func(n.into()));
+        }
+        if let Some(&arity) = self.ctors.get(n) {
+            return Ok(if arity == 0 { Value::Ctor(n.into(), Rc::new(vec![])) } else { Value::CtorFn(n.into(), arity) });
+        }
+        if let Some(b) = crate::types::is_builtin(n).then(|| builtin_name(n)) {
+            return Ok(Value::Builtin(b));
+        }
+        Err(rt(span, format!("unknown name `{}`", n)))
+    }
+
+    fn var_mut(&mut self, n: &str) -> Option<&mut Value> {
+        for s in self.scopes.iter_mut().rev() {
+            if let Some(v) = s.get_mut(n) {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn call_fn(&mut self, f: &Rc<FnDef>, args: Vec<Value>, span: Span) -> R<Value> {
+        if !matches!(f.origin, crate::ast::FnOrigin::Dispatch { .. }) {
+            tick(span)?;
+        }
+        if f.yields.is_some() {
+            // a generator: nothing runs until a `for` loops over it
+            bump(|s| s.allocations += 1);
+            return Ok(Value::Gen(Rc::new((f.clone(), args))));
+        }
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(rt(span, "stack overflow: recursion is too deep"));
+        }
+        bump(|s| s.calls += 1);
+        let mut frame = HashMap::new();
+        for (p, a) in f.params.iter().zip(args) {
+            frame.insert(p.name.clone(), a);
+        }
+        let saved = std::mem::replace(&mut self.scopes, vec![frame]);
+        let r = self.block(&f.body);
+        self.scopes = saved;
+        self.depth -= 1;
+        match r {
+            Ok(v) => Ok(v),
+            Err(Ctrl::Return(v)) => Ok(v),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn apply(&mut self, fv: Value, args: Vec<Value>, span: Span) -> R<Value> {
+        match fv {
+            Value::Func(n) => {
+                let f = self.fns[n.as_ref()].clone();
+                self.call_fn(&f, args, span)
+            }
+            Value::CtorFn(n, _) => {
+                bump(|s| s.allocations += 1);
+                Ok(Value::Ctor(n, Rc::new(args)))
+            }
+            Value::Builtin(b) if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" => self.higher(b, args, span),
+            Value::Builtin(b) => self.builtin(b, args, span),
+            Value::Closure(c) => {
+                tick(span)?;
+                self.depth += 1;
+                if self.depth > MAX_DEPTH {
+                    return Err(rt(span, "stack overflow: recursion is too deep"));
+                }
+                bump(|s| s.calls += 1);
+                let mut frame: HashMap<String, Value> = c.env.iter().cloned().collect();
+                for (p, a) in c.params.iter().zip(args) {
+                    frame.insert(p.clone(), a);
+                }
+                let saved = std::mem::replace(&mut self.scopes, vec![frame]);
+                let r = self.expr(&c.body);
+                self.scopes = saved;
+                self.depth -= 1;
+                // `return` / `?` inside a lambda leaves the lambda (as in the IR engines)
+                match r {
+                    Err(Ctrl::Return(v)) => Ok(v),
+                    other => other,
+                }
+            }
+            other => Err(rt(span, format!("{} is not a function", other.repr()))),
+        }
+    }
+
+    /// `for var in g: body` over a generator (20b). The generator's body runs on this Rust stack;
+    /// each `yield v` runs the loop body right there, with the loop's own variables swapped back
+    /// in (`yield_value`), so the two interleave exactly as written: no threads, no copying of
+    /// the generator's state. There is no `break`, so the only early exits are errors (which
+    /// just propagate) and a `return` in the loop body, which unwinds through the generator's
+    /// body tagged with this loop's id (`escaping`) and becomes the enclosing function's return.
+    fn run_gen(&mut self, g: &Rc<(Rc<FnDef>, Vec<Value>)>, var: &str, body: &Block, span: Span) -> R<()> {
+        let (f, args) = (&g.0, &g.1);
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(rt(span, "stack overflow: recursion is too deep"));
+        }
+        let mut frame = HashMap::new();
+        for (p, a) in f.params.iter().zip(args.iter()) {
+            frame.insert(p.name.clone(), a.clone());
+        }
+        let id = self.next_handler;
+        self.next_handler += 1;
+        let mine = std::mem::replace(&mut self.scopes, vec![frame]);
+        self.handlers.push(Handler { id, var: var.to_string(), body: body.clone(), scopes: mine });
+        let r = self.block(&f.body);
+        let h = self.handlers.pop().expect("generator handler");
+        self.scopes = h.scopes;
+        self.depth -= 1;
+        match r {
+            Ok(_) => Ok(()),
+            Err(Ctrl::Return(v)) if self.escaping == Some(id) => {
+                self.escaping = None;
+                Err(Ctrl::Return(v))
+            }
+            // unwinding to an outer loop
+            Err(Ctrl::Return(v)) if self.escaping.is_some() => Err(Ctrl::Return(v)),
+            // the generator's own `return`: it is finished
+            Err(Ctrl::Return(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn yield_value(&mut self, v: Value, span: Span) -> R<()> {
+        // the checker only allows `yield` directly in a generator's body, so the innermost
+        // handler is the loop driving this generator
+        tick(span)?;
+        let Some(mut h) = self.handlers.pop() else { return Err(rt(span, "`yield` outside a generator")) };
+        let gen_scopes = std::mem::replace(&mut self.scopes, std::mem::take(&mut h.scopes));
+        self.scopes.push(HashMap::from([(h.var.clone(), v)]));
+        let r = self.block(&h.body);
+        self.scopes.pop();
+        h.scopes = std::mem::replace(&mut self.scopes, gen_scopes);
+        let id = h.id;
+        self.handlers.push(h);
+        match r {
+            Ok(_) => Ok(()),
+            Err(Ctrl::Return(v)) => {
+                if self.escaping.is_none() {
+                    self.escaping = Some(id);
+                }
+                Err(Ctrl::Return(v))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn block(&mut self, b: &Block) -> R<Value> {
+        self.scopes.push(HashMap::new());
+        let mut last = Value::Unit;
+        let mut result = Ok(());
+        for s in b {
+            match self.stmt(s) {
+                Ok(v) => last = v,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.scopes.pop();
+        result.map(|_| last)
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> R<Value> {
+        match s {
+            Stmt::Let { name, value, .. } => {
+                let v = self.expr(value)?;
+                self.scopes.last_mut().unwrap().insert(name.clone(), v);
+                Ok(Value::Unit)
+            }
+            Stmt::Assign { target, index, value, span } => {
+                // Reuse analysis (Perceus-style, in miniature): `xs = push(xs, v)` appends in place
+                // when `xs` holds the only reference, because the old value is dead after this line.
+                if index.is_none() {
+                    if let ExprKind::Call(f, args) = &value.kind {
+                        if let (ExprKind::Var(fname), [Expr { kind: ExprKind::Var(a0), .. }, item]) = (&f.kind, args.as_slice()) {
+                            if (fname == "add" || fname == "remove") && a0 == target && !self.shadowed(fname) {
+                                // `s = add(s, x)`: the old value is dead after this line, so a set
+                                // nobody else holds changes in place
+                                let item_v = self.expr(item)?;
+                                let slot = self.var_mut(target).ok_or_else(|| rt(*span, format!("unknown variable `{}`", target)))?;
+                                if matches!(slot, Value::Set(_) | Value::Map(_)) {
+                                    let old = std::mem::replace(slot, Value::Unit);
+                                    let name: &'static str = if fname == "add" { "add" } else { "remove" };
+                                    let new = builtin_own(name, vec![old, item_v], *span).map_err(Ctrl::Err)?;
+                                    *self.var_mut(target).unwrap() = new;
+                                    return Ok(Value::Unit);
+                                }
+                            }
+                            if fname == "push" && a0 == target && !self.shadowed("push") {
+                                let item_v = self.expr(item)?;
+                                let slot = self.var_mut(target).ok_or_else(|| rt(*span, format!("unknown variable `{}`", target)))?;
+                                if let Value::List(rc) = slot {
+                                    if Rc::get_mut(rc).is_some() {
+                                        bump(|s| s.in_place += 1);
+                                    } else {
+                                        bump(|s| {
+                                            s.copies += 1;
+                                            s.allocations += 1
+                                        });
+                                    }
+                                    Rc::make_mut(rc).push(item_v);
+                                    return Ok(Value::Unit);
+                                }
+                            }
+                        }
+                    }
+                }
+                let v = self.expr(value)?;
+                match index {
+                    None => {
+                        let slot = self.var_mut(target).ok_or_else(|| rt(*span, format!("unknown variable `{}`", target)))?;
+                        *slot = v;
+                    }
+                    Some(ix) => {
+                        let iv = self.expr(ix)?;
+                        let slot = self.var_mut(target).ok_or_else(|| rt(*span, format!("unknown variable `{}`", target)))?;
+                        if let Value::Map(rc) = slot {
+                            if Rc::get_mut(rc).is_some() {
+                                bump(|s| s.in_place += 1);
+                            } else {
+                                bump(|s| {
+                                    s.copies += 1;
+                                    s.allocations += 1
+                                });
+                            }
+                            Rc::make_mut(rc).insert(iv, v);
+                            return Ok(Value::Unit);
+                        }
+                        let i = match iv {
+                            Value::Int(i) => i,
+                            _ => return Err(rt(ix.span, "index must be an Int")),
+                        };
+                        match slot {
+                            Value::List(rc) => {
+                                let len = rc.len();
+                                if i < 0 || i as usize >= len {
+                                    return Err(rt(ix.span, format!("index {} is out of bounds for a list of length {}", i, len)));
+                                }
+                                if Rc::get_mut(rc).is_some() {
+                                    bump(|s| s.in_place += 1);
+                                } else {
+                                    bump(|s| {
+                                        s.copies += 1;
+                                        s.allocations += 1
+                                    });
+                                }
+                                Rc::make_mut(rc)[i as usize] = v;
+                            }
+                            _ => return Err(rt(*span, format!("`{}` is not a list", target))),
+                        }
+                    }
+                }
+                Ok(Value::Unit)
+            }
+            Stmt::While { cond, body, .. } => {
+                loop {
+                    // a step per test of the condition, the last (false) one included: the same
+                    // count as compiled loops
+                    tick(cond.span)?;
+                    match self.expr(cond)? {
+                        Value::Bool(true) => {
+                            self.block(body)?;
+                        }
+                        Value::Bool(false) => break,
+                        _ => return Err(rt(cond.span, "condition must be a Bool")),
+                    }
+                }
+                Ok(Value::Unit)
+            }
+            Stmt::For { var, iter, body, .. } => {
+                let xs = match self.expr(iter)? {
+                    Value::List(xs) => xs,
+                    Value::Gen(g) => {
+                        self.run_gen(&g, var, body, iter.span)?;
+                        tick(iter.span)?;
+                        return Ok(Value::Unit);
+                    }
+                    // a generic loop (`Iter`) over a Map or a Set: what the checker's rewrite to
+                    // `keys`/`#elements` does for a known type
+                    Value::Map(t) | Value::Set(t) => {
+                        bump(|s| s.allocations += 1);
+                        Rc::new(t.keys())
+                    }
+                    _ => return Err(rt(iter.span, "can only loop over a List, Map, Set or generator")),
+                };
+                // a step per element plus the final "no more elements" test, as compiled loops count
+                for x in xs.iter() {
+                    tick(iter.span)?;
+                    self.scopes.push(HashMap::from([(var.clone(), x.clone())]));
+                    let r = self.block(body);
+                    self.scopes.pop();
+                    r?;
+                }
+                tick(iter.span)?;
+                Ok(Value::Unit)
+            }
+            Stmt::Return { value, .. } => {
+                let v = match value {
+                    Some(e) => self.expr(e)?,
+                    None => Value::Unit,
+                };
+                Err(Ctrl::Return(v))
+            }
+            Stmt::Expr(e) => self.expr(e),
+        }
+    }
+
+    fn shadowed(&self, n: &str) -> bool {
+        self.scopes.iter().any(|s| s.contains_key(n)) || self.fns.contains_key(n)
+    }
+
+    fn expr(&mut self, e: &Expr) -> R<Value> {
+        let sp = e.span;
+        Ok(match &e.kind {
+            ExprKind::Field(..) | ExprKind::With(..) | ExprKind::CallNamed(..) => {
+                return Err(Ctrl::Err(Error::new(sp, "internal: record syntax reached the interpreter without being lowered")))
+            }
+            ExprKind::Int(v) => Value::Int(*v),
+            ExprKind::Float(v) => Value::Float(*v),
+            ExprKind::Str(s) => Value::Str(s.as_str().into()),
+            ExprKind::Bool(b) => Value::Bool(*b),
+            ExprKind::Unit => Value::Unit,
+            ExprKind::Var(n) => self.lookup(n, sp)?,
+            ExprKind::Map(pairs) => {
+                let mut kv = Vec::with_capacity(pairs.len());
+                for (k, v) in pairs {
+                    let k = self.expr(k)?;
+                    let v = self.expr(v)?;
+                    kv.push((k, v));
+                }
+                bump(|s| s.allocations += 1);
+                crate::collections::map_from(kv)
+            }
+            ExprKind::List(items) => {
+                let mut v = Vec::with_capacity(items.len());
+                for it in items {
+                    v.push(self.expr(it)?);
+                }
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new(v))
+            }
+            ExprKind::Unary(op, x) => {
+                let v = self.expr(x)?;
+                match (op, v) {
+                    (UnOp::Neg, Value::Int(i)) => Value::Int(i.checked_neg().ok_or_else(|| rt(sp, "integer overflow"))?),
+                    (UnOp::Neg, Value::Float(f)) => Value::Float(-f),
+                    (UnOp::Not, Value::Bool(b)) => Value::Bool(!b),
+                    (_, v) => return Err(rt(sp, format!("bad operand {}", v.repr()))),
+                }
+            }
+            ExprKind::Binary(op, l, r) => {
+                // short-circuit
+                if let BinOp::And | BinOp::Or = op {
+                    let lv = self.expr(l)?;
+                    return match (op, lv) {
+                        (BinOp::And, Value::Bool(false)) => Ok(Value::Bool(false)),
+                        (BinOp::Or, Value::Bool(true)) => Ok(Value::Bool(true)),
+                        (_, Value::Bool(_)) => self.expr(r),
+                        _ => Err(rt(l.span, "expected a Bool")),
+                    };
+                }
+                let lv = self.expr(l)?;
+                let rv = self.expr(r)?;
+                binop(*op, lv, rv, sp)?
+            }
+            ExprKind::Call(f, args) if matches!(&f.kind, ExprKind::Var(n) if n == "#yield") => {
+                let v = self.expr(&args[0])?;
+                self.yield_value(v, sp)?;
+                Value::Unit
+            }
+            ExprKind::Call(f, args) => {
+                let fv = self.expr(f)?;
+                let mut av = Vec::with_capacity(args.len());
+                for a in args {
+                    av.push(self.expr(a)?);
+                }
+                self.apply(fv, av, sp)?
+            }
+            ExprKind::Index(b, i) => {
+                let bv = self.expr(b)?;
+                let iv = self.expr(i)?;
+                if let Value::Map(t) = &bv {
+                    return match t.get(&iv) {
+                        Some(v) => Ok(v.clone()),
+                        None => Err(rt(i.span, format!("key {} is not in the map", iv.repr()))),
+                    };
+                }
+                let idx = match iv {
+                    Value::Int(i) => i,
+                    _ => return Err(rt(i.span, "index must be an Int")),
+                };
+                match bv {
+                    Value::List(xs) => {
+                        if idx < 0 || idx as usize >= xs.len() {
+                            return Err(rt(i.span, format!("index {} is out of bounds for a list of length {}", idx, xs.len())));
+                        }
+                        xs[idx as usize].clone()
+                    }
+                    Value::Str(s) => {
+                        let c = s.chars().nth(idx.max(0) as usize).filter(|_| idx >= 0);
+                        match c {
+                            Some(c) => Value::Str(c.to_string().into()),
+                            None => return Err(rt(i.span, format!("index {} is out of bounds for a string of length {}", idx, s.chars().count()))),
+                        }
+                    }
+                    other => return Err(rt(b.span, format!("can't index into {}", other.repr()))),
+                }
+            }
+            ExprKind::If(branches, els) => {
+                for (c, b) in branches {
+                    match self.expr(c)? {
+                        Value::Bool(true) => {
+                            let v = self.block(b)?;
+                            return Ok(if els.is_some() { v } else { Value::Unit });
+                        }
+                        Value::Bool(false) => {}
+                        _ => return Err(rt(c.span, "condition must be a Bool")),
+                    }
+                }
+                match els {
+                    Some(b) => self.block(b)?,
+                    None => Value::Unit,
+                }
+            }
+            ExprKind::Match(scrut, arms) => {
+                let v = self.expr(scrut)?;
+                for arm in arms {
+                    let mut binds = Vec::new();
+                    if match_pattern(&arm.pattern, &v, &mut binds) {
+                        self.scopes.push(binds.into_iter().collect());
+                        let r = self.block(&arm.body);
+                        self.scopes.pop();
+                        return r;
+                    }
+                }
+                return Err(rt(sp, format!("no match arm matched {}", v.repr())));
+            }
+            ExprKind::Lambda(params, body) => {
+                // Capture by value: a snapshot of every visible local.
+                let mut env = Vec::new();
+                for s in &self.scopes {
+                    for (k, v) in s {
+                        env.push((k.clone(), v.clone()));
+                    }
+                }
+                bump(|s| s.allocations += 1);
+                Value::Closure(Rc::new(Closure { params: params.iter().map(|p| p.name.clone()).collect(), body: (**body).clone(), env }))
+            }
+            ExprKind::Try(x) => {
+                let v = self.expr(x)?;
+                let unwrapped = match &v {
+                    Value::Ctor(c, fs) if (&**c == "Some" || &**c == "Ok") && fs.len() == 1 => Some(fs[0].clone()),
+                    _ => None,
+                };
+                match unwrapped {
+                    Some(inner) => inner,
+                    // `None` / `Err(x)` is returned as is: its representation doesn't depend on the success type
+                    None => return Err(Ctrl::Return(v)),
+                }
+            }
+        })
+    }
+
+    /// Builtins that call back into the program (reference semantics for kernels).
+    fn higher(&mut self, b: &'static str, args: Vec<Value>, sp: Span) -> R<Value> {
+        match (b, args.as_slice()) {
+            ("grid", [Value::Int(n), Value::Int(m), f]) => {
+                let f = f.clone();
+                let mut rows = Vec::new();
+                for i in 0..*n {
+                    let mut row = Vec::new();
+                    for j in 0..*m {
+                        row.push(self.apply(f.clone(), vec![Value::Int(i), Value::Int(j)], sp)?);
+                    }
+                    rows.push(Value::List(Rc::new(row)));
+                }
+                Ok(Value::List(Rc::new(rows)))
+            }
+            // a task (28b): the reference semantics runs it right here, at the spawn
+            ("spawn", [f]) => {
+                let v = self.apply(f.clone(), vec![], sp)?;
+                Ok(Value::Ctor(Rc::from("#Task"), Rc::new(vec![v])))
+            }
+            ("par_map", [f, Value::List(xs)]) => {
+                // the reference semantics is an ordinary map, in order
+                let f = f.clone();
+                let mut out = Vec::with_capacity(xs.len());
+                for x in xs.iter() {
+                    out.push(self.apply(f.clone(), vec![x.clone()], sp)?);
+                }
+                Ok(Value::List(Rc::new(out)))
+            }
+            ("sum", [Value::Int(k), init, f]) => {
+                let f = f.clone();
+                let mut acc = init.clone();
+                for t in 0..*k {
+                    let v = self.apply(f.clone(), vec![Value::Int(t)], sp)?;
+                    acc = binop(BinOp::Add, acc, v, sp)?;
+                }
+                Ok(acc)
+            }
+            _ => Err(rt(sp, format!("bad arguments to `{}`", b))),
+        }
+    }
+
+    fn builtin(&mut self, b: &'static str, args: Vec<Value>, sp: Span) -> R<Value> {
+        call_builtin(b, &args, sp).map_err(Ctrl::Err)
+    }
+}
+
+/// `add(s, x)` / `remove(c, k)` given ownership of the collection: changes it in place when no one
+/// else holds it (`Rc::make_mut`), otherwise copies first.
+pub fn builtin_own(b: &'static str, mut args: Vec<Value>, sp: Span) -> Result<Value, Error> {
+    if b == "#mset" {
+        let (v, k, m) = (args.pop().unwrap(), args.pop().unwrap(), args.pop().unwrap());
+        return match m {
+            Value::Map(mut t) => {
+                Rc::make_mut(&mut t).insert(k, v);
+                Ok(Value::Map(t))
+            }
+            _ => Err(Error::new(sp, "bad arguments to `#mset`").kind("runtime error")),
+        };
+    }
+    let x = args.pop().unwrap();
+    let c = args.pop().unwrap();
+    Ok(match (b, c) {
+        ("add", Value::Set(mut t)) => {
+            if Rc::get_mut(&mut t).is_some() {
+                bump(|s| s.in_place += 1);
+            }
+            Rc::make_mut(&mut t).insert(x, Value::Unit);
+            Value::Set(t)
+        }
+        ("remove", Value::Set(mut t)) => {
+            Rc::make_mut(&mut t).remove(&x);
+            Value::Set(t)
+        }
+        ("remove", Value::Map(mut t)) => {
+            Rc::make_mut(&mut t).remove(&x);
+            Value::Map(t)
+        }
+
+        _ => return Err(Error::new(sp, format!("bad arguments to `{}`", b)).kind("runtime error")),
+    })
+}
+
+    // `extern fn` (36a): the interpreter passes the signature as the first argument, the VM in the name
+fn call_extern(b: &str, args: &[Value], sp: Span) -> Result<Value, Error> {
+    fn rt(sp: Span, m: impl Into<String>) -> Error {
+        Error::new(sp, m).kind("runtime error")
+    }
+    {
+        let (sig, rest) = match (b.strip_prefix("#extern:"), args) {
+            (Some(s), _) => (s.to_string(), args),
+            (None, [Value::Str(s), rest @ ..]) => (s.to_string(), rest),
+            _ => return Err(rt(sp, "bad extern call")),
+        };
+        let symbol = sig.split(':').next().unwrap_or("").to_string();
+        if !crate::ffi::is_pure(&symbol) {
+            if !crate::sysio::grants().allow_c {
+                return Err(rt(sp, format!("calling the C function `{}` needs permission (run with --allow-c)", symbol)));
+            }
+            crate::sysio::c_effect();
+        }
+        let mut ns = Vec::new();
+        for a in rest {
+            ns.push(match a {
+                Value::Int(i) => crate::ffi::Num::I(*i),
+                Value::Float(f) => crate::ffi::Num::F(*f),
+                Value::Bool(x) => crate::ffi::Num::B(*x),
+                _ => return Err(rt(sp, "extern arguments are numbers")),
+            });
+        }
+        Ok(match crate::ffi::call(&sig, &ns).map_err(|m| rt(sp, m))? {
+            crate::ffi::Num::I(i) => Value::Int(i),
+            crate::ffi::Num::F(f) => Value::Float(f),
+            crate::ffi::Num::B(x) => Value::Bool(x),
+            crate::ffi::Num::Unit => Value::Unit,
+        })
+    }
+}
+
+pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, Error> {
+    fn rt(sp: Span, m: impl Into<String>) -> Error {
+        Error::new(sp, m).kind("runtime error")
+    }
+    {
+        let bad = || rt(sp, format!("bad arguments to `{}`", b));
+        Ok(match (b, args) {
+            ("print", [v]) => {
+                let text = v.to_string();
+                if let Some(max) = output_over(text.len() + 1) {
+                    return Err(rt(sp, format!("output limit reached (--max-output={})", max)));
+                }
+                emit(&text);
+                Value::Unit
+            }
+            ("str", [v]) => Value::Str(v.to_string().into()),
+            ("#head", [v]) => Value::Str(match v {
+                Value::Int(_) => "#Int".into(),
+                Value::Float(_) => "#Float".into(),
+                Value::Bool(_) => "#Bool".into(),
+                Value::Str(_) => "#Str".into(),
+                Value::Unit => "#Unit".into(),
+                Value::List(_) => "#List".into(),
+                Value::Map(_) => "#Map".into(),
+                Value::Set(_) => "#Set".into(),
+                Value::Cap(_) => "#Cap".into(),
+                Value::Ctor(n, _) => n.clone(),
+                _ => "#Fn".into(),
+            }),
+            (_, [Value::Cap(_), ..]) => match crate::sysio::builtin(b, args) {
+                Some(v) => v,
+                None => return Err(rt(sp, format!("bad arguments to {}", b))),
+            },
+            ("len", [Value::Map(t)]) | ("len", [Value::Set(t)]) => Value::Int(t.len() as i64),
+            ("#map", kvs) => {
+                bump(|s| s.allocations += 1);
+                crate::collections::map_from(kvs.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect())
+            }
+            ("set", [Value::List(xs)]) => {
+                bump(|s| s.allocations += 1);
+                crate::collections::set_from(xs.iter().cloned())
+            }
+            ("get", [Value::Map(t), k]) => match t.get(k) {
+                Some(v) => Value::Ctor("Some".into(), Rc::new(vec![v.clone()])),
+                None => Value::Ctor("None".into(), Rc::new(vec![])),
+            },
+            // generic loops (`Iter`, compiled): is it a generator; otherwise, as a list
+            ("wait", [Value::Ctor(n, xs)]) if n.as_ref() == "#Task" => xs[0].clone(),
+            ("#is_gen", [v]) => Value::Bool(matches!(v, Value::IrClosure(c) if c.generator.is_some()) || matches!(v, Value::Gen(_))),
+            ("#iter_list", [Value::List(xs)]) => Value::List(xs.clone()),
+            ("#iter_list", [Value::Map(t)]) | ("#iter_list", [Value::Set(t)]) => {
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new(t.keys()))
+            }
+            ("keys", [Value::Map(t)]) | ("#elements", [Value::Set(t)]) => {
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new(t.keys()))
+            }
+            ("values", [Value::Map(t)]) => {
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new(t.values()))
+            }
+            ("#in", [x, Value::Map(t)]) | ("#in", [x, Value::Set(t)]) => Value::Bool(t.contains(x)),
+            ("#mget", [Value::Map(t), k]) => match t.get(k) {
+                Some(v) => v.clone(),
+                None => return Err(rt(sp, format!("key {} is not in the map", k.repr()))),
+            },
+            ("#in", [x, Value::List(xs)]) => {
+                for y in xs.iter() {
+                    if values_eq(x, y, sp).map_err(Error::from)? {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                Value::Bool(false)
+            }
+            ("#in", [Value::Str(x), Value::Str(s)]) => Value::Bool(s.contains(&**x)),
+            ("add", [Value::Set(_), _]) | ("remove", [Value::Set(_), _]) | ("remove", [Value::Map(_), _]) => {
+                // value semantics: the caller still has the old one (in-place forms: `builtin_own`)
+                bump(|s| {
+                    s.copies += 1;
+                    s.allocations += 1
+                });
+                return builtin_own(b, args.to_vec(), sp);
+            }
+            ("union", [Value::Set(a), Value::Set(b2)]) => {
+                bump(|s| s.allocations += 1);
+                crate::collections::set_from(a.keys().into_iter().chain(b2.keys()))
+            }
+            ("intersection", [Value::Set(a), Value::Set(b2)]) => {
+                bump(|s| s.allocations += 1);
+                crate::collections::set_from(a.keys().into_iter().filter(|k| b2.contains(k)))
+            }
+            ("difference", [Value::Set(a), Value::Set(b2)]) => {
+                bump(|s| s.allocations += 1);
+                crate::collections::set_from(a.keys().into_iter().filter(|k| !b2.contains(k)))
+            }
+            ("len", [Value::List(xs)]) => Value::Int(xs.len() as i64),
+            ("len", [Value::Str(s)]) => Value::Int(s.chars().count() as i64),
+            ("push", [Value::List(xs), x]) => {
+                // Value semantics: the caller's list is unchanged, so this must copy.
+                bump(|s| {
+                    s.copies += 1;
+                    s.allocations += 1
+                });
+                let mut v = (**xs).clone();
+                v.push(x.clone());
+                Value::List(Rc::new(v))
+            }
+            ("range", [Value::Int(n)]) => {
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new((0..*n).map(Value::Int).collect()))
+            }
+            ("range", [Value::Int(a), Value::Int(z)]) => {
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new((*a..*z).map(Value::Int).collect()))
+            }
+            ("sqrt", [Value::Float(f)]) => Value::Float(f.sqrt()),
+            ("float", [Value::Int(i)]) => Value::Float(*i as f64),
+            ("int", [Value::Float(f)]) => {
+                if !f.is_finite() || *f >= 9.2e18 || *f <= -9.2e18 {
+                    return Err(rt(sp, format!("can't convert {} to Int", f)));
+                }
+                Value::Int(f.trunc() as i64)
+            }
+            ("abs", [Value::Int(i)]) => Value::Int(i.checked_abs().ok_or_else(|| rt(sp, "integer overflow"))?),
+            ("abs", [Value::Float(f)]) => Value::Float(f.abs()),
+            ("min", [a, z]) => {
+                if compare(a, z, sp)? == std::cmp::Ordering::Greater { z.clone() } else { a.clone() }
+            }
+            ("max", [a, z]) => {
+                if compare(a, z, sp)? == std::cmp::Ordering::Less { z.clone() } else { a.clone() }
+            }
+            ("chars", [Value::Str(s)]) => {
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new(s.chars().map(|c| Value::Str(c.to_string().into())).collect()))
+            }
+            ("join", [Value::List(xs), Value::Str(sep)]) => {
+                let parts: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+                Value::Str(parts.join(sep).into())
+            }
+            ("random", [Value::Int(st)]) => Value::Int(crate::sysio::splitmix(*st)),
+            ("random_below", [Value::Int(st), Value::Int(n)]) => {
+                if *n <= 0 {
+                    return Err(rt(sp, format!("random_below: the bound must be positive, got {}", n)));
+                }
+                Value::Int(((*st as u64) % (*n as u64)) as i64)
+            }
+            ("ord", [Value::Str(t)]) => {
+                let mut cs = t.chars();
+                match (cs.next(), cs.next()) {
+                    (Some(c), None) => Value::Int(c as i64),
+                    _ => return Err(rt(sp, format!("ord: expected one character, got {}", t.chars().count()))),
+                }
+            }
+            ("chr", [Value::Int(n)]) => match u32::try_from(*n).ok().and_then(char::from_u32) {
+                Some(c) => Value::Str(c.to_string().into()),
+                None => return Err(rt(sp, format!("chr: {} is not a Unicode character", n))),
+            },
+            ("todo", [Value::Str(m)]) => return Err(rt(sp, format!("not implemented: {}", m))),
+            ("parse_int", [Value::Str(s)]) => opt(crate::text::parse_int(s).map(Value::Int)),
+            ("parse_float", [Value::Str(s)]) => opt(crate::text::parse_float(s).map(Value::Float)),
+            ("starts_with", [Value::Str(s), Value::Str(p)]) => Value::Bool(s.starts_with(&**p)),
+            ("ends_with", [Value::Str(s), Value::Str(p)]) => Value::Bool(s.ends_with(&**p)),
+            ("trim", [Value::Str(s)]) => Value::Str(crate::text::trim(s).into()),
+            ("format_float", [Value::Float(x), Value::Int(d)]) => match crate::text::format_float(*x, *d) {
+                Some(t) => Value::Str(t.into()),
+                None => return Err(rt(sp, format!("format_float: {} decimal places (use 0 to 17)", d))),
+            },
+            ("split", [Value::Str(s), Value::Str(sep)]) => {
+                if sep.is_empty() {
+                    return Err(rt(sp, "split: separator must not be empty"));
+                }
+                bump(|s| s.allocations += 1);
+                Value::List(Rc::new(s.split(sep.as_ref()).map(|p| Value::Str(p.into())).collect()))
+            }
+            _ if b.starts_with("#extern") => return call_extern(b, args, sp),
+            _ => return Err(bad()),
+        })
+    }
+}
+
+fn builtin_name(n: &str) -> &'static str {
+    // Map to the 'static name in the builtin table.
+    match n {
+        "print" => "print",
+        "len" => "len",
+        "push" => "push",
+        "range" => "range",
+        "str" => "str",
+        "sqrt" => "sqrt",
+        "float" => "float",
+        "int" => "int",
+        "abs" => "abs",
+        "chars" => "chars",
+        "join" => "join",
+        "split" => "split",
+        "min" => "min",
+        "max" => "max",
+        "grid" => "grid",
+        "sum" => "sum",
+        "#head" => "#head",
+        "#extern" => "#extern",
+        "get" => "get",
+        "keys" => "keys",
+        "values" => "values",
+        "remove" => "remove",
+        "add" => "add",
+        "set" => "set",
+        "union" => "union",
+        "intersection" => "intersection",
+        "difference" => "difference",
+        "#map" => "#map",
+        "#in" => "#in",
+        "#elements" => "#elements",
+        "#mget" => "#mget",
+        "#mset" => "#mset",
+        "args" => "args",
+        "env" => "env",
+        "read_line" => "read_line",
+        "read_all" => "read_all",
+        "dir" => "dir",
+        "read_file" => "read_file",
+        "write_file" => "write_file",
+        "list_dir" => "list_dir",
+        "subdir" => "subdir",
+        "python" => "python",
+        "spawn" => "spawn",
+        "wait" => "wait",
+        "py_call" => "py_call",
+        "readonly" => "readonly",
+        "parse_int" => "parse_int",
+        "parse_float" => "parse_float",
+        "starts_with" => "starts_with",
+        "ends_with" => "ends_with",
+        "trim" => "trim",
+        "format_float" => "format_float",
+        "todo" => "todo",
+        "ord" => "ord",
+        "now" => "now",
+        "seed" => "seed",
+        "random" => "random",
+        "random_below" => "random_below",
+        "par_map" => "par_map",
+        "chr" => "chr",
+        _ => unreachable!(),
+    }
+}
+
+fn match_pattern(p: &Pattern, v: &Value, binds: &mut Vec<(String, Value)>) -> bool {
+    match (p, v) {
+        (Pattern::Wildcard, _) => true,
+        (Pattern::Bind(n), v) => {
+            binds.push((n.clone(), v.clone()));
+            true
+        }
+        (Pattern::Int(a), Value::Int(b)) => a == b,
+        (Pattern::Str(a), Value::Str(b)) => a.as_str() == b.as_ref(),
+        (Pattern::Bool(a), Value::Bool(b)) => a == b,
+        (Pattern::Ctor(n, subs, _), Value::Ctor(m, fields)) => {
+            n.as_str() == m.as_ref() && subs.len() == fields.len() && subs.iter().zip(fields.iter()).all(|(sp, fv)| match_pattern(sp, fv, binds))
+        }
+        _ => false,
+    }
+}
+
+fn opt(v: Option<Value>) -> Value {
+    match v {
+        Some(x) => Value::Ctor("Some".into(), Rc::new(vec![x])),
+        None => Value::Ctor("None".into(), Rc::new(vec![])),
+    }
+}
+
+fn values_eq(a: &Value, b: &Value, sp: Span) -> R<bool> {
+    if matches!(a, Value::Ctor(n, _) if n.as_ref() == "#Task") || matches!(b, Value::Ctor(n, _) if n.as_ref() == "#Task") {
+        return Err(rt(sp, "tasks can't be compared for equality"));
+    }
+    Ok(match (a, b) {
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::Float(x), Value::Float(y)) => x == y,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Unit, Value::Unit) => true,
+        (Value::List(x), Value::List(y)) => {
+            if Rc::ptr_eq(x, y) {
+                return Ok(true);
+            }
+            if x.len() != y.len() {
+                return Ok(false);
+            }
+            for (p, q) in x.iter().zip(y.iter()) {
+                if !values_eq(p, q, sp)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        (Value::Map(x), Value::Map(y)) | (Value::Set(x), Value::Set(y)) => {
+            if Rc::ptr_eq(x, y) {
+                return Ok(true);
+            }
+            let err = std::cell::RefCell::new(None);
+            let same = x.same(y, &|p, q| match values_eq(p, q, sp) {
+                Ok(b) => b,
+                Err(e) => {
+                    *err.borrow_mut() = Some(e);
+                    false
+                }
+            });
+            if let Some(e) = err.into_inner() {
+                return Err(e);
+            }
+            same
+        }
+        (Value::Cap(_), _) | (_, Value::Cap(_)) => return Err(rt(sp, "capabilities can't be compared for equality")),
+        (Value::Gen(_), _) | (_, Value::Gen(_)) => return Err(rt(sp, "generators can't be compared for equality")),
+        (Value::Ctor(n, x), Value::Ctor(m, y)) => {
+            if n != m {
+                return Ok(false);
+            }
+            for (p, q) in x.iter().zip(y.iter()) {
+                if !values_eq(p, q, sp)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        _ => return Err(rt(sp, "functions can't be compared for equality")),
+    })
+}
+
+fn compare(a: &Value, b: &Value, sp: Span) -> R<std::cmp::Ordering> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
+        (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).ok_or_else(|| rt(sp, "can't compare NaN")),
+        (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
+        _ => Err(rt(sp, "values are not comparable")),
+    }
+}
+
+pub fn binop_value(op: BinOp, l: Value, r: Value, sp: Span) -> Result<Value, Error> {
+    binop(op, l, r, sp).map_err(Error::from)
+}
+
+fn binop(op: BinOp, l: Value, r: Value, sp: Span) -> R<Value> {
+    use BinOp::*;
+    if op == In {
+        return Ok(call_builtin("#in", &[l, r], sp)?);
+    }
+    let overflow = || rt(sp, "integer overflow (Trine Ints never silently wrap)");
+    Ok(match (op, &l, &r) {
+        (Add, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_add(*b).ok_or_else(overflow)?),
+        (Sub, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_sub(*b).ok_or_else(overflow)?),
+        (Mul, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_mul(*b).ok_or_else(overflow)?),
+        (Div, Value::Int(_), Value::Int(0)) | (Mod, Value::Int(_), Value::Int(0)) => return Err(rt(sp, "division by zero")),
+        (Div, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_div_euclid(*b).ok_or_else(overflow)?),
+        (Mod, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_rem_euclid(*b).ok_or_else(overflow)?),
+        (Add, Value::Float(a), Value::Float(b)) => Value::Float(a + b),
+        (Sub, Value::Float(a), Value::Float(b)) => Value::Float(a - b),
+        (Mul, Value::Float(a), Value::Float(b)) => Value::Float(a * b),
+        (Div, Value::Float(a), Value::Float(b)) => Value::Float(a / b),
+        (Mod, Value::Float(a), Value::Float(b)) => Value::Float(a.rem_euclid(*b)),
+        (Add, Value::Str(a), Value::Str(b)) => {
+            bump(|s| s.allocations += 1);
+            Value::Str(format!("{}{}", a, b).into())
+        }
+        (Eq, a, b) => Value::Bool(values_eq(a, b, sp)?),
+        (Ne, a, b) => Value::Bool(!values_eq(a, b, sp)?),
+        (Lt, a, b) => Value::Bool(compare(a, b, sp)? == std::cmp::Ordering::Less),
+        (Le, a, b) => Value::Bool(compare(a, b, sp)? != std::cmp::Ordering::Greater),
+        (Gt, a, b) => Value::Bool(compare(a, b, sp)? == std::cmp::Ordering::Greater),
+        (Ge, a, b) => Value::Bool(compare(a, b, sp)? != std::cmp::Ordering::Less),
+        _ => return Err(rt(sp, format!("unsupported operands {} and {}", l.repr(), r.repr()))),
+    })
+}
+
+pub fn reset_stats() {
+    STATS.with(|s| s.set(Stats::default()));
+}

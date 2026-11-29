@@ -1,0 +1,190 @@
+//! `trine lint` (roadmap #34): warnings about code that is legal but probably not what was
+//! meant. Each warning has a code and, where mechanical, a fix (see fixes.rs), so `--json` and
+//! `trine fix` handle them like errors.
+//!
+//! - `var-never-reassigned`: a `var` nobody assigns to (fix: `let`, certain)
+//! - `unused-variable`: a `let`/`var` never read (fix: rename to `_name`, likely)
+//! - `unused-function`: a function nothing calls (no fix: delete it or call it)
+
+use crate::ast::{Block, Expr, ExprKind, FnDef, Item, Pattern, Program, Span, Stmt};
+use crate::error::Error;
+use std::collections::HashMap;
+
+struct Decl {
+    name: String,
+    mutable: bool,
+    span: Span,
+    reads: usize,
+    writes: usize,
+}
+
+struct W {
+    decls: Vec<Decl>,
+    /// name -> Some(decl index) for a let/var; None for other bindings (parameters, patterns)
+    scopes: Vec<HashMap<String, Option<usize>>>,
+}
+
+impl W {
+    fn find(&self, name: &str) -> Option<usize> {
+        for s in self.scopes.iter().rev() {
+            if let Some(d) = s.get(name) {
+                return *d;
+            }
+        }
+        None
+    }
+    fn bind_other(&mut self, name: &str) {
+        self.scopes.last_mut().unwrap().insert(name.to_string(), None);
+    }
+    fn pattern(&mut self, p: &Pattern) {
+        match p {
+            Pattern::Bind(n) => self.bind_other(n),
+            Pattern::Ctor(_, subs, _) => subs.iter().for_each(|q| self.pattern(q)),
+            Pattern::CtorNamed(_, subs, _) => subs.iter().for_each(|(_, q)| self.pattern(q)),
+            _ => {}
+        }
+    }
+    fn block(&mut self, b: &Block) {
+        self.scopes.push(HashMap::new());
+        for s in b {
+            self.stmt(s);
+        }
+        self.scopes.pop();
+    }
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { name, mutable, value, span, .. } => {
+                self.expr(value);
+                self.decls.push(Decl { name: name.clone(), mutable: *mutable, span: *span, reads: 0, writes: 0 });
+                let i = self.decls.len() - 1;
+                self.scopes.last_mut().unwrap().insert(name.clone(), Some(i));
+            }
+            Stmt::Assign { target, index, value, .. } => {
+                if let Some(i) = index {
+                    self.expr(i);
+                }
+                self.expr(value);
+                if let Some(d) = self.find(target) {
+                    self.decls[d].writes += 1;
+                    if index.is_some() {
+                        self.decls[d].reads += 1; // `xs[i] = v` uses the old xs
+                    }
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                self.expr(cond);
+                self.block(body);
+            }
+            Stmt::For { var, iter, body, .. } => {
+                self.expr(iter);
+                self.scopes.push(HashMap::new());
+                self.bind_other(var);
+                self.block(body);
+                self.scopes.pop();
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    self.expr(v);
+                }
+            }
+            Stmt::Expr(e) => self.expr(e),
+        }
+    }
+    fn expr(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Var(n) => {
+                if let Some(d) = self.find(n) {
+                    self.decls[d].reads += 1;
+                }
+            }
+            ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Unary(_, a) | ExprKind::Try(a) | ExprKind::Field(a, _) => self.expr(a),
+            ExprKind::Call(f, args) => {
+                self.expr(f);
+                args.iter().for_each(|x| self.expr(x));
+            }
+            ExprKind::CallNamed(f, args) => {
+                self.expr(f);
+                args.iter().for_each(|(_, x)| self.expr(x));
+            }
+            ExprKind::With(a, fs) => {
+                self.expr(a);
+                fs.iter().for_each(|(_, x)| self.expr(x));
+            }
+            ExprKind::If(arms, els) => {
+                for (c, b) in arms {
+                    self.expr(c);
+                    self.block(b);
+                }
+                if let Some(b) = els {
+                    self.block(b);
+                }
+            }
+            ExprKind::Match(s, arms) => {
+                self.expr(s);
+                for a in arms {
+                    self.scopes.push(HashMap::new());
+                    self.pattern(&a.pattern);
+                    self.block(&a.body);
+                    self.scopes.pop();
+                }
+            }
+            ExprKind::Lambda(ps, body) => {
+                self.scopes.push(HashMap::new());
+                ps.iter().for_each(|p| self.bind_other(&p.name));
+                self.expr(body);
+                self.scopes.pop();
+            }
+            ExprKind::Map(kvs) => kvs.iter().for_each(|(k, v)| {
+                self.expr(k);
+                self.expr(v);
+            }),
+            _ => {}
+        }
+    }
+}
+
+fn function(f: &FnDef, out: &mut Vec<Error>) {
+    let mut w = W { decls: vec![], scopes: vec![f.params.iter().map(|p| (p.name.clone(), None)).collect()] };
+    w.block(&f.body);
+    for d in &w.decls {
+        if d.name.starts_with('_') {
+            continue;
+        }
+        if d.reads == 0 {
+            out.push(Error::new(d.span, format!("`{}` is never used", d.name)).kind("warning"));
+        } else if d.mutable && d.writes == 0 {
+            out.push(Error::new(d.span, format!("`{}` is never reassigned: declare it with `let`", d.name)).kind("warning"));
+        }
+    }
+}
+
+/// Warnings for a parsed program, in source order.
+pub fn lint(prog: &Program) -> Vec<Error> {
+    let mut out = Vec::new();
+    let mut used = std::collections::BTreeSet::new();
+    for it in &prog.items {
+        match it {
+            Item::Fn(f) => {
+                function(f, &mut out);
+                // a recursive call doesn't make a function used
+                used.extend(crate::graph::free_names(f).into_iter().filter(|n| *n != f.name));
+            }
+            _ => {}
+        }
+    }
+    for it in &prog.items {
+        if let Item::Fn(f) = it {
+            // (functions from imported modules are other files' business)
+            if f.origin == crate::ast::FnOrigin::User && f.name != "main" && !f.name.starts_with('_') && !f.name.contains('.') && !used.contains(&f.name) && f.span.line > 0 {
+                out.push(Error::new(f.span, format!("function `{}` is never called", f.name)).kind("warning"));
+            }
+        }
+    }
+    out.sort_by_key(|e| (e.span.line, e.span.col));
+    out
+}

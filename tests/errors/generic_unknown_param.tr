@@ -1,0 +1,4 @@
+type Pair[a] = P(a, b)
+
+fn main():
+  print(P(1, 2))

@@ -1,0 +1,5 @@
+fn largest(a, b):
+  if a < b: b else: a
+
+fn main():
+  print(largest([1], [2]))

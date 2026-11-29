@@ -1,0 +1,32 @@
+# f-strings and characters.
+# f"...{expr}..." puts any expression's text in a string; {x:.2} gives a Float two decimals;
+# {{ and }} are literal braces. Characters are one-character strings: ord and chr convert
+# them to and from Unicode code points.
+
+type Item = Item(name: Str, qty: Int, price: Float)
+
+fn digits_value(s):
+  var n = 0
+  for c in chars(s):
+    n = n * 10 + ord(c) - ord("0")
+  n
+
+fn caesar(s, k):
+  var out = ""
+  for c in chars(s):
+    let o = ord(c)
+    out = out + if o >= ord("a") and o <= ord("z"): chr((o - ord("a") + k) % 26 + ord("a")) else: c
+  out
+
+fn main():
+  let items = [Item("tea", 2, 3.5), Item("cake", 1, 4.25)]
+  var total = 0.0
+  for it in items:
+    let cost = float(it.qty) * it.price
+    total = total + cost
+    print(f"{it.name}: {it.qty} x {it.price:.2} = {cost:.2}")
+  print(f"total {total:.2} for {len(items)} items")
+  print(f"as JSON: {{\"total\": {total}}}")
+  print(digits_value("2048") + 1)
+  print(caesar("hello, world", 3))
+  print(f"{ord("A")} {chr(955)} {chr(ord("z") - 1)}")

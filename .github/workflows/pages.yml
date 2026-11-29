@@ -2,8 +2,7 @@ name: playground
 # Publishes the browser playground (playground/ + the compiler built for WebAssembly) to GitHub
 # Pages on every push to main. Needs Pages turned on: Settings > Pages > Source: GitHub Actions.
 on:
-  push:
-    branches: [main]
+  # manual only (see ci.yml)
   workflow_dispatch:
 permissions:
   contents: write

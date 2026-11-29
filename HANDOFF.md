@@ -91,3 +91,11 @@ Size estimate: about 45 steps, roughly 15–25 sessions at the recent pace. Risk
 - Done: P1 (rt_platform.h), P2 (toolchain), P5 (macOS, Linux arm64). P4 Windows: tests pass; conformance runner (tools/conform.py) not yet run there.
 - Next: P4 remainder (conform.py on Windows, Windows fuzz), P3 `--target` (zig cc), P6 WASM (needs the zig/wasmtime install approved), P8 binaries/installers.
 - Noticed: the interpreter panics with "Broken pipe" when stdout closes early (`trine run x.tr | head`): should exit quietly.
+
+## GitHub Actions budget (2026-11-29)
+
+The user's Actions budget is used up and set to 0 (private repo: 2,000 min/month; macOS counts
+10x, Windows 2x). CI and the playground workflow are now **manual only** (workflow_dispatch).
+Default loop: Linux tests + 7-tier conformance (with `--wasi`) here; Windows on the user's PC;
+run the CI matrix by hand only at milestones, and say before doing it. Making the repo public
+would make Actions (and Pages) free.

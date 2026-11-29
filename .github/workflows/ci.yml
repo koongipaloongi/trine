@@ -1,8 +1,9 @@
 name: ci
 # The platform rule (ROADMAP, Road to 1.0): a feature isn't done until it passes on every target.
 on:
-  push:
-  pull_request:
+  # manual only (Actions > ci > Run workflow): private repositories have a monthly minutes budget,
+  # and macOS minutes count 10x, Windows 2x. Day to day, Linux and WASI run locally.
+  workflow_dispatch:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

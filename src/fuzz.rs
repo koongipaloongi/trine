@@ -199,6 +199,10 @@ impl Gen {
                 if self.rng.chance(4) {
                     return format!("stext({}, {}, {})", self.expr(Ty::Int, d - 1), self.expr(Ty::Int, d - 1), self.lit_int());
                 }
+                if self.rng.chance(4) {
+                    // the order is the whole result: a weighted sum sees any difference
+                    return format!("osum(sort_by({}, skey))", self.expr(Ty::List, d - 1));
+                }
                 if self.rng.chance(5) {
                     return match self.rng.below(4) {
                         0 => format!("tfst({})", self.expr(Ty::Tup, d - 1)),
@@ -360,7 +364,8 @@ impl Gen {
                     4 if self.rng.chance(50) => match self.rng.below(4) {
                         0 => format!("({} in {})", self.small_key(), self.expr(Ty::Map, d - 1)),
                         1 => format!("({} in {})", self.small_key(), self.expr(Ty::Set, d - 1)),
-                        2 if self.rng.chance(50) => format!("({} == {})", self.expr(Ty::Tup, d - 1), self.expr(Ty::Tup, d - 1)),
+                        2 if self.rng.chance(30) => format!("({} == {})", self.expr(Ty::Tup, d - 1), self.expr(Ty::Tup, d - 1)),
+                        2 if self.rng.chance(40) => format!("(skey({}) < skey({}))", self.expr(Ty::Int, d - 1), self.expr(Ty::Int, d - 1)),
                         2 => format!("({} == {})", self.expr(Ty::Map, d - 1), self.expr(Ty::Map, d - 1)),
                         _ => format!("({} == {})", self.expr(Ty::Set, d - 1), self.expr(Ty::Set, d - 1)),
                     },
@@ -420,6 +425,13 @@ impl Gen {
                     }
                     1 => format!("push({}, {})", self.expr(Ty::List, d - 1), self.expr(Ty::Int, d - 1)),
                     2 => self.call(Ty::List, d).unwrap_or_else(|| "[1, 2]".into()),
+                    3 if self.rng.chance(30) => match self.rng.below(5) {
+                        0 => format!("sort({})", self.expr(Ty::List, d - 1)),
+                        1 => format!("sort_by({}, skey)", self.expr(Ty::List, d - 1)),
+                        2 => format!("sort_by({}, fn(x) => {} - x)", self.expr(Ty::List, d - 1), self.lit_int()),
+                        3 => format!("reverse({})", self.expr(Ty::List, d - 1)),
+                        _ => format!("({} + {})", self.expr(Ty::List, d - 1), self.expr(Ty::List, d - 1)),
+                    },
                     3 if self.rng.chance(30) => {
                         // a slice: usually in range (lsl), sometimes raw (it may be out of range)
                         if self.rng.chance(75) {
@@ -855,6 +867,9 @@ impl Gen {
         g.out.push_str("fn sshow(x: Int, a: Int):\n  let s = upper(replace(f\"x{x}\u{e9}{a}-\", \"1\", \"ab\")) + lower(\"Q\u{d6}z\")\n  let n = len(s)\n  let lo = abs(a) % (n + 1)\n  s[lo:] + \"|\" + s[:lo]\n\n");
         g.out.push_str("fn stext(x: Int, a: Int, b: Int):\n  let s = sshow(x, b)\n  let n = len(s)\n  let lo = abs(a) % (n + 1)\n  let hi = lo + abs(b) % (n - lo + 1)\n  len(s[lo:hi]) * 100 + sfind(s, str(abs(b) % 10)) + sfind(s[lo:], \"|\")\n\n");
         g.out.push_str("fn lsl(xs: List[Int], a: Int, b: Int):\n  let n = len(xs)\n  let lo = abs(a) % (n + 1)\n  xs[lo:lo + abs(b) % (n - lo + 1)]\n\n");
+        // sorting (M1): stable, by element or by a key (a tuple key orders by several things)
+        g.out.push_str("fn skey(x: Int) -> (Int, Int):\n  (abs(x) % 3, -x)\n\n");
+        g.out.push_str("fn osum(xs: List[Int]) -> Int:\n  var t = 0\n  for x in xs:\n    t = t * 7 % 1000003 + x\n  t\n\n");
         // tuples (M1): taken apart by let, match, loops and generators
         g.out.push_str("fn tfst(p: (Int, List[Int])):\n  let (a, _) = p\n  a\n\n");
         g.out.push_str("fn tlen(p):\n  match p:\n    (0, xs) => len(xs) + 100\n    (_, xs) => len(xs)\n\n");

@@ -493,7 +493,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -782,6 +782,14 @@ static int rt_cmp(V a, V b, int line, int col) {
         if (c) return c < 0 ? -1 : 1;
         return (x->len > y->len) - (x->len < y->len);
     }
+    if (IS_OBJ(a, K_CTOR) && IS_OBJ(b, K_CTOR)) {           /* tuples: element by element */
+        Ctor *x = AS_CTOR(a), *y = AS_CTOR(b);
+        const char *nm = trine_ctor_names[x->ctor];
+        if (x->ctor == y->ctor && nm[0] == '#' && nm[1] == 'T') {
+            for (int i = 0; i < x->n; i++) { int c = rt_cmp(x->f[i], y->f[i], line, col); if (c) return c; }
+            return 0;
+        }
+    }
     rt_error(line, col, "values are not comparable");
     return 0;
 }
@@ -839,6 +847,12 @@ static V arith_slow(int op, V a, V b, int line, int col) {
         r->nchars = x->nchars + y->nchars; r->ascii = x->ascii && y->ascii;
         return mk_obj(r);
     }
+    if (op == OP_ADD && IS_OBJ(a, K_LIST) && IS_OBJ(b, K_LIST)) {   /* lists: a new list, a then b */
+        V r = mk_obj(list_clone(AS_LIST(a)));
+        List *y = AS_LIST(b);
+        for (int64_t i = 0; i < y->len; i++) r = rt_push(r, cpy(list_get(y, i)), line, col);
+        return r;
+    }
     Buf ba = {0}, bb = {0};
     fmt_repr(&ba, a); fmt_repr(&bb, b);
     rt_errorf(line, col, "unsupported operands %s and %s", ba.p, bb.p);
@@ -847,6 +861,12 @@ static V arith_slow(int op, V a, V b, int line, int col) {
 /* `a + b` where the caller gives up `a`: a unique string grows in place (amortized doubling)
    instead of being copied, so `s = s + t` in a loop is linear */
 static V rt_add_own(V a, V b, int line, int col) {
+    /* `xs = xs + ys` with a unique xs: appended in place */
+    if (IS_OBJ(a, K_LIST) && IS_OBJ(b, K_LIST) && RC_OF(a.u.o) == 1 && a.u.o != b.u.o) {
+        List *y = AS_LIST(b);
+        for (int64_t i = 0; i < y->len; i++) a = rt_push(a, cpy(list_get(y, i)), line, col);
+        return a;
+    }
     if (IS_OBJ(a, K_STR) && IS_OBJ(b, K_STR) && RC_OF(a.u.o) == 1 && a.u.o != b.u.o) {
         Str *x = AS_STR(a), *y = AS_STR(b);
         size_t need = sizeof(Str) + x->len + y->len + 1;
@@ -1493,6 +1513,75 @@ static V rt_py_call(Cap *c, Str *name, Str *args) {
     return r;
 }
 
+static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col);
+/* ---- M1 sorting: stable merge sorts (equal elements keep their order, -0.0 and 0.0 too) ---- */
+static int sort_line, sort_col;
+#define MSORT(NAME, T, LESS)                                                              \
+    static void NAME(T *a, T *t, int64_t n) {                                             \
+        if (n < 2) return;                                                                \
+        int64_t h = n / 2;                                                                \
+        NAME(a, t, h); NAME(a + h, t, n - h);                                             \
+        if (!(LESS(a[h], a[h - 1]))) return; /* already in order */                       \
+        memcpy(t, a, sizeof(T) * n);                                                      \
+        int64_t i = 0, j = h, k = 0;                                                      \
+        while (i < h && j < n) a[k++] = LESS(t[j], t[i]) ? t[j++] : t[i++];                \
+        while (i < h) a[k++] = t[i++];                                                    \
+        while (j < n) a[k++] = t[j++];                                                    \
+    }
+#define LESS_I(x, y) ((x) < (y))
+#define LESS_F(x, y) ((isnan(x) || isnan(y)) ? (rt_error(sort_line, sort_col, "can't compare NaN"), 0) : (x) < (y))
+#define LESS_V(x, y) (rt_cmp((x), (y), sort_line, sort_col) < 0)
+MSORT(msort_i, int64_t, LESS_I)
+MSORT(msort_f, double, LESS_F)
+MSORT(msort_v, V, LESS_V)
+/* (key, index) pairs, by key; ties by position, so the sort is stable */
+typedef struct { V k; int64_t i; } KeyIx;
+#define LESS_K(x, y) (rt_cmp((x).k, (y).k, sort_line, sort_col) < 0)
+MSORT(msort_k, KeyIx, LESS_K)
+
+static V rt_sort(V xs, int line, int col) {
+    if (!IS_OBJ(xs, K_LIST)) rt_error(line, col, "bad arguments to `sort`");
+    List *l = list_clone(AS_LIST(xs));
+    if (l->st >= ST_R0) list_generalize(l);
+    sort_line = line; sort_col = col;
+    if (l->len > 1) {
+        void *t = malloc(st_width(l->st) * l->len);
+        if (!t) rt_oom();
+        if (l->st == ST_INT) msort_i(LI(l), t, l->len);
+        else if (l->st == ST_FLOAT) msort_f(LF(l), t, l->len);
+        else if (l->st == ST_V) msort_v(LV(l), t, l->len);
+        else { free(t); rt_error(line, col, "values are not comparable"); }
+        free(t);
+    }
+    return mk_obj(l);
+}
+static V rt_sort_by(int64_t dp, V xs, V f, int line, int col) {
+    if (!IS_OBJ(xs, K_LIST)) rt_error(line, col, "bad arguments to `sort_by`");
+    List *l = AS_LIST(xs);
+    int64_t n = l->len;
+    KeyIx *ks = malloc(sizeof(KeyIx) * (n ? n : 1)), *t = malloc(sizeof(KeyIx) * (n ? n : 1));
+    if (!ks || !t) rt_oom();
+    /* one key per element, left to right */
+    for (int64_t i = 0; i < n; i++) { V a[1] = {cpy(list_get(l, i))}; ks[i].k = rt_call_value(dp, f, a, 1, line, col); ks[i].i = i; }
+    sort_line = line; sort_col = col;
+    msort_k(ks, t, n);
+    List *out = list_new(0);
+    for (int64_t i = 0; i < n; i++) { list_push_raw(out, cpy(list_get(l, ks[i].i))); drop(ks[i].k); }
+    free(ks); free(t);
+    return mk_obj(out);
+}
+static V rt_reverse(V xs, int line, int col) {
+    if (!IS_OBJ(xs, K_LIST)) rt_error(line, col, "bad arguments to `reverse`");
+    List *l = list_clone(AS_LIST(xs));
+    size_t w = st_width(l->st == ST_EMPTY ? ST_V : l->st);
+    char tmp[256];
+    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) {
+        char *x = (char *)l->d + w * i, *y = (char *)l->d + w * j;
+        memcpy(tmp, x, w); memcpy(x, y, w); memcpy(y, tmp, w);
+    }
+    return mk_obj(l);
+}
+
 /* ---- M1 strings and slices (mirrors src/text.rs) ---- */
 /* the byte offset of character ci (ci may be the length) */
 static int64_t str_off(Str *s, int64_t ci) {
@@ -1583,6 +1672,8 @@ static V rt_str_builtin(int id, V *a, int n, int line, int col) {
 
 static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id >= 59 && id <= 64) return rt_str_builtin(id, a, n, line, col);
+    if (id == 65 && n == 1) return rt_sort(a[0], line, col);
+    if (id == 67 && n == 1) return rt_reverse(a[0], line, col);
     if ((id == 55 || id == 56) && n >= 2) rt_effect_barrier();
     if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && !AS_CAP(a[0])->sys && !AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
     if (id == 56 && n == 3 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) return rt_py_call(AS_CAP(a[0]), AS_STR(a[1]), AS_STR(a[2]));
@@ -2121,6 +2212,7 @@ static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
         if (f.aux == 14 && n == 3) r = rt_grid(dp, args[0], args[1], args[2], line, col);
         else if (f.aux == 15 && n == 3) r = rt_sum(dp, args[0], args[1], args[2], line, col);
         else if (f.aux == 54 && n == 2) r = rt_par_map(dp, args[0], args[1], line, col);
+        else if (f.aux == 66 && n == 2) r = rt_sort_by(dp, args[0], args[1], line, col);
         else if (f.aux == 57 && n == 1) r = rt_spawn(dp, args[0], line, col);
         else if (f.aux == 58 && n == 1) r = rt_wait(args[0], line, col);
         else r = rt_builtin(f.aux, args, n, line, col);

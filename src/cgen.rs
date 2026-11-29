@@ -19,7 +19,7 @@ pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
 /// The operating-system layer the runtime includes (M0 P1).
 pub const PLATFORM: &str = include_str!("../runtime/rt_platform.h");
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse"];
 
 fn c_string(bytes: &[u8]) -> String {
     // octal escapes for every byte: safe against hex-digit runs and trigraphs
@@ -508,6 +508,7 @@ impl<'a> Gen<'a> {
                     ("grid", 3) => (format!("rt_grid(dp, {}, {}, {}, {})", a[0], a[1], a[2], at), Repr::Any),
                     ("sum", 3) => (format!("rt_sum(dp, {}, {}, {}, {})", a[0], a[1], a[2], at), Repr::Any),
                     ("par_map", 2) => (format!("rt_par_map(dp, {}, {}, {})", a[0], a[1], at), Repr::Any),
+                    ("sort_by", 2) => (format!("rt_sort_by(dp, {}, {}, {})", a[0], a[1], at), Repr::Any),
                     ("spawn", 1) => (format!("rt_spawn(dp, {}, {})", a[0], at), Repr::Any),
                     ("wait", 1) => (format!("rt_wait({}, {})", a[0], at), Repr::Any),
                     _ => {

@@ -416,7 +416,7 @@ impl Interp {
                 bump(|s| s.allocations += 1);
                 Ok(Value::Ctor(n, Rc::new(args)))
             }
-            Value::Builtin(b) if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" => self.higher(b, args, span),
+            Value::Builtin(b) if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" || b == "sort_by" => self.higher(b, args, span),
             Value::Builtin(b) => self.builtin(b, args, span),
             Value::Closure(c) => {
                 tick(span)?;
@@ -857,6 +857,15 @@ impl Interp {
                 let v = self.apply(f.clone(), vec![], sp)?;
                 Ok(Value::Ctor(Rc::from("#Task"), Rc::new(vec![v])))
             }
+            ("sort_by", [Value::List(xs), f]) => {
+                // one key per element, left to right; then a stable sort by key
+                let f = f.clone();
+                let mut keys = Vec::with_capacity(xs.len());
+                for x in xs.iter() {
+                    keys.push(self.apply(f.clone(), vec![x.clone()], sp)?);
+                }
+                Ok(Value::List(Rc::new(sort_by_keys(xs, &keys, sp)?)))
+            }
             ("par_map", [f, Value::List(xs)]) => {
                 // the reference semantics is an ordinary map, in order
                 let f = f.clone();
@@ -1151,6 +1160,8 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
                 None => return Err(rt(sp, "replace: the text to replace is empty")),
             },
             ("lower", [Value::Str(s)]) => Value::Str(s.to_ascii_lowercase().into()),
+            ("sort", [Value::List(xs)]) => Value::List(Rc::new(sort_by_keys(xs, xs, sp)?)),
+            ("reverse", [Value::List(xs)]) => Value::List(Rc::new(xs.iter().rev().cloned().collect())),
             ("upper", [Value::Str(s)]) => Value::Str(s.to_ascii_uppercase().into()),
             ("format_float", [Value::Float(x), Value::Int(d)]) => match crate::text::format_float(*x, *d) {
                 Some(t) => Value::Str(t.into()),
@@ -1229,6 +1240,9 @@ fn builtin_name(n: &str) -> &'static str {
         "replace" => "replace",
         "lower" => "lower",
         "upper" => "upper",
+        "sort" => "sort",
+        "sort_by" => "sort_by",
+        "reverse" => "reverse",
         "format_float" => "format_float",
         "todo" => "todo",
         "ord" => "ord",
@@ -1324,11 +1338,39 @@ fn values_eq(a: &Value, b: &Value, sp: Span) -> R<bool> {
     })
 }
 
+/// `xs` sorted by `keys` (one per element), stably: equal keys keep their order. Comparing a
+/// NaN is an error, as `<` is.
+pub fn sort_by_keys(xs: &[Value], keys: &[Value], sp: Span) -> R<Vec<Value>> {
+    let mut idx: Vec<usize> = (0..xs.len()).collect();
+    let mut err = None;
+    idx.sort_by(|&i, &j| match compare(&keys[i], &keys[j], sp) {
+        Ok(c) => c,
+        Err(e) => {
+            err.get_or_insert(e);
+            std::cmp::Ordering::Equal
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    Ok(idx.into_iter().map(|i| xs[i].clone()).collect())
+}
+
 fn compare(a: &Value, b: &Value, sp: Span) -> R<std::cmp::Ordering> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => Ok(x.cmp(y)),
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).ok_or_else(|| rt(sp, "can't compare NaN")),
         (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
+        // tuples: element by element
+        (Value::Ctor(n, xs), Value::Ctor(m, ys)) if n.starts_with("#T") && n == m => {
+            for (x, y) in xs.iter().zip(ys.iter()) {
+                let c = compare(x, y, sp)?;
+                if c != std::cmp::Ordering::Equal {
+                    return Ok(c);
+                }
+            }
+            Ok(std::cmp::Ordering::Equal)
+        }
         _ => Err(rt(sp, "values are not comparable")),
     }
 }
@@ -1355,6 +1397,12 @@ fn binop(op: BinOp, l: Value, r: Value, sp: Span) -> R<Value> {
         (Mul, Value::Float(a), Value::Float(b)) => Value::Float(a * b),
         (Div, Value::Float(a), Value::Float(b)) => Value::Float(a / b),
         (Mod, Value::Float(a), Value::Float(b)) => Value::Float(a.rem_euclid(*b)),
+        (Add, Value::List(a), Value::List(b)) => {
+            let mut v = Vec::with_capacity(a.len() + b.len());
+            v.extend(a.iter().cloned());
+            v.extend(b.iter().cloned());
+            Value::List(Rc::new(v))
+        }
         (Add, Value::Str(a), Value::Str(b)) => {
             bump(|s| s.allocations += 1);
             Value::Str(format!("{}{}", a, b).into())

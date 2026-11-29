@@ -154,8 +154,9 @@ the `None`/`Err`; the function's own result must be the same kind.
 
 `trait T:` declares methods whose first parameter is `self`; `impl T for Type:` provides them.
 A function using a method on a type variable gets a `where a: T` requirement, inferred or
-written. Built-in traits: `Num` (Int, Float), `Add` (Int, Float, Str), `Ord`, `Sized`
-(`len`), `Key` (map keys / set elements: no functions, capabilities or Floats), `Iter[e]` (what
+written. Built-in traits: `Num` (Int, Float), `Add` (Int, Float, Str, List), `Ord` (Int, Float, Str,
+and tuples of comparable elements, compared element by element), `Sized` (`len`), `Seq` (List or
+Str: slices), `Key` (map keys / set elements: no functions, capabilities or Floats), `Iter[e]` (what
 `for x in c` needs of a `c` whose type isn't known: `List[e]`, `Set[e]`, `Gen[e]`, or `Map[e, v]`,
 which loops over its keys; inferred only, not written). Capabilities
 can't implement traits. Calls are specialized when the type is known (no dispatch at run time).
@@ -220,6 +221,8 @@ A tuple is a data value like a one-constructor type: `==`, map keys and set elem
 its elements do, and `match` can take it apart (`(0, y) => ...`); a match on a tuple needs a
 catch-all arm unless one arm matches everything. It prints as it is written: `(1, "a")`.
 
+A parameter may be a tuple too: `fn((name, age)) => age`, `fn area((w, h)): w * h`.
+
 `let (a, (b, _)) = e` and `var (a, b) = e` bind each name to its part (`var` makes each one
 mutable); `for (k, v) in xs:` takes each element apart. Only names, `_` and nested tuples may
 appear there (other patterns could fail to match: use `match`). The parser rewrites them to one
@@ -253,7 +256,12 @@ appear there (other patterns could fail to match: use `match`). The parser rewri
 ## 5. Built-in functions
 
 Output and conversion: `print str float int format_float`. Numbers: `abs min max sqrt sum`
-(`sum(n, zero, f)` adds `f(i)` for i in 0..n). Lists: `len push range grid par_map`.
+(`sum(n, zero, f)` adds `f(i)` for i in 0..n). Lists: `len push range grid par_map sort sort_by
+reverse`: `sort(xs)` orders the elements ascending; `sort_by(xs, key)` orders them by `key(x)`,
+calling `key` once per element, left to right (a tuple key sorts by several things:
+`sort_by(people, fn((name, age)) => (-age, name))`). Both are stable (equal elements keep their
+order) and need comparable elements or keys (a NaN is an error, as for `<`). `reverse(xs)` is
+the list backwards; `xs + ys` is a new list, `xs` then `ys`.
 Strings: `chars join split trim starts_with ends_with ord chr parse_int parse_float find replace
 lower upper`: `find(s, sub)` is `Some(index)` of the first `sub` in characters, or `None`;
 `replace(s, old, new)` replaces every `old`, left to right (an empty `old` is an error); `lower`

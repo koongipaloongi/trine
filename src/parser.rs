@@ -16,6 +16,9 @@ pub struct Parser {
     pending: Option<(Pattern, String, bool, Span)>,
     /// hidden variables made so far (`#d0`, ...)
     hidden: usize,
+    /// tuple parameters of the function being parsed: `fn((a, b)) => ...` takes `#d` and takes it
+    /// apart at the top of the body
+    param_pats: Vec<(String, Pattern, Span)>,
 }
 
 // Tuples (M1). `(a, b)` is the constructor `#T2(a, b)` of a hidden data type
@@ -73,7 +76,7 @@ pub struct RawFile {
 }
 
 fn parser(toks: Vec<Token>, depth: usize) -> Parser {
-    Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0 }
+    Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0, param_pats: vec![] }
 }
 
 pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
@@ -487,7 +490,16 @@ impl Parser {
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
         while !self.at(&Tok::RParen) {
-            let name = self.ident("parameter name")?;
+            let name = if self.at(&Tok::LParen) {
+                // `fn((name, age)) => age`: a tuple parameter, taken apart in the body
+                let span = self.span();
+                let pat = self.pattern()?;
+                let d = self.hidden_var();
+                self.param_pats.push((d.clone(), pat, span));
+                d
+            } else {
+                self.ident("parameter name")?
+            };
             let ty = if self.at(&Tok::Colon) {
                 self.advance();
                 Some(self.type_expr()?)
@@ -522,7 +534,11 @@ impl Parser {
         };
         let where_ = self.where_clause()?;
         self.expect(Tok::Colon, "':' before function body")?;
-        let body = self.block()?;
+        let pats = std::mem::take(&mut self.param_pats);
+        let mut body = self.block()?;
+        for (d, pat, sp) in pats.into_iter().rev() {
+            body = vec![destructure(&pat, &d, false, sp, body)?];
+        }
         Ok(FnDef { name, params, ret, body, span, where_, origin: FnOrigin::User, yields })
     }
 
@@ -538,6 +554,9 @@ impl Parser {
         let nspan = self.span();
         let name = self.ident("C function name")?;
         let params = self.params()?;
+        if !self.param_pats.is_empty() {
+            return Err(Error::new(nspan, "an extern fn's parameters are names (C has no tuples)").kind("syntax error"));
+        }
         let letter = |t: &Option<TypeExpr>, result: bool| match t {
             Some(TypeExpr::Named(n, a)) if a.is_empty() => crate::ffi::type_letter(n, result),
             _ => None,
@@ -645,6 +664,9 @@ impl Parser {
             let msp = self.expect(Tok::Fn, "`fn` (a method signature)")?.span;
             let mname = self.ident("method name")?;
             let params = self.params()?;
+            if !std::mem::take(&mut self.param_pats).is_empty() {
+                return Err(Error::new(msp, "a method signature's parameters are names (take tuples apart in the impl)").kind("syntax error"));
+            }
             if params.first().map_or(true, |p| p.name != "self") {
                 return Err(Error::new(msp, format!("trait method `{}` must take `self` as its first parameter", mname)));
             }
@@ -1238,9 +1260,17 @@ impl Parser {
             }
             Tok::Fn => {
                 self.advance();
+                let saved = std::mem::take(&mut self.param_pats);
                 let params = self.params()?;
+                let pats = std::mem::replace(&mut self.param_pats, saved);
                 self.expect(Tok::FatArrow, "'=>' after lambda parameters")?;
-                let body = self.expr()?;
+                let mut body = self.expr()?;
+                for (d, pat, sp) in pats.into_iter().rev() {
+                    match destructure(&pat, &d, false, sp, vec![Stmt::Expr(body)])? {
+                        Stmt::Expr(e) => body = e,
+                        _ => unreachable!("destructure gives a match"),
+                    }
+                }
                 mk(ExprKind::Lambda(params, Box::new(body)))
             }
             Tok::If => {
@@ -1464,6 +1494,9 @@ fn flat(pat: &Pattern, src: &str, mutable: bool, span: Span, rest: Vec<Stmt>) ->
         .iter()
         .enumerate()
         .map(|(i, q)| match q {
+            // `let`: the name is bound by the pattern itself (so it can borrow from a tuple that
+            // stays alive); `var`: a hidden binder, then a mutable copy
+            Pattern::Bind(n) if !mutable => Pattern::Bind(n.clone()),
             Pattern::Bind(n) => {
                 lets.push(Stmt::Let { name: n.clone(), mutable, ty: None, value: var(&format!("#{}", n)), span });
                 Pattern::Bind(format!("#{}", n))

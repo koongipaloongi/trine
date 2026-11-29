@@ -47,8 +47,8 @@ impl Scheme {
 /// Built-in traits (closed: only these types implement them, through the operators).
 const BUILTIN_TRAITS: [(&str, &[&str], &str); 5] = [
     ("Num", &["Int", "Float"], "a number (Int or Float)"),       // - * / unary -, abs, sum
-    ("Add", &["Int", "Float", "Str"], "a number or Str"),          // +
-    ("Ord", &["Int", "Float", "Str"], "comparable (Int, Float or Str)"), // < <= > >=, min, max
+    ("Add", &["Int", "Float", "Str", "List"], "a number, Str or List"), // +
+    ("Ord", &["Int", "Float", "Str"], "comparable (Int, Float, Str, or a tuple of those)"), // < <= > >=, min, max, sort
     ("Sized", &["List", "Str", "Map", "Set"], "a List, Str, Map or Set"), // len
     ("Seq", &["List", "Str"], "a List or Str"),                            // x[a:b]
 ];
@@ -210,7 +210,7 @@ pub fn addr<T>(x: &T) -> usize {
     x as *const T as usize
 }
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse"];
 
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
@@ -571,6 +571,17 @@ impl Checker {
             "find" => func(vec![con("Str"), con("Str")], Type::Con("Option".into(), Rc::new(vec![con("Int")]))),
             "replace" => func(vec![con("Str"), con("Str"), con("Str")], con("Str")),
             "lower" | "upper" => func(vec![con("Str")], con("Str")),
+            // sorting (stable, ascending): by the elements, or by a key computed once per element
+            "sort" => {
+                self.deferred.push((a.clone(), "Ord".into(), sp));
+                func(vec![list(a.clone())], list(a))
+            }
+            "sort_by" => {
+                let k = self.fresh();
+                self.deferred.push((k.clone(), "Ord".into(), sp));
+                func(vec![list(a.clone()), func(vec![a.clone()], k)], list(a))
+            }
+            "reverse" => func(vec![list(a.clone())], list(a)),
             // a placeholder of any type: stops with "not implemented: ..." if reached
             "todo" => func(vec![con("Str")], a),
             // characters are one-character strings; these convert to and from code points
@@ -1482,6 +1493,13 @@ impl Checker {
                 }
                 _ => Err(terr(span, format!("{} can't be a map key or set element", shown))),
             };
+        }
+        if tr == "Ord" && h.starts_with("#T") {
+            // tuples compare element by element (lexicographically)
+            for a in args.iter() {
+                work.push((a.clone(), "Ord".into(), span));
+            }
+            return Ok(());
         }
         if let Some((heads, what)) = builtin_trait(tr) {
             if heads.contains(&h) {

@@ -352,7 +352,7 @@ impl<'a> Vm<'a> {
                 Ok(r)
             }
             Value::Builtin(b) => {
-                let r = if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" { self.higher(b, &args, sp)? } else { call_builtin(b, &args, sp)? };
+                let r = if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" || b == "sort_by" { self.higher(b, &args, sp)? } else { call_builtin(b, &args, sp)? };
                 args.iter().for_each(count_drop);
                 Ok(r)
             }
@@ -383,6 +383,14 @@ impl<'a> Vm<'a> {
             ("spawn", [f]) => {
                 let v = self.call_value(f.clone(), vec![], sp)?;
                 Ok(Value::Ctor(Rc::from("#Task"), Rc::new(vec![v])))
+            }
+            ("sort_by", [Value::List(xs), f]) => {
+                let mut keys = Vec::with_capacity(xs.len());
+                for x in xs.iter() {
+                    keys.push(self.call_value(f.clone(), vec![x.clone()], sp)?);
+                }
+                bump(|s| s.allocations += 1);
+                Ok(Value::List(Rc::new(crate::interp::sort_by_keys(xs, &keys, sp).map_err(crate::error::Error::from)?)))
             }
             ("par_map", [f, Value::List(xs)]) => {
                 let mut out = Vec::with_capacity(xs.len());
@@ -519,7 +527,7 @@ impl<'a> Vm<'a> {
                     for a in args {
                         av.push(self.read(frame, a, fi)?);
                     }
-                    let v = if *name == "grid" || *name == "sum" || *name == "par_map" || *name == "spawn" {
+                    let v = if *name == "grid" || *name == "sum" || *name == "par_map" || *name == "spawn" || *name == "sort_by" {
                         self.higher(name, &av, *sp)?
                     } else if (*name == "add" || *name == "remove" || *name == "#mset") && args[0].mode != Mode::Bor {
                         // the collection is handed over: changed in place when nobody else has it

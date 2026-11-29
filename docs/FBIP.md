@@ -59,6 +59,12 @@ fn inc(t):
    Typed IR fixes this.
 3. **Specialization for nested patterns is approximate.** Fields bound deeper than one level are still
    counted as dups.
+4. **Calls through function values take owned arguments.** `sort_by(xs, key)`, `par_map(f, xs)` and
+   any `f(x)` where `f` is a value can't know whether the function would borrow its parameter, so
+   the caller hands over a reference: one dup per call, and a drop in the callee when it doesn't
+   keep the value. A key like `fn((w, n)) => (-n, w)` pays that plus a shared string per element
+   (`examples/sorting.tr`, 88% of overhead removed; the bet-1 guard gives it its own 85% floor).
+   Lifting it needs a borrowed-parameter flag on function values, checked at the call.
 
 ## Counting correction (found while doing this)
 

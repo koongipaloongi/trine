@@ -206,17 +206,24 @@ pub fn call(sig: &str, args: &[Num]) -> Result<Num, String> {
     if args.len() > MAX_ARGS || args.iter().any(|a| matches!(a, Num::Unit)) {
         return Err("extern arguments are at most 6 numbers".into());
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let params = std::str::from_utf8(s.params).unwrap_or("");
-        let r = crate::ffi_wasm::call(s.symbol, params, s.ret, args, false).ok_or_else(|| format!("C function `{}` not found", s.symbol))?;
-        return Ok(match (s.ret, r) {
-            (b'b', Num::I(v)) => Num::B(v as i32 != 0),
-            (b'v', _) => Num::Unit,
-            (_, r) => r,
-        });
-    }
-    #[cfg(any(unix, windows))]
+    dispatch(&s, args)
+}
+
+/// WebAssembly: the typed table.
+#[cfg(not(any(unix, windows)))]
+fn dispatch(s: &Sig<'_>, args: &[Num]) -> Result<Num, String> {
+    let params = std::str::from_utf8(s.params).unwrap_or("");
+    let r = crate::ffi_wasm::call(s.symbol, params, s.ret, args, false).ok_or_else(|| format!("C function `{}` not found", s.symbol))?;
+    Ok(match (s.ret, r) {
+        (b'b', Num::I(v)) => Num::B(v as i32 != 0),
+        (b'v', _) => Num::Unit,
+        (_, r) => r,
+    })
+}
+
+/// Unix and Windows: through a function pointer.
+#[cfg(any(unix, windows))]
+fn dispatch(s: &Sig<'_>, args: &[Num]) -> Result<Num, String> {
     let addr = lookup(s.symbol).ok_or_else(|| format!("C function `{}` not found", s.symbol))?;
     let (v, f) = unsafe { raw_call(addr, args, s.ret == b'f') };
     Ok(match s.ret {

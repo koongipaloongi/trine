@@ -26,5 +26,4 @@ jobs:
       - name: Test
         run: cargo test --release -- --test-threads=2
       - name: Conformance
-        if: runner.os != 'Windows'
-        run: python3 tools/conform.py
+        run: python tools/conform.py

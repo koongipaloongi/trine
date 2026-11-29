@@ -18,13 +18,13 @@ Usage: python3 tools/conform.py [--fuzz N] [--quick]   (exit status 1 on any mis
 import glob, os, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TRINE = os.path.join(ROOT, "target", "release", "trine")
+TRINE = os.path.join(ROOT, "target", "release", "trine.exe" if os.name == "nt" else "trine")
 ENV = dict(os.environ, TRINE_NO_CACHE="1")
 
 
 def run(args, cwd=ROOT, timeout=120):
     try:
-        p = subprocess.run(args, capture_output=True, text=True, env=ENV, cwd=cwd, timeout=timeout)
+        p = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", env=ENV, cwd=cwd, timeout=timeout)
         return p.returncode, p.stdout, first_error(p.stderr)
     except subprocess.TimeoutExpired:
         return "timeout", "", ""

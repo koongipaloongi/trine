@@ -151,10 +151,15 @@ fn text(r: &R) -> String {
 fn respace(toks: &[R]) -> String {
     let mut s = String::new();
     let mut unary_prev = false;
+    // open brackets, innermost last: (kind, an `if` seen inside it); a colon directly in `[...]`
+    // with no `if` is a slice's, and has no spaces: `xs[a:b]`, `s[:3]`
+    let mut open: Vec<(char, bool)> = Vec::new();
     for (k, t) in toks.iter().enumerate() {
         let p = if k == 0 { None } else { Some(&toks[k - 1]) };
+        let slice_colon = |c: &R| matches!(c, R::Colon) && matches!(open.last(), Some(('[', false)));
         let space = match (p, t) {
             (None, _) => false,
+            (Some(q), _) if slice_colon(q) => false,
             (_, R::Comma | R::Close(_) | R::Dot | R::Question | R::Colon) => false,
             (Some(R::Open(_) | R::Dot), _) => false,
             _ if unary_prev => false,
@@ -170,6 +175,18 @@ fn respace(toks: &[R]) -> String {
             s.push(' ');
         }
         s.push_str(&text(t));
+        match t {
+            R::Open(c) => open.push((*c, false)),
+            R::Close(_) => {
+                open.pop();
+            }
+            R::Word(w) if w == "if" => {
+                if let Some(top) = open.last_mut() {
+                    top.1 = true;
+                }
+            }
+            _ => {}
+        }
         // a minus is unary after nothing, an operator, an opening bracket, a comma, a colon or a keyword
         unary_prev = matches!(t, R::Op(o) if o == "-") && (p.is_none() || matches!(p, Some(R::Op(_) | R::Open(_) | R::Comma | R::Colon)) || p.map_or(false, is_kw));
     }

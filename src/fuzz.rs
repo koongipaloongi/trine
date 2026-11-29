@@ -196,6 +196,9 @@ impl Gen {
                     let (x, k) = (self.expr(Ty::Int, d - 1), self.rng.below(6));
                     return format!("qwalk({x}, {k})");
                 }
+                if self.rng.chance(4) {
+                    return format!("stext({}, {}, {})", self.expr(Ty::Int, d - 1), self.expr(Ty::Int, d - 1), self.lit_int());
+                }
                 if self.rng.chance(5) {
                     return match self.rng.below(4) {
                         0 => format!("tfst({})", self.expr(Ty::Tup, d - 1)),
@@ -417,6 +420,14 @@ impl Gen {
                     }
                     1 => format!("push({}, {})", self.expr(Ty::List, d - 1), self.expr(Ty::Int, d - 1)),
                     2 => self.call(Ty::List, d).unwrap_or_else(|| "[1, 2]".into()),
+                    3 if self.rng.chance(30) => {
+                        // a slice: usually in range (lsl), sometimes raw (it may be out of range)
+                        if self.rng.chance(75) {
+                            format!("lsl({}, {}, {})", self.expr(Ty::List, d - 1), self.expr(Ty::Int, d - 1), self.lit_int())
+                        } else {
+                            format!("{}[{}:]", self.expr(Ty::List, d - 1), self.rng.range(0, 3))
+                        }
+                    }
                     3 => format!("range({}, {})", self.rng.range(-1, 2), self.rng.range(0, 5)),
                     _ => format!("range({})", self.rng.range(0, 4)),
                 }
@@ -598,9 +609,11 @@ impl Gen {
                 }
             }
             4 => {
-                let e = match self.rng.below(5) {
+                let e = match self.rng.below(6) {
                     0 => self.expr(Ty::Int, 3),
                     1 => self.expr(Ty::List, 3),
+                    // a string with non-ASCII characters, sliced
+                    5 => format!("sshow({}, {})", self.expr(Ty::Int, 2), self.expr(Ty::Int, 1)),
                     2 => {
                         let t = [Ty::Opt, Ty::Res, Ty::Gen, Ty::Rec, Ty::Map, Ty::Set, Ty::Tup][self.rng.below(7) as usize];
                         self.expr(t, 2)
@@ -837,6 +850,11 @@ impl Gen {
         g.out.push_str("fn gstop(n: Int) yields Int:\n  yield n\n  if n > 2:\n    return\n  yield n * 2\n\n");
         g.out.push_str("fn gmap(g: Gen[Int], d: Int) yields Int:\n  for x in g:\n    yield x + d\n\n");
         g.out.push_str("fn gsize(g):\n  match g:\n    G0 => 0\n    G1(a, b) => len(a) + len(b)\n\n");
+        // strings and slices (M1): non-ASCII text, slices in and out of range
+        g.out.push_str("fn sfind(s, p):\n  match find(s, p):\n    Some(i) => i\n    None => -1\n\n");
+        g.out.push_str("fn sshow(x: Int, a: Int):\n  let s = upper(replace(f\"x{x}\u{e9}{a}-\", \"1\", \"ab\")) + lower(\"Q\u{d6}z\")\n  let n = len(s)\n  let lo = abs(a) % (n + 1)\n  s[lo:] + \"|\" + s[:lo]\n\n");
+        g.out.push_str("fn stext(x: Int, a: Int, b: Int):\n  let s = sshow(x, b)\n  let n = len(s)\n  let lo = abs(a) % (n + 1)\n  let hi = lo + abs(b) % (n - lo + 1)\n  len(s[lo:hi]) * 100 + sfind(s, str(abs(b) % 10)) + sfind(s[lo:], \"|\")\n\n");
+        g.out.push_str("fn lsl(xs: List[Int], a: Int, b: Int):\n  let n = len(xs)\n  let lo = abs(a) % (n + 1)\n  xs[lo:lo + abs(b) % (n - lo + 1)]\n\n");
         // tuples (M1): taken apart by let, match, loops and generators
         g.out.push_str("fn tfst(p: (Int, List[Int])):\n  let (a, _) = p\n  a\n\n");
         g.out.push_str("fn tlen(p):\n  match p:\n    (0, xs) => len(xs) + 100\n    (_, xs) => len(xs)\n\n");
@@ -1025,10 +1043,12 @@ fn rename_idents(src: &str) -> String {
                 i += 1;
             }
             let w: String = cs[st..i].iter().collect();
-            let digits = w.len() > 1 && w[1..].chars().all(|c| c.is_ascii_digit());
+            // (by characters: string literals hold non-ASCII text too)
+            let rest: String = w.chars().skip(1).collect();
+            let digits = !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit());
             match w.chars().next() {
-                Some('v') if digits => out.push_str(&format!("w{}", &w[1..])),
-                Some('f') if digits => out.push_str(&format!("g{}", &w[1..])),
+                Some('v') if digits => out.push_str(&format!("w{}", rest)),
+                Some('f') if digits => out.push_str(&format!("g{}", rest)),
                 _ => out.push_str(&w),
             }
         } else {

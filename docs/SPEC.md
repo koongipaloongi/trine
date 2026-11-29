@@ -100,7 +100,8 @@ cmp       = add (('==' | '!=' | '<' | '<=' | '>' | '>=' | 'in') add)?   -- no ch
 add       = mul (('+' | '-') mul)*
 mul       = unary (('*' | '/' | '%') unary)*
 unary     = '-' unary | postfix
-postfix   = primary ( '(' args? ')' | '[' expr ']' | '.' ident | '.' 'with' '(' named ')' | '?' )*
+postfix   = primary ( '(' args? ')' | '[' expr ']' | '[' expr? ':' expr? ']' | '.' ident
+                    | '.' 'with' '(' named ')' | '?' )*         -- '[a:b]': a slice (§4)
 args      = expr (',' expr)* (',' ident ':' expr)* | ident ':' expr (',' ident ':' expr)*
 primary   = int | float | string | fstring | 'true' | 'false' | ident
           | '(' ')' | '(' expr ')'
@@ -230,6 +231,10 @@ appear there (other patterns could fail to match: use `match`). The parser rewri
 - Int is 64-bit two's complement and **never wraps**: overflow is a run-time error. `/` on
   Ints is floor division and `%` its matching remainder (sign of the divisor); dividing by
   zero is an error. Float is IEEE-754 double; comparing NaN with `< <= > >=` is an error.
+- Slices: `x[a:b]` is a new List or Str holding elements (characters) `a` to `b - 1` of `x`;
+  `x[:b]` starts at 0 and `x[a:]` runs to the end. They need `0 <= a <= b <= len(x)`: anything
+  else is an error (`slice [2:9] is out of bounds for a string of length 5`), as an index out
+  of range is. A slice of a Map or Set is a type error.
 - Indexing is bounds-checked; out of range is an error (the native compiler removes checks it
   proves unnecessary, never changing behavior).
 - `print(x)` writes `str(x)` and a newline. Strings are sequences of Unicode characters:
@@ -249,7 +254,11 @@ appear there (other patterns could fail to match: use `match`). The parser rewri
 
 Output and conversion: `print str float int format_float`. Numbers: `abs min max sqrt sum`
 (`sum(n, zero, f)` adds `f(i)` for i in 0..n). Lists: `len push range grid par_map`.
-Strings: `chars join split trim starts_with ends_with ord chr parse_int parse_float`.
+Strings: `chars join split trim starts_with ends_with ord chr parse_int parse_float find replace
+lower upper`: `find(s, sub)` is `Some(index)` of the first `sub` in characters, or `None`;
+`replace(s, old, new)` replaces every `old`, left to right (an empty `old` is an error); `lower`
+and `upper` change the ASCII letters A-Z / a-z only (the same everywhere: no locale or Unicode
+case tables).
 Collections: `get keys values remove add set union intersection difference`. Tasks: `spawn wait`
 (§3.8). Capabilities:
 `args env read_line read_all now seed dir read_file write_file list_dir subdir readonly

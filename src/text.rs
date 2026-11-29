@@ -84,3 +84,37 @@ pub fn format_float(x: f64, d: i64) -> Option<String> {
         format!("{:.*}", d as usize, x)
     })
 }
+
+// ---- M1 strings: slices, find, replace, case (mirrored in runtime/trine_rt.h) ----
+
+/// The byte offset of character `i` (`i` may be the length: the end).
+fn char_byte(s: &str, i: usize) -> usize {
+    s.char_indices().nth(i).map_or(s.len(), |(b, _)| b)
+}
+
+/// `s[lo:hi]` in characters; None unless 0 <= lo <= hi <= the length.
+pub fn slice(s: &str, lo: i64, hi: i64) -> Option<&str> {
+    let n = s.chars().count() as i64;
+    if lo < 0 || hi < lo || hi > n {
+        return None;
+    }
+    Some(&s[char_byte(s, lo as usize)..char_byte(s, hi as usize)])
+}
+
+/// The message for a slice out of bounds (the same in every engine).
+pub fn slice_error(lo: i64, hi: Option<i64>, what: &str, len: i64) -> String {
+    match hi {
+        Some(h) => format!("slice [{}:{}] is out of bounds for a {} of length {}", lo, h, what, len),
+        None => format!("slice [{}:] is out of bounds for a {} of length {}", lo, what, len),
+    }
+}
+
+/// The character index of the first `sub` in `s` (an empty `sub` is found at 0).
+pub fn find(s: &str, sub: &str) -> Option<i64> {
+    s.find(sub).map(|b| s[..b].chars().count() as i64)
+}
+
+/// Every `old` replaced by `new`, left to right; None when `old` is empty.
+pub fn replace(s: &str, old: &str, new: &str) -> Option<String> {
+    (!old.is_empty()).then(|| s.replace(old, new))
+}

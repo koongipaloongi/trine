@@ -45,11 +45,12 @@ impl Scheme {
 }
 
 /// Built-in traits (closed: only these types implement them, through the operators).
-const BUILTIN_TRAITS: [(&str, &[&str], &str); 4] = [
+const BUILTIN_TRAITS: [(&str, &[&str], &str); 5] = [
     ("Num", &["Int", "Float"], "a number (Int or Float)"),       // - * / unary -, abs, sum
     ("Add", &["Int", "Float", "Str"], "a number or Str"),          // +
     ("Ord", &["Int", "Float", "Str"], "comparable (Int, Float or Str)"), // < <= > >=, min, max
     ("Sized", &["List", "Str", "Map", "Set"], "a List, Str, Map or Set"), // len
+    ("Seq", &["List", "Str"], "a List or Str"),                            // x[a:b]
 ];
 
 fn map_t(k: Type, v: Type) -> Type {
@@ -209,12 +210,12 @@ pub fn addr<T>(x: &T) -> usize {
     x as *const T as usize
 }
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper"];
 
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
     // no source program can name it.
-    BUILTINS.contains(&n) || matches!(n, "#head" | "#elements" | "#extern" | "#yield")
+    BUILTINS.contains(&n) || matches!(n, "#head" | "#elements" | "#extern" | "#yield" | "#slice" | "#slice_from")
 }
 
 struct Local {
@@ -558,6 +559,18 @@ impl Checker {
             "parse_float" => func(vec![con("Str")], Type::Con("Option".into(), Rc::new(vec![con("Float")]))),
             "starts_with" | "ends_with" => func(vec![con("Str"), con("Str")], con("Bool")),
             "trim" => func(vec![con("Str")], con("Str")),
+            // M1 strings: slices `x[a:b]` (a List or a Str), searching, replacing, ASCII case
+            "#slice" => {
+                self.deferred.push((a.clone(), "Seq".into(), sp));
+                func(vec![a.clone(), con("Int"), con("Int")], a)
+            }
+            "#slice_from" => {
+                self.deferred.push((a.clone(), "Seq".into(), sp));
+                func(vec![a.clone(), con("Int")], a)
+            }
+            "find" => func(vec![con("Str"), con("Str")], Type::Con("Option".into(), Rc::new(vec![con("Int")]))),
+            "replace" => func(vec![con("Str"), con("Str"), con("Str")], con("Str")),
+            "lower" | "upper" => func(vec![con("Str")], con("Str")),
             // a placeholder of any type: stops with "not implemented: ..." if reached
             "todo" => func(vec![con("Str")], a),
             // characters are one-character strings; these convert to and from code points
@@ -1920,7 +1933,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
                         c.unify(&a[0], &list(a[1].clone()), *sp)?;
                     }
                 }
-                "Sized" | "Key" => {} // checked when the value exists
+                "Sized" | "Seq" | "Key" => {} // checked when the value exists
                 _ => return Err(terr(*sp, format!("can't tell which `{}` impl to use here; add a type annotation", tr))),
             }
         }

@@ -1,0 +1,12 @@
+# break after taking a borrowed tuple element apart: the list must still be freed (no leak)
+# and not freed before the element is read.
+fn mk(n):
+  var out = []
+  for i in range(n):
+    out = push(out, (i, range(i + 2)))
+  out
+
+fn main():
+  for (a, xs) in mk(3):
+    print(a)
+    break

@@ -222,17 +222,23 @@ static void rt_task_release(Obj *o);
 /* rc >= 0: an ordinary count. rc == -1: immortal. rc <= -2: shared between threads (28b): the
    count is -(rc + 1), changed atomically. A shared object is never "unique" (rc == 1 tests fail),
    so nothing updates it in place. */
+/* (The count is read with a relaxed atomic load: another thread may be changing a shared
+   object's count at that moment. It costs nothing on x86 and arm64, and an object that isn't
+   shared is only ever touched by one thread.) */
+#define RC_OF(o) __atomic_load_n(&(o)->rc, __ATOMIC_RELAXED)
 static inline void dup(V v) {
     if (v.tag != T_OBJ) return;
     Obj *o = v.u.o;
-    if (o->rc >= 0) o->rc++;
-    else if (o->rc < -1) __atomic_fetch_sub(&o->rc, 1, __ATOMIC_RELAXED);
+    int64_t rc = __atomic_load_n(&o->rc, __ATOMIC_RELAXED);
+    if (rc >= 0) o->rc = rc + 1;
+    else if (rc < -1) __atomic_fetch_sub(&o->rc, 1, __ATOMIC_RELAXED);
 }
 static inline void drop(V v) {
     if (v.tag != T_OBJ) return;
     Obj *o = v.u.o;
-    if (o->rc >= 0) { if (--o->rc == 0) free_obj(o); }
-    else if (o->rc < -1 && __atomic_fetch_add(&o->rc, 1, __ATOMIC_ACQ_REL) == -2) free_obj(o);
+    int64_t rc = __atomic_load_n(&o->rc, __ATOMIC_RELAXED);
+    if (rc >= 0) { o->rc = rc - 1; if (rc == 1) free_obj(o); }
+    else if (rc < -1 && __atomic_fetch_add(&o->rc, 1, __ATOMIC_ACQ_REL) == -2) free_obj(o);
 }
 static inline V cpy(V v) { dup(v); return v; }
 static void free_obj(Obj *o) {
@@ -487,7 +493,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -576,13 +582,13 @@ static List *list_clone(List *src) {
 static inline V rt_push(V list, V x, int line, int col) {
     if (!IS_OBJ(list, K_LIST)) rt_error(line, col, "bad arguments to `push`");
     List *l = AS_LIST(list);
-    if (l->h.rc == 1) { list_push_raw(l, x); return list; }        /* unique: in place */
+    if (RC_OF(&l->h) == 1) { list_push_raw(l, x); return list; }        /* unique: in place */
     List *c = list_clone(l); drop(list); list_push_raw(c, x); return mk_obj(c);
 }
 #define PUSH_TYPED(NAME, CT, ST, ARR, MK)                                                   \
     static inline V NAME(V list, CT x, int line, int col) {                                  \
         List *l = AS_LIST(list);                                                             \
-        if (l->h.rc == 1 && l->st == ST && l->len < l->cap) { ARR(l)[l->len++] = x; return list; } \
+        if (RC_OF(&l->h) == 1 && l->st == ST && l->len < l->cap) { ARR(l)[l->len++] = x; return list; } \
         return rt_push(list, MK(x), line, col);                                              \
     }
 PUSH_TYPED(rt_push_i, int64_t, ST_INT, LI, mk_int)
@@ -608,7 +614,7 @@ static void rt_set_index_slow(V *slot, int64_t i, V val, int checked, int line, 
 static inline void rt_set_index(V *slot, int64_t i, V val, int checked, int line, int col) {
     if (IS_OBJ(*slot, K_LIST)) {
         List *l = AS_LIST(*slot);
-        if (l->h.rc == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
+        if (RC_OF(&l->h) == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
             VERIFY_ERASED(checked, i, l->len, line, col)
             V old = LV(l)[i]; LV(l)[i] = val; drop(old); return;
         }
@@ -620,13 +626,13 @@ static void rt_set_index_slow(V *slot, int64_t i, V val, int checked, int line, 
     List *l = AS_LIST(*slot);
     if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col);
     VERIFY_ERASED(checked, i, l->len, line, col)
-    if (l->h.rc != 1) { List *c = list_clone(l); drop(*slot); *slot = mk_obj(c); l = c; }
+    if (RC_OF(&l->h) != 1) { List *c = list_clone(l); drop(*slot); *slot = mk_obj(c); l = c; }
     list_set(l, i, val);
 }
 #define SET_TYPED(NAME, CT, ST, ARR, MK)                                                     \
     static inline void NAME(V *slot, int64_t i, CT x, int checked, int line, int col) {      \
         List *l = AS_LIST(*slot);                                                            \
-        if (l->h.rc == 1 && l->st == ST && (!checked || (i >= 0 && i < l->len))) {           \
+        if (RC_OF(&l->h) == 1 && l->st == ST && (!checked || (i >= 0 && i < l->len))) {           \
             VERIFY_ERASED(checked, i, l->len, line, col)                                     \
             ARR(l)[i] = x; return;                                                           \
         }                                                                                    \
@@ -667,7 +673,7 @@ static V rt_index_slow(V base, int64_t i, int checked, int line, int col) {
 static inline V rt_index_take(V *slot, int64_t i, int checked, int line, int col) {
     if (IS_OBJ(*slot, K_LIST)) {
         List *l = AS_LIST(*slot);
-        if (l->h.rc == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
+        if (RC_OF(&l->h) == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
             VERIFY_ERASED(checked, i, l->len, line, col)
             V *d = (V *)l->d;
             V el = d[i];
@@ -698,12 +704,12 @@ static inline V rt_index_take_o(V *slot, int64_t i, int checked, int line, int c
     if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col);
     VERIFY_ERASED(checked, i, l->len, line, col)
     VERIFY_OBJ_LIST(l, line, col)
-    if (l->h.rc == 1) { V el = LV(l)[i]; LV(l)[i] = UNIT; return el; }
+    if (RC_OF(&l->h) == 1) { V el = LV(l)[i]; LV(l)[i] = UNIT; return el; }
     return cpy(LV(l)[i]);
 }
 static inline void rt_set_index_o(V *slot, int64_t i, V val, int checked, int line, int col) {
     List *l = AS_LIST(*slot);
-    if (l->h.rc == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
+    if (RC_OF(&l->h) == 1 && l->st == ST_V && (!checked || (i >= 0 && i < l->len))) {
         VERIFY_ERASED(checked, i, l->len, line, col)
         V old = LV(l)[i]; LV(l)[i] = val; drop(old); return;
     }
@@ -841,7 +847,7 @@ static V arith_slow(int op, V a, V b, int line, int col) {
 /* `a + b` where the caller gives up `a`: a unique string grows in place (amortized doubling)
    instead of being copied, so `s = s + t` in a loop is linear */
 static V rt_add_own(V a, V b, int line, int col) {
-    if (IS_OBJ(a, K_STR) && IS_OBJ(b, K_STR) && a.u.o->rc == 1 && a.u.o != b.u.o) {
+    if (IS_OBJ(a, K_STR) && IS_OBJ(b, K_STR) && RC_OF(a.u.o) == 1 && a.u.o != b.u.o) {
         Str *x = AS_STR(a), *y = AS_STR(b);
         size_t need = sizeof(Str) + x->len + y->len + 1;
         if (x->h.cls) {
@@ -1089,7 +1095,7 @@ static Map *map_clone(Map *src) {
 /* a table this caller may change: `c` is handed over (consumed) */
 static Map *map_own(V c) {
     Map *m = AS_MAP(c);
-    if (m->h.rc == 1) return m;
+    if (RC_OF(&m->h) == 1) return m;
     Map *x = map_clone(m); drop(c); return x;
 }
 static int map_eq(Map *a, Map *b, int line, int col) {
@@ -1487,7 +1493,96 @@ static V rt_py_call(Cap *c, Str *name, Str *args) {
     return r;
 }
 
+/* ---- M1 strings and slices (mirrors src/text.rs) ---- */
+/* the byte offset of character ci (ci may be the length) */
+static int64_t str_off(Str *s, int64_t ci) {
+    if (s->ascii) return ci;
+    int64_t b = 0;
+    for (int64_t k = 0; k < ci && b < s->len; k++) { b++; while (b < s->len && ((unsigned char)s->data[b] & 0xC0) == 0x80) b++; }
+    return b;
+}
+static void slice_fail(int64_t lo, const int64_t *hi, const char *what, int64_t len, int line, int col) {
+    if (hi) rt_errorf(line, col, "slice [%lld:%lld] is out of bounds for a %s of length %lld", (long long)lo, (long long)*hi, what, (long long)len);
+    rt_errorf(line, col, "slice [%lld:] is out of bounds for a %s of length %lld", (long long)lo, what, (long long)len);
+}
+static V rt_slice(V x, int64_t lo, int64_t hi, int has_hi, int line, int col) {
+    if (IS_OBJ(x, K_STR)) {
+        Str *s = AS_STR(x);
+        if (!has_hi) hi = s->nchars;
+        if (lo < 0 || hi < lo || hi > s->nchars) slice_fail(lo, has_hi ? &hi : NULL, "string", s->nchars, line, col);
+        if (lo == 0 && hi == s->nchars) return cpy(x);
+        int64_t b0 = str_off(s, lo), b1 = str_off(s, hi);
+        return s->ascii ? str_v_ascii(s->data + b0, b1 - b0) : str_v(s->data + b0, b1 - b0);
+    }
+    if (IS_OBJ(x, K_LIST)) {
+        List *l = AS_LIST(x);
+        if (!has_hi) hi = l->len;
+        if (lo < 0 || hi < lo || hi > l->len) slice_fail(lo, has_hi ? &hi : NULL, "list", l->len, line, col);
+        List *r = list_new(0);
+        int64_t k = hi - lo;
+        if (k > 0) {
+            /* the same storage (flat numbers, flat records or values): one copy */
+            r->st = l->st;
+            list_grow(r, k);
+            size_t w = st_width(l->st);
+            memcpy(r->d, (char *)l->d + w * lo, w * k);
+            if (l->st == ST_V) for (int64_t i = 0; i < k; i++) LV(r)[i] = cpy(LV(r)[i]);
+            r->len = k;
+        }
+        return mk_obj(r);
+    }
+    rt_errorf(line, col, "bad arguments to a slice");
+    return UNIT;
+}
+static V rt_str_builtin(int id, V *a, int n, int line, int col) {
+    if (id == 59 && n == 3 && a[1].tag == T_INT && a[2].tag == T_INT) return rt_slice(a[0], a[1].u.i, a[2].u.i, 1, line, col);
+    if (id == 60 && n == 2 && a[1].tag == T_INT) return rt_slice(a[0], a[1].u.i, 0, 0, line, col);
+    if (id == 61 && n == 2 && IS_OBJ(a[0], K_STR) && IS_OBJ(a[1], K_STR)) {     /* find */
+        Str *s = AS_STR(a[0]), *p = AS_STR(a[1]);
+        for (int64_t b = 0; b + p->len <= s->len; b++) {
+            if (p->len && s->data[b] != p->data[0]) continue;
+            if (memcmp(s->data + b, p->data, p->len) == 0) {
+                int64_t ci = 0;
+                if (s->ascii) ci = b;
+                else for (int64_t k = 0; k < b; k++) if (((unsigned char)s->data[k] & 0xC0) != 0x80) ci++;
+                return cap_some(mk_int(ci));
+            }
+        }
+        return cap_none();
+    }
+    if (id == 62 && n == 3 && IS_OBJ(a[0], K_STR) && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) { /* replace */
+        Str *s = AS_STR(a[0]), *o = AS_STR(a[1]), *w = AS_STR(a[2]);
+        if (o->len == 0) rt_errorf(line, col, "replace: the text to replace is empty");
+        Buf b = {0};
+        int64_t i = 0, last = 0;
+        while (i + o->len <= s->len) {
+            if (s->data[i] == o->data[0] && memcmp(s->data + i, o->data, o->len) == 0) {
+                buf_put(&b, s->data + last, i - last); buf_put(&b, w->data, w->len);
+                i += o->len; last = i;
+            } else i++;
+        }
+        if (last == 0) { free(b.p); return cpy(a[0]); }
+        buf_put(&b, s->data + last, s->len - last);
+        V r = (s->ascii && w->ascii) ? str_v_ascii(b.p, b.n) : str_v(b.p, b.n);
+        free(b.p);
+        return r;
+    }
+    if ((id == 63 || id == 64) && n == 1 && IS_OBJ(a[0], K_STR)) {              /* lower, upper: ASCII letters */
+        Str *s = AS_STR(a[0]);
+        Str *r = str_new(s->data, s->len);
+        for (int64_t i = 0; i < r->len; i++) {
+            char c = r->data[i];
+            if (id == 63 && c >= 'A' && c <= 'Z') r->data[i] = c + 32;
+            if (id == 64 && c >= 'a' && c <= 'z') r->data[i] = c - 32;
+        }
+        return mk_obj(r);
+    }
+    rt_errorf(line, col, "bad arguments");
+    return UNIT;
+}
+
 static V rt_builtin(int id, V *a, int n, int line, int col) {
+    if (id >= 59 && id <= 64) return rt_str_builtin(id, a, n, line, col);
     if ((id == 55 || id == 56) && n >= 2) rt_effect_barrier();
     if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && !AS_CAP(a[0])->sys && !AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
     if (id == 56 && n == 3 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) return rt_py_call(AS_CAP(a[0]), AS_STR(a[1]), AS_STR(a[2]));
@@ -1678,7 +1773,7 @@ static Ctor *ctor_new(int ctor, int n) {
 }
 /* drop-reuse: if `v` is a uniquely owned constructor, release its fields and keep the cell */
 static Ctor *rt_drop_reuse(V v) {
-    if (IS_OBJ(v, K_CTOR) && v.u.o->rc == 1 && AS_CTOR(v)->n > 0) {
+    if (IS_OBJ(v, K_CTOR) && RC_OF(v.u.o) == 1 && AS_CTOR(v)->n > 0) {
         Ctor *c = AS_CTOR(v);
         for (int i = 0; i < c->n; i++) { drop(c->f[i]); c->f[i] = UNIT; }
         return c;
@@ -1689,7 +1784,7 @@ static Ctor *rt_drop_reuse(V v) {
 /* drop-reuse when the constructor is known: only fields whose bit is set in `mask` can hold
    references (the others are Int/Float/Bool and need no drop) */
 static inline Ctor *rt_drop_reuse_m(V v, uint64_t mask) {
-    if (IS_OBJ(v, K_CTOR) && v.u.o->rc == 1 && AS_CTOR(v)->n > 0) {
+    if (IS_OBJ(v, K_CTOR) && RC_OF(v.u.o) == 1 && AS_CTOR(v)->n > 0) {
         Ctor *c = AS_CTOR(v);
         while (mask) { int i = __builtin_ctzll(mask); mask &= mask - 1; if (i < c->n) { drop(c->f[i]); c->f[i] = UNIT; } }
         return c;
@@ -1701,7 +1796,7 @@ static inline Ctor *rt_drop_reuse_m(V v, uint64_t mask) {
 static inline Ctor *rt_drop_reuse_k(V v, uint64_t mask) {
     if (v.tag != T_OBJ) return NULL;
     Ctor *c = AS_CTOR(v);
-    if (c->h.rc == 1) {
+    if (RC_OF(&c->h) == 1) {
         while (mask) { int i = __builtin_ctzll(mask); mask &= mask - 1; drop(c->f[i]); c->f[i] = UNIT; }
         return c;
     }

@@ -388,6 +388,13 @@ fn fuzz_regressions_stay_fixed() {
                 let msg = err.lines().next().unwrap_or("").split(": ").last().unwrap_or("").to_string();
                 assert_eq!(msg, ref_msg, "{} {:?}: error differs", p, flags);
             }
+            // native debug builds fill freed memory (a use after free shows) and count objects
+            if has_cc() {
+                let out = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", p, "--native", "--debug"]).env("TRINE_LEAKCHECK", "1").env("TRINE_NO_CACHE", "1").output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&out.stdout), reference, "{} --native --debug", p);
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(err.contains("0 live objects") || !err.contains("live objects"), "{} --native --debug leaks: {}", p, err);
+            }
             n += 1;
         }
     }

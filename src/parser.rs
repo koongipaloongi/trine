@@ -1079,7 +1079,22 @@ impl Parser {
                 }
                 Tok::LBracket => {
                     let sp = self.advance().span;
-                    let idx = self.expr()?;
+                    // `x[a:b]`, `x[:b]`, `x[a:]`, `x[:]`: a slice, the builtin `#slice(x, a, b)` or
+                    // `#slice_from(x, a)` (a List or a Str; 0 <= a <= b <= len(x), or an error)
+                    let lo = if self.at(&Tok::Colon) { None } else { Some(self.expr()?) };
+                    if self.at(&Tok::Colon) {
+                        self.advance();
+                        let hi = if self.at(&Tok::RBracket) { None } else { Some(self.expr()?) };
+                        self.expect(Tok::RBracket, "']'")?;
+                        let lo = lo.unwrap_or(Expr { kind: ExprKind::Int(0), span: sp });
+                        let (f, args) = match hi {
+                            Some(h) => ("#slice", vec![e, lo, h]),
+                            None => ("#slice_from", vec![e, lo]),
+                        };
+                        e = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var(f.into()), span: sp }), args), span: sp };
+                        continue;
+                    }
+                    let idx = lo.expect("an index");
                     self.expect(Tok::RBracket, "']'")?;
                     e = Expr { kind: ExprKind::Index(Box::new(e), Box::new(idx)), span: sp };
                 }

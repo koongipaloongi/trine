@@ -1,0 +1,54 @@
+# Slices and string functions: take part of a list or a string, search, replace, change case.
+#
+# `x[a:b]` is elements (or characters) a to b - 1; `x[:b]` and `x[a:]` leave one end open.
+# A bound outside the list or string is an error, as an index is.
+
+fn title_case(s):
+  var words = []
+  for w in split(s, " "):
+    if len(w) == 0: continue
+    words = push(words, upper(w[:1]) + lower(w[1:]))
+  join(words, " ")
+
+fn chunks(xs, n):
+  var out = []
+  var i = 0
+  while i < len(xs):
+    let end = min(i + n, len(xs))
+    out = push(out, xs[i:end])
+    i = end
+  out
+
+fn between(s, open, close):
+  match find(s, open):
+    None => None
+    Some(i) =>
+      let rest = s[i + len(open):]
+      match find(rest, close):
+        None => None
+        Some(j) => Some(rest[:j])
+
+fn main():
+  print(title_case("the QUICK brown  fox"))
+  print(chunks([1, 2, 3, 4, 5, 6, 7], 3))
+  let s = "naïve café"
+  print(s[0:5])
+  print(s[6:])
+  print(len(s[2:]))
+  print(find(s, "café"))
+  print(find(s, "tea"))
+  print(between("key=<value>; other", "<", ">"))
+  print(between("no markers", "<", ">"))
+  print(replace("2026-11-29", "-", "/"))
+  print(replace("a.b.c", ".", ""))
+  let xs = [10, 20, 30, 40, 50]
+  print(xs[1:4])
+  print(xs[:2])
+  print(xs[3:])
+  # palindromes, ignoring case and spaces
+  for w in ["Never odd or even", "Trine", "A Santa at NASA"]:
+    let t = lower(replace(w, " ", ""))
+    var rev = ""
+    for c in chars(t):
+      rev = c + rev
+    print(f"{w}: {t == rev}")

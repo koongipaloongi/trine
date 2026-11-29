@@ -19,7 +19,7 @@ pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
 /// The operating-system layer the runtime includes (M0 P1).
 pub const PLATFORM: &str = include_str!("../runtime/rt_platform.h");
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper"];
 
 fn c_string(bytes: &[u8]) -> String {
     // octal escapes for every byte: safe against hex-digit runs and trigraphs
@@ -657,7 +657,7 @@ impl<'a> Gen<'a> {
                     let spec = drops_scrut && flat && scrut.mode == Mode::Bor && self.ty(scrut.slot) == Repr::Any;
                     if let (true, Pat::Ctor(_, subs)) = (spec, p) {
                         let u = format!("u_{}", d);
-                        self.line(d + 1, &format!("int {u} = {m}.tag == T_OBJ && AS_CTOR({m})->h.rc == 1;"));
+                        self.line(d + 1, &format!("int {u} = {m}.tag == T_OBJ && RC_OF(&AS_CTOR({m})->h) == 1;"));
                         let mut moved = Vec::new();
                         for (i, q) in subs.iter().enumerate() {
                             let f = format!("CTOR_F({m}, {i})");
@@ -921,7 +921,7 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
         let fills: String = (0..*n).map(|k| format!("c->f[{k}] = mk_float(r.f[{k}]); ")).collect();
         let _ = writeln!(
             c,
-            "static inline __attribute__((always_inline)) void set_index_TR{i}(V *slot, int64_t i, TR{i} r, int checked, int line, int col) {{ if (IS_OBJ(*slot, K_LIST)) {{ List *l = AS_LIST(*slot); if (l->h.rc == 1 && (!checked || (i >= 0 && i < l->len))) {{ VERIFY_ERASED(checked, i, l->len, line, col) if (l->st == ST_R0 + {i}) {{ memcpy(LF(l) + i * {n}, r.f, sizeof r.f); return; }} if (l->st == ST_V) {{ V *e = &LV(l)[i]; if (IS_OBJ(*e, K_CTOR) && AS_CTOR(*e)->h.rc == 1 && AS_CTOR(*e)->ctor == {id} && AS_CTOR(*e)->n == {n}) {{ Ctor *c = AS_CTOR(*e); {fills}return; }} }} }} }} rt_set_index(slot, i, box_TR{i}(r), checked, line, col); }}"
+            "static inline __attribute__((always_inline)) void set_index_TR{i}(V *slot, int64_t i, TR{i} r, int checked, int line, int col) {{ if (IS_OBJ(*slot, K_LIST)) {{ List *l = AS_LIST(*slot); if (RC_OF(&l->h) == 1 && (!checked || (i >= 0 && i < l->len))) {{ VERIFY_ERASED(checked, i, l->len, line, col) if (l->st == ST_R0 + {i}) {{ memcpy(LF(l) + i * {n}, r.f, sizeof r.f); return; }} if (l->st == ST_V) {{ V *e = &LV(l)[i]; if (IS_OBJ(*e, K_CTOR) && RC_OF(&AS_CTOR(*e)->h) == 1 && AS_CTOR(*e)->ctor == {id} && AS_CTOR(*e)->n == {n}) {{ Ctor *c = AS_CTOR(*e); {fills}return; }} }} }} }} rt_set_index(slot, i, box_TR{i}(r), checked, line, col); }}"
         );
         // 45b: lists of them store the fields flat
         let _ = writeln!(c, "static inline V mk_list_TR{i}(const TR{i} *xs, int64_t n) {{ List *l = list_new(n); l->st = ST_R0 + {i}; list_grow(l, n); memcpy(LF(l), xs, sizeof(TR{i}) * n); l->len = n; return mk_obj(l); }}");
@@ -931,7 +931,7 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
         );
         let _ = writeln!(
             c,
-            "static inline V push_TR{i}(V list, TR{i} r, int line, int col) {{ if (IS_OBJ(list, K_LIST)) {{ List *l = AS_LIST(list); if (l->st == ST_R0 + {i} || (l->st == ST_EMPTY && l->len == 0)) {{ if (l->h.rc != 1) {{ List *c = list_clone(l); drop(list); list = mk_obj(c); l = c; }} if (l->st == ST_EMPTY) {{ if (l->cap) {{ buf_free(l->d, l->dcls); l->d = NULL; l->dcls = 0; l->cap = 0; }} l->st = ST_R0 + {i}; }} list_grow(l, l->len + 1); memcpy(LF(l) + l->len * {n}, r.f, sizeof r.f); l->len++; return list; }} }} return rt_push(list, box_TR{i}(r), line, col); }}"
+            "static inline V push_TR{i}(V list, TR{i} r, int line, int col) {{ if (IS_OBJ(list, K_LIST)) {{ List *l = AS_LIST(list); if (l->st == ST_R0 + {i} || (l->st == ST_EMPTY && l->len == 0)) {{ if (RC_OF(&l->h) != 1) {{ List *c = list_clone(l); drop(list); list = mk_obj(c); l = c; }} if (l->st == ST_EMPTY) {{ if (l->cap) {{ buf_free(l->d, l->dcls); l->d = NULL; l->dcls = 0; l->cap = 0; }} l->st = ST_R0 + {i}; }} list_grow(l, l->len + 1); memcpy(LF(l) + l->len * {n}, r.f, sizeof r.f); l->len++; return list; }} }} return rt_push(list, box_TR{i}(r), line, col); }}"
         );
     }
     for i in 0..g.lits.len() {

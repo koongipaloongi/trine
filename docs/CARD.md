@@ -40,6 +40,8 @@ fn main():
 - `if` and `match` are expressions: `let y = if x > 0: 1 else: 2`. The last expression of a
   function is its result (`return x` also works).
 - `match` must cover every case (or use `_`). No `null`: use `Option` (`Some(x)` / `None`).
+- Slices: `s[1:4]`, `xs[:3]`, `xs[2:]` (Lists and Strs; out of range is an error). Strings:
+  `find(s, "x")` (an Option), `replace(s, a, b)`, `lower`, `upper` (ASCII), `trim`, `split`, `join`.
 - Tuples: `let p = (1, "a")`, `let (n, s) = p`, `for (k, v) in pairs:`, `match p: (0, y) => ...`;
   the type is written `(Int, Str)`. They compare with `==` and work as map keys.
 - Loops: `for x in xs`, `for i in range(n)`, `for i in range(a, b)`, `while cond`. `break`

@@ -693,13 +693,36 @@ fn mark_borrowed_binders(p: &mut Pat, body: &[Op], no_drop: &mut HashSet<Slot>) 
     }
 }
 
-/// Inside a loop body: element reads `x = list[i]` that can borrow instead of dup.
-fn mark_borrowed_elements(ops: &mut [Op], loop_body: &[Op], ins: &Ins) {
-    for op in ops.iter_mut() {
+/// Can these ops leave the loop on some path (`break` at this level, or `return` anywhere)?
+/// After an element read, such a path may free the list while the element borrowed from it is
+/// still in use, so an element read with one after it isn't borrowed (it is taken or shared).
+/// (The loop's own end-of-list test comes before the read, so it doesn't count.)
+fn leaves_loop(ops: &[Op], nested: bool) -> bool {
+    ops.iter().any(|op| match op {
+        Op::Ret { .. } => true,
+        Op::Break => !nested,
+        Op::If { then, els, .. } => leaves_loop(then, nested) || leaves_loop(els, nested),
+        Op::Match { arms, .. } => arms.iter().any(|(_, b)| leaves_loop(b, nested)),
+        Op::Loop { body } => leaves_loop(body, true),
+        _ => false,
+    })
+}
+
+/// Inside a loop body: element reads `x = list[i]` that can borrow instead of dup. `exit_after`:
+/// the code after these ops (in the enclosing sequences) can leave the loop.
+fn mark_borrowed_elements(ops: &mut [Op], loop_body: &[Op], ins: &Ins, exit_after: bool) {
+    // can the rest of this sequence, from each op on, leave the loop?
+    let mut tail = vec![exit_after; ops.len() + 1];
+    for k in (0..ops.len()).rev() {
+        tail[k] = tail[k + 1] || leaves_loop(std::slice::from_ref(&ops[k]), false);
+    }
+    for (k, op) in ops.iter_mut().enumerate() {
+        let after = tail[k + 1];
         match op {
             Op::Index { dst, base, borrow, .. } => {
                 let d = *dst;
-                let ok = ins.defs_n.get(&d) == Some(&1)
+                let ok = !after
+                    && ins.defs_n.get(&d) == Some(&1)
                     && ins.uses.get(&d).copied().unwrap_or(0) == uses_in(loop_body, d)
                     && reads_only_except_def(loop_body, d)
                     && !defines(loop_body, base.slot);
@@ -709,10 +732,10 @@ fn mark_borrowed_elements(ops: &mut [Op], loop_body: &[Op], ins: &Ins) {
                 }
             }
             Op::If { then, els, .. } => {
-                mark_borrowed_elements(then, loop_body, ins);
-                mark_borrowed_elements(els, loop_body, ins);
+                mark_borrowed_elements(then, loop_body, ins, after);
+                mark_borrowed_elements(els, loop_body, ins, after);
             }
-            Op::Match { arms, .. } => arms.iter_mut().for_each(|(_, b)| mark_borrowed_elements(b, loop_body, ins)),
+            Op::Match { arms, .. } => arms.iter_mut().for_each(|(_, b)| mark_borrowed_elements(b, loop_body, ins, after)),
             _ => {} // nested loops handle their own bodies
         }
     }
@@ -873,7 +896,7 @@ impl Ins {
             Op::Loop { mut body } => {
                 if self.borrow {
                     let snapshot = body.clone();
-                    mark_borrowed_elements(&mut body, &snapshot, self);
+                    mark_borrowed_elements(&mut body, &snapshot, self, false);
                 }
                 let mut h = Set::new();
                 loop {

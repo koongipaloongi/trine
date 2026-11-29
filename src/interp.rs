@@ -1120,6 +1120,38 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
             ("starts_with", [Value::Str(s), Value::Str(p)]) => Value::Bool(s.starts_with(&**p)),
             ("ends_with", [Value::Str(s), Value::Str(p)]) => Value::Bool(s.ends_with(&**p)),
             ("trim", [Value::Str(s)]) => Value::Str(crate::text::trim(s).into()),
+            ("#slice", [Value::Str(s), Value::Int(lo), Value::Int(hi)]) => match crate::text::slice(s, *lo, *hi) {
+                Some(t) => Value::Str(t.into()),
+                None => return Err(rt(sp, crate::text::slice_error(*lo, Some(*hi), "string", s.chars().count() as i64))),
+            },
+            ("#slice_from", [Value::Str(s), Value::Int(lo)]) => {
+                let n = s.chars().count() as i64;
+                match crate::text::slice(s, *lo, n) {
+                    Some(t) => Value::Str(t.into()),
+                    None => return Err(rt(sp, crate::text::slice_error(*lo, None, "string", n))),
+                }
+            }
+            ("#slice", [Value::List(xs), Value::Int(lo), Value::Int(hi)]) => {
+                let n = xs.len() as i64;
+                if *lo < 0 || *hi < *lo || *hi > n {
+                    return Err(rt(sp, crate::text::slice_error(*lo, Some(*hi), "list", n)));
+                }
+                Value::List(Rc::new(xs[*lo as usize..*hi as usize].to_vec()))
+            }
+            ("#slice_from", [Value::List(xs), Value::Int(lo)]) => {
+                let n = xs.len() as i64;
+                if *lo < 0 || *lo > n {
+                    return Err(rt(sp, crate::text::slice_error(*lo, None, "list", n)));
+                }
+                Value::List(Rc::new(xs[*lo as usize..].to_vec()))
+            }
+            ("find", [Value::Str(s), Value::Str(sub)]) => opt(crate::text::find(s, sub).map(Value::Int)),
+            ("replace", [Value::Str(s), Value::Str(old), Value::Str(new)]) => match crate::text::replace(s, old, new) {
+                Some(t) => Value::Str(t.into()),
+                None => return Err(rt(sp, "replace: the text to replace is empty")),
+            },
+            ("lower", [Value::Str(s)]) => Value::Str(s.to_ascii_lowercase().into()),
+            ("upper", [Value::Str(s)]) => Value::Str(s.to_ascii_uppercase().into()),
             ("format_float", [Value::Float(x), Value::Int(d)]) => match crate::text::format_float(*x, *d) {
                 Some(t) => Value::Str(t.into()),
                 None => return Err(rt(sp, format!("format_float: {} decimal places (use 0 to 17)", d))),
@@ -1191,6 +1223,12 @@ fn builtin_name(n: &str) -> &'static str {
         "starts_with" => "starts_with",
         "ends_with" => "ends_with",
         "trim" => "trim",
+        "#slice" => "#slice",
+        "#slice_from" => "#slice_from",
+        "find" => "find",
+        "replace" => "replace",
+        "lower" => "lower",
+        "upper" => "upper",
         "format_float" => "format_float",
         "todo" => "todo",
         "ord" => "ord",

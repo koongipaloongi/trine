@@ -15,6 +15,21 @@ All three engines agree (shared rules in `src/text.rs`, mirrored in the C runtim
 differential fuzzer generates calls on edge values (including `MIN`, `MAX` and near-`MAX`
 numbers).
 
+## Slices, searching, replacing, case (M1)
+
+| | type | rule |
+|---|---|---|
+| `x[a:b]`, `x[:b]`, `x[a:]` | List or Str | elements or characters `a` to `b - 1`; needs `0 <= a <= b <= len(x)`, else an error |
+| `find(s, sub)` | `(Str, Str) -> Option[Int]` | the character index of the first `sub`; an empty `sub` is found at 0 |
+| `replace(s, old, new)` | `(Str, Str, Str) -> Str` | every `old`, left to right, without overlaps (`replace("aaa", "aa", "b")` is `"ba"`); an empty `old` is an error |
+| `lower(s)` / `upper(s)` | `(Str) -> Str` | ASCII letters only (`"WÖRLD"` -> `"wÖrld"`): the same in every engine and on every platform |
+
+Indexes count characters, as `s[i]` and `len(s)` do. A slice is strict rather than clamped
+(Python's `s[:100]` of a short string is an error here), like indexing: a wrong bound is
+usually a bug, and the error says which bound and the length. The rules live in
+`src/text.rs` and `runtime/trine_rt.h`; natively, slicing a list copies its storage in one go
+(numbers and all-Float records stay flat).
+
 ## f-strings and characters (#49)
 
 `f"{name}: {qty} x {price:.2}"` is `name` + `": "` + `str(qty)` + ... with `format_float(price, 2)`

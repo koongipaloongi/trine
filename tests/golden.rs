@@ -549,7 +549,11 @@ fn native_code_is_clean_under_sanitizers() {
     }
     let probe = std::env::temp_dir().join(format!("trine-asan-probe-{}.c", std::process::id()));
     std::fs::write(&probe, "int main(void){return 0;}").unwrap();
-    let ok = Command::new(cc().unwrap()).arg(&probe).arg("-fsanitize=address,undefined").arg("-o").arg(probe.with_extension("out")).output().map(|o| o.status.success()).unwrap_or(false);
+    // compiled and run: on Windows a sanitizer build only starts with Clang's runtime DLL on the PATH
+    let probe_exe = probe.with_extension(if cfg!(windows) { "exe" } else { "out" });
+    let ok = Command::new(cc().unwrap()).arg(&probe).arg("-fsanitize=address,undefined").arg("-o").arg(&probe_exe).output().map(|o| o.status.success()).unwrap_or(false)
+        && Command::new(&probe_exe).output().map(|o| o.status.success()).unwrap_or(false);
+    std::fs::remove_file(&probe_exe).ok();
     std::fs::remove_file(&probe).ok();
     std::fs::remove_file(probe.with_extension("out")).ok();
     if !ok {

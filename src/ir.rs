@@ -337,7 +337,8 @@ impl<'a> Lower<'a> {
                 let v = self.expr(value, out);
                 let k = self.expr(ix, out);
                 let t = self.temp();
-                out.push(Op::Builtin { dst: t, name: "#mset", args: vec![own(x), bor(k), bor(v)], sp: *span });
+                // the key and the value are handed over too: a new key is stored, not copied
+                out.push(Op::Builtin { dst: t, name: "#mset", args: vec![own(x), own(k), own(v)], sp: *span });
                 out.push(Op::Mov { dst: x, src: own(t) });
                 None
             }

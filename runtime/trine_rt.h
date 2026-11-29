@@ -516,7 +516,12 @@ static void fmt_repr(Buf *b, V v) {
     }
     case K_CTOR: {
         Ctor *c = AS_CTOR(v);
-        { const char *nm = trine_ctor_names[c->ctor], *dot = strrchr(nm, '.'); buf_s(b, dot ? dot + 1 : nm); } /* without the module */
+        const char *tn = trine_ctor_names[c->ctor];
+        if (tn[0] == '#' && tn[1] == 'T') { /* a tuple: (a, b) */
+            buf_s(b, "("); for (int i = 0; i < c->n; i++) { if (i) buf_s(b, ", "); fmt_repr(b, c->f[i]); } buf_s(b, ")");
+            return;
+        }
+        { const char *nm = tn, *dot = strrchr(nm, '.'); buf_s(b, dot ? dot + 1 : nm); } /* without the module */
         if (c->n) { buf_s(b, "("); for (int i = 0; i < c->n; i++) { if (i) buf_s(b, ", "); fmt_repr(b, c->f[i]); } buf_s(b, ")"); }
         return;
     }
@@ -1107,11 +1112,12 @@ static V rt_key_missing(V k, int line, int col) {
     rt_errorf(line, col, "key %s is not in the map", b.p);
     return UNIT;
 }
-/* add(s, x) / remove(c, k) / m[k] = v with the collection handed over: in place when unique */
+/* add(s, x) / remove(c, k) / m[k] = v with the collection handed over: in place when unique.
+   `m[k] = v` hands over the key and the value too (a new key is stored as it is, not copied). */
 static V rt_coll_own(int id, V c, V *a, int line, int col) {
     if (id == 21 && IS_OBJ(c, K_SET)) { Map *m = map_own(c); map_put(m, cpy(a[0]), UNIT); return mk_obj(m); }
     if (id == 20 && (IS_OBJ(c, K_SET) || IS_OBJ(c, K_MAP))) { Map *m = map_own(c); map_del(m, a[0]); return mk_obj(m); }
-    if (id == 30 && IS_OBJ(c, K_MAP)) { Map *m = map_own(c); map_put(m, cpy(a[0]), cpy(a[1])); return mk_obj(m); }
+    if (id == 30 && IS_OBJ(c, K_MAP)) { Map *m = map_own(c); map_put(m, a[0], a[1]); return mk_obj(m); }
     rt_errorf(line, col, "bad arguments");
     return UNIT;
 }
@@ -1562,7 +1568,7 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
                 if (e < 0) return rt_key_missing(a[1], line, col);
                 return cpy(m->v[e]);
             } break;
-    case 30: return rt_coll_own(30, cpy(a[0]), a + 1, line, col);                           /* #mset (copying) */
+    case 30: { V kv[2] = {cpy(a[1]), cpy(a[2])}; return rt_coll_own(30, cpy(a[0]), kv, line, col); } /* #mset (copying) */
     case 0: if (n == 1) return rt_print(a[0]); break;
     case 1: if (n == 1) return rt_len(a[0], line, col); break;
     case 2: if (n == 2) { dup(a[0]); dup(a[1]); return rt_push(a[0], a[1], line, col); } break;

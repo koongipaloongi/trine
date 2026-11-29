@@ -160,7 +160,9 @@ fn respace(toks: &[R]) -> String {
             _ if unary_prev => false,
             (Some(q), R::Open('(' | '[')) => {
                 // a call or index: `f(x)`, `xs[i]`, `"s"[0]`, `g(x)(y)`, lambda `fn(x)`
-                !(matches!(q, R::Word(w) if !KEYWORDS.contains(&w.as_str()) || w == "fn") || matches!(q, R::Close(_) | R::Lit(_) | R::Question))
+                // (`yield (a, b)` and `yields (Int, Int)` aren't calls: they keep the space)
+                let contextual = matches!(q, R::Word(w) if (w == "yield" || w == "yields") && k >= 1);
+                !(matches!(q, R::Word(w) if !KEYWORDS.contains(&w.as_str()) || w == "fn") || matches!(q, R::Close(_) | R::Lit(_) | R::Question)) || contextual
             }
             _ => true,
         };

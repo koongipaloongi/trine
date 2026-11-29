@@ -61,6 +61,7 @@ enum Ty {
     Rec, // R: a record type with fields shared by two variants
     Map, // Map[Int, Int]
     Set, // Set[Int]
+    Tup, // (Int, List[Int])
 }
 
 #[derive(Clone)]
@@ -194,6 +195,14 @@ impl Gen {
                 if self.rng.chance(3) {
                     let (x, k) = (self.expr(Ty::Int, d - 1), self.rng.below(6));
                     return format!("qwalk({x}, {k})");
+                }
+                if self.rng.chance(5) {
+                    return match self.rng.below(4) {
+                        0 => format!("tfst({})", self.expr(Ty::Tup, d - 1)),
+                        1 => format!("tlen({})", self.expr(Ty::Tup, d - 1)),
+                        2 => format!("tsum(tzip({}, {}))", self.expr(Ty::List, d - 1), self.lit_int()),
+                        _ => format!("tsum(tgen({}))", self.expr(Ty::Int, d - 1)),
+                    };
                 }
                 if self.rng.chance(4) {
                     // text basics (#46) on generated numbers
@@ -348,6 +357,7 @@ impl Gen {
                     4 if self.rng.chance(50) => match self.rng.below(4) {
                         0 => format!("({} in {})", self.small_key(), self.expr(Ty::Map, d - 1)),
                         1 => format!("({} in {})", self.small_key(), self.expr(Ty::Set, d - 1)),
+                        2 if self.rng.chance(50) => format!("({} == {})", self.expr(Ty::Tup, d - 1), self.expr(Ty::Tup, d - 1)),
                         2 => format!("({} == {})", self.expr(Ty::Map, d - 1), self.expr(Ty::Map, d - 1)),
                         _ => format!("({} == {})", self.expr(Ty::Set, d - 1), self.expr(Ty::Set, d - 1)),
                     },
@@ -423,6 +433,21 @@ impl Gen {
                 }
             }
             Ty::Fun => "fn(x) => x".into(),
+            Ty::Tup => {
+                let vs = self.vars(Ty::Tup);
+                if leaf && !vs.is_empty() && self.rng.chance(50) {
+                    return vs[self.rng.below(vs.len() as u64) as usize].name.clone();
+                }
+                let sub = d.saturating_sub(1);
+                if leaf {
+                    return format!("({}, il([]))", self.lit_int());
+                }
+                match self.rng.below(4) {
+                    0 | 1 => format!("({}, {})", self.expr(Ty::Int, sub), self.expr(Ty::List, sub)),
+                    2 => format!("tbump({}, {})", self.expr(Ty::Tup, sub), self.expr(Ty::Int, sub)),
+                    _ => format!("(if {}: {} else: {})", self.expr(Ty::Bool, sub), self.expr(Ty::Tup, sub), self.expr(Ty::Tup, sub)),
+                }
+            }
             Ty::Rec => {
                 let vs = self.vars(Ty::Rec);
                 if leaf && !vs.is_empty() && self.rng.chance(50) {
@@ -527,7 +552,20 @@ impl Gen {
                         return;
                     }
                 }
-                let ty = [Ty::Int, Ty::Int, Ty::List, Ty::Bool, Ty::Adt, Ty::Opt, Ty::Res, Ty::Gen, Ty::Rec, Ty::Map, Ty::Set][self.rng.below(11) as usize];
+                if self.rng.chance(12) {
+                    // take a tuple apart: `let (a, xs) = ...`
+                    let (a, xs) = (self.fresh(), self.fresh());
+                    let mutable = self.rng.chance(40);
+                    let e = self.expr(Ty::Tup, 3);
+                    let (pa, px) = (if self.rng.chance(20) { "_".to_string() } else { a.clone() }, xs.clone());
+                    self.line(depth, &format!("{} ({}, {}) = {}", if mutable { "var" } else { "let" }, pa, px, e));
+                    if pa != "_" {
+                        self.bind(&a, Ty::Int, mutable);
+                    }
+                    self.bind(&xs, Ty::List, mutable);
+                    return;
+                }
+                let ty = [Ty::Int, Ty::Int, Ty::List, Ty::Bool, Ty::Adt, Ty::Opt, Ty::Res, Ty::Gen, Ty::Rec, Ty::Map, Ty::Set, Ty::Tup][self.rng.below(12) as usize];
                 let v = self.fresh();
                 let mutable = ty != Ty::Bool && self.rng.chance(60);
                 let e = self.expr(ty, 3);
@@ -564,7 +602,7 @@ impl Gen {
                     0 => self.expr(Ty::Int, 3),
                     1 => self.expr(Ty::List, 3),
                     2 => {
-                        let t = [Ty::Opt, Ty::Res, Ty::Gen, Ty::Rec, Ty::Map, Ty::Set][self.rng.below(6) as usize];
+                        let t = [Ty::Opt, Ty::Res, Ty::Gen, Ty::Rec, Ty::Map, Ty::Set, Ty::Tup][self.rng.below(7) as usize];
                         self.expr(t, 2)
                     }
                     _ => self.expr(Ty::Bool, 2),
@@ -598,6 +636,23 @@ impl Gen {
                 } else {
                     self.line(depth + 1, "_ => print(\"other\")");
                 }
+            }
+            7 if self.rng.chance(25) => {
+                // a loop that takes each tuple apart
+                let (a, xs) = (self.fresh(), self.fresh());
+                let iter = if self.rng.chance(50) { format!("tzip({}, {})", self.expr(Ty::List, 2), self.lit_int()) } else { format!("tgen({})", self.expr(Ty::Int, 1)) };
+                self.line(depth, &format!("for ({}, {}) in {}:", a, xs, iter));
+                let saved = self.loop_mult;
+                self.loop_mult = self.loop_mult.saturating_mul(8);
+                if self.rng.chance(40) {
+                    self.line(depth + 1, &format!("print(({}, {}))", a, xs));
+                }
+                self.scopes.push(vec![Var { name: a, ty: Ty::Int, mutable: false }, Var { name: xs, ty: Ty::List, mutable: false }]);
+                self.loops += 1;
+                { let n = 1 + self.rng.below(3) as usize; self.block(depth + 1, n, nest + 1); }
+                self.loops -= 1;
+                self.scopes.pop();
+                self.loop_mult = saved;
             }
             7 => {
                 let v = self.fresh();
@@ -782,6 +837,13 @@ impl Gen {
         g.out.push_str("fn gstop(n: Int) yields Int:\n  yield n\n  if n > 2:\n    return\n  yield n * 2\n\n");
         g.out.push_str("fn gmap(g: Gen[Int], d: Int) yields Int:\n  for x in g:\n    yield x + d\n\n");
         g.out.push_str("fn gsize(g):\n  match g:\n    G0 => 0\n    G1(a, b) => len(a) + len(b)\n\n");
+        // tuples (M1): taken apart by let, match, loops and generators
+        g.out.push_str("fn tfst(p: (Int, List[Int])):\n  let (a, _) = p\n  a\n\n");
+        g.out.push_str("fn tlen(p):\n  match p:\n    (0, xs) => len(xs) + 100\n    (_, xs) => len(xs)\n\n");
+        g.out.push_str("fn tbump(p, k):\n  var (a, xs) = p\n  a = a + k\n  (a, push(xs, k))\n\n");
+        g.out.push_str("fn tzip(xs: List[Int], k: Int):\n  var out = []\n  for x in xs:\n    out = push(out, (x, range(abs(x + k) % 3)))\n  out\n\n");
+        g.out.push_str("fn tgen(n: Int) yields (Int, List[Int]):\n  for i in range(abs(n) % 4):\n    yield (i * 2, range(i))\n\n");
+        g.out.push_str("fn tsum(ps):\n  var t = 0\n  for (a, xs) in ps:\n    t = t * 3 + a + len(xs)\n  t\n\n");
         let edge_at = g.out.len(); // edge helpers used by the program are inserted here at the end
         g.out.push_str(TRAIT_PRELUDE);
         let nf = g.rng.below(4) as usize;

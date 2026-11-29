@@ -415,6 +415,10 @@ impl Checker {
                 let ps: Vec<String> = params.iter().map(|p| self.show_with(p, names)).collect();
                 format!("({}) -> {}", ps.join(", "), self.show_with(ret, names))
             }
+            Type::Con(n, args) if n.starts_with("#T") => {
+                let xs: Vec<String> = args.iter().map(|a| self.show_with(a, names)).collect();
+                format!("({})", xs.join(", "))
+            }
             Type::Con(n, args) if args.is_empty() => n.clone(),
             Type::Con(n, args) => {
                 let xs: Vec<String> = args.iter().map(|a| self.show_with(a, names)).collect();
@@ -1172,6 +1176,8 @@ impl Checker {
                     .collect();
                 if missing.is_empty() {
                     Ok(())
+                } else if n.starts_with("#T") {
+                    Err(terr(span, format!("match on {} is not exhaustive: add a catch-all arm `_ => ...`", self.show(st))))
                 } else {
                     Err(terr(span, format!("match on {} is not exhaustive: missing {} (add the case, or `_ => ...`)", n, missing.join(", "))))
                 }
@@ -1643,7 +1649,8 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
                 if c.ctors.contains_key(&v.name) {
                     return Err(terr(v.span, format!("constructor `{}` is already defined", v.name)));
                 }
-                if !v.name.rsplit('.').next().unwrap_or("").chars().next().map_or(false, |c| c.is_uppercase()) {
+                // (tuples' hidden constructors are `#T2`, `#T3`, ...)
+                if !v.name.starts_with("#T") && !v.name.rsplit('.').next().unwrap_or("").chars().next().map_or(false, |c| c.is_uppercase()) {
                     return Err(terr(v.span, format!("constructor `{}` must start with an uppercase letter", v.name)));
                 }
                 let mut fields = Vec::new();

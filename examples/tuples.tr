@@ -1,0 +1,54 @@
+# Tuples: a few values travelling together, without declaring a type.
+#
+# `(a, b)` makes one; `let (x, y) = t` and `for (k, v) in pairs` take them apart; `match` can
+# look inside. They compare with `==`, work as map keys and set elements, and print as written.
+# Their types are written the same way: `(Int, Str)`.
+
+fn divmod(a, b):
+  (a / b, a % b)
+
+fn min_max(xs: List[Float]) -> (Float, Float):
+  var lo = xs[0]
+  var hi = xs[0]
+  for x in xs:
+    if x < lo: lo = x
+    if x > hi: hi = x
+  (lo, hi)
+
+fn classify(p):
+  match p:
+    (0, 0) => "origin"
+    (0, _) => "on the y axis"
+    (_, 0) => "on the x axis"
+    (x, y) => if x == y: "on the diagonal" else: "somewhere"
+
+fn neighbours(p) yields (Int, Int):
+  let (x, y) = p
+  for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
+    yield (x + dx, y + dy)
+
+fn main():
+  let (q, r) = divmod(17, 5)
+  print(f"17 = 5 * {q} + {r}")
+  print(min_max([2.5, -1.0, 7.75, 3.0]))
+  for p in [(0, 0), (0, 3), (4, 0), (2, 2), (1, 5)]:
+    print(f"{p}: {classify(p)}")
+  # nested, with `_` for the parts you don't need
+  let record = ("ada", (1815, 12, 10), ["math", "engines"])
+  let (name, (year, _, _), topics) = record
+  print(f"{name} was born in {year}; {len(topics)} topics")
+  # as map keys: a sparse grid
+  var grid = {(0, 0): 1}
+  for n in neighbours((0, 0)):
+    grid[n] = 2
+  print(len(grid))
+  print(grid[(1, 0)] + grid[(0, 0)])
+  # var destructuring makes each name mutable
+  var (lo, hi) = (0, 100)
+  while hi - lo > 1:
+    let mid = (lo + hi) / 2
+    if mid * mid > 2000: hi = mid
+    else: lo = mid
+  print(f"isqrt(2000) = {lo}")
+  print((1, "a") == (1, "a"))
+  print(set([(1, 2), (2, 1), (1, 2)]))

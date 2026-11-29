@@ -12,6 +12,48 @@ pub struct Parser {
     imports: Vec<Import>,
     public: Vec<String>,
     consts: Vec<String>,
+    /// a destructuring `let` just parsed: the rest of its block goes inside (see `destructure`)
+    pending: Option<(Pattern, String, bool, Span)>,
+    /// hidden variables made so far (`#d0`, ...)
+    hidden: usize,
+}
+
+// Tuples (M1). `(a, b)` is the constructor `#T2(a, b)` of a hidden data type
+// `type #T2[a0, a1] = #T2(a0, a1)`, declared by `finish` for each size a program uses, so every
+// later pass (checking, equality, map keys, patterns, ownership, native code) treats tuples as
+// the data values they are; only printing (`(1, "a")`) and type names (`(Int, Str)`) differ.
+thread_local! {
+    static TUPLE_SIZES: std::cell::RefCell<std::collections::BTreeSet<usize>> = Default::default();
+}
+
+/// The constructor (and type) name of tuples of `n` elements.
+pub fn tuple_name(n: usize) -> String {
+    TUPLE_SIZES.with(|t| t.borrow_mut().insert(n));
+    format!("#T{}", n)
+}
+
+/// `#T3` -> Some(3)
+pub fn tuple_size(name: &str) -> Option<usize> {
+    name.strip_prefix("#T").and_then(|d| d.parse().ok())
+}
+
+/// The hidden tuple types used since the last call, as type definitions.
+fn tuple_types(prog: &Program) -> Vec<Item> {
+    let sizes: Vec<usize> = TUPLE_SIZES.with(|t| std::mem::take(&mut *t.borrow_mut())).into_iter().collect();
+    sizes
+        .into_iter()
+        .filter(|n| !prog.items.iter().any(|i| matches!(i, Item::Type(t) if tuple_size(&t.name) == Some(*n))))
+        .map(|n| {
+            let params: Vec<String> = (0..n).map(|i| format!("a{}", i)).collect();
+            let name = format!("#T{}", n);
+            Item::Type(TypeDef {
+                name: name.clone(),
+                variants: vec![Variant { name, fields: params.iter().map(|p| TypeExpr::Named(p.clone(), vec![])).collect(), names: vec![], span: Span::default() }],
+                params,
+                span: Span::default(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -31,7 +73,7 @@ pub struct RawFile {
 }
 
 fn parser(toks: Vec<Token>, depth: usize) -> Parser {
-    Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![] }
+    Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0 }
 }
 
 pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
@@ -42,6 +84,9 @@ pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
 
 /// Complete a (merged) program: the prelude, named fields and arguments, trait dispatchers.
 pub fn finish(mut prog: Program) -> PResult<Program> {
+    let mut tuples = tuple_types(&prog);
+    tuples.append(&mut prog.items);
+    prog.items = tuples;
     add_prelude(&mut prog);
     crate::records::resolve_names(&mut prog)?;
     add_dispatchers(&mut prog);
@@ -411,6 +456,14 @@ impl Parser {
                 }
             }
             self.advance();
+            if !self.at(&Tok::Arrow) {
+                // `(A, B)`: a tuple type; `(A)` is A, `()` is Unit
+                return Ok(match args.len() {
+                    0 => TypeExpr::Named("Unit".into(), vec![]),
+                    1 => args.pop().unwrap(),
+                    n => TypeExpr::Named(tuple_name(n), args),
+                });
+            }
             self.expect(Tok::Arrow, "'->' in function type")?;
             let ret = self.type_expr()?;
             return Ok(TypeExpr::Func(args, Box::new(ret)));
@@ -658,10 +711,7 @@ impl Parser {
         if self.at(&Tok::Newline) {
             self.advance();
             self.expect(Tok::Indent, "an indented block")?;
-            let mut stmts = Vec::new();
-            while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
-                stmts.push(self.stmt()?);
-            }
+            let stmts = self.stmts()?;
             self.advance();
             Ok(stmts)
         } else {
@@ -685,6 +735,13 @@ impl Parser {
                 _ => {}
             }
             let e = self.expr()?;
+            if self.at(&Tok::Assign) {
+                // `if x < lo: lo = x`
+                let aspan = self.span();
+                self.advance();
+                let value = self.expr()?;
+                return Ok(vec![assignment(e, value, span, aspan)?]);
+            }
             Ok(vec![Stmt::Expr(e)])
         }
     }
@@ -701,12 +758,47 @@ impl Parser {
         }
     }
 
+    /// The statements of an indented block, up to its end. After `let (a, b) = e`, the rest of
+    /// the block is the body of the `match` that takes the tuple apart (see `destructure`).
+    fn stmts(&mut self) -> PResult<Vec<Stmt>> {
+        let mut stmts = Vec::new();
+        while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
+            stmts.push(self.stmt()?);
+            if let Some((pat, d, mutable, span)) = self.pending.take() {
+                self.depth += 1;
+                if self.depth > MAX_NESTING {
+                    return Err(Error::new(span, format!("more than {} tuples taken apart in one block", MAX_NESTING)).kind("syntax error"));
+                }
+                let rest = self.stmts();
+                self.depth -= 1;
+                stmts.push(destructure(&pat, &d, mutable, span, rest?)?);
+                break;
+            }
+        }
+        Ok(stmts)
+    }
+
+    fn hidden_var(&mut self) -> String {
+        self.hidden += 1;
+        format!("#d{}", self.hidden - 1)
+    }
+
     fn stmt(&mut self) -> PResult<Stmt> {
         let span = self.span();
         match self.peek() {
             Tok::Let | Tok::Var => {
                 let mutable = self.at(&Tok::Var);
                 self.advance();
+                if self.at(&Tok::LParen) {
+                    // `let (a, b) = e`: `let #d = e`, then one `let` per name (see `destructure`)
+                    let pat = self.pattern()?;
+                    self.expect(Tok::Assign, "'='")?;
+                    let value = self.expr()?;
+                    self.end_stmt()?;
+                    let d = self.hidden_var();
+                    self.pending = Some((pat, d.clone(), mutable, span));
+                    return Ok(Stmt::Let { name: d, mutable: false, ty: None, value, span });
+                }
                 let name = self.ident("variable name")?;
                 let ty = if self.at(&Tok::Colon) {
                     self.advance();
@@ -729,15 +821,24 @@ impl Parser {
             }
             Tok::For => {
                 self.advance();
-                let var = self.ident("loop variable")?;
+                // `for (k, v) in xs:` takes each element apart at the top of the body
+                let pat = if self.at(&Tok::LParen) { Some(self.pattern()?) } else { None };
+                let var = match &pat {
+                    Some(_) => self.hidden_var(),
+                    None => self.ident("loop variable")?,
+                };
                 self.expect(Tok::In, "`in`")?;
                 let iter = self.expr()?;
                 self.expect(Tok::Colon, "':' after for clause")?;
-                let body = self.block()?;
+                let mut body = self.block()?;
                 self.end_stmt()?;
+                if let Some(p) = pat {
+                    body = vec![destructure(&p, &var, false, span, body)?];
+                }
                 Ok(Stmt::For { var, iter, body, span })
             }
-            Tok::Ident(w) if w == "yield" && !matches!(self.peek_at(1), Tok::Assign | Tok::LParen) => {
+            // (`yield (a, b)` yields a tuple; `yield(x)` is `yield x`)
+            Tok::Ident(w) if w == "yield" && !matches!(self.peek_at(1), Tok::Assign | Tok::Newline | Tok::Dot | Tok::LBracket) => {
                 // `yield e` (20a): `#yield(e)`, checked against the generator's `yields T`
                 self.advance();
                 let e = self.expr()?;
@@ -1076,6 +1177,20 @@ impl Parser {
                     return mk(ExprKind::Unit);
                 }
                 let e = self.expr()?;
+                if self.at(&Tok::Comma) {
+                    // `(a, b, ...)`: a tuple (a trailing comma is allowed)
+                    let mut xs = vec![e];
+                    while self.at(&Tok::Comma) {
+                        self.advance();
+                        if self.at(&Tok::RParen) {
+                            break;
+                        }
+                        xs.push(self.expr()?);
+                    }
+                    self.expect(Tok::RParen, "')'")?;
+                    let ctor = Expr { kind: ExprKind::Var(tuple_name(xs.len())), span };
+                    return mk(ExprKind::Call(Box::new(ctor), xs));
+                }
                 self.expect(Tok::RParen, "')'")?;
                 Ok(e)
             }
@@ -1195,6 +1310,25 @@ impl Parser {
     fn pattern(&mut self) -> PResult<Pattern> {
         let span = self.span();
         match self.peek().clone() {
+            Tok::LParen => {
+                // `(p, q, ...)`: a tuple; `(p)` is just p
+                self.advance();
+                let mut subs = vec![self.pattern()?];
+                let mut tuple = false;
+                while self.at(&Tok::Comma) {
+                    tuple = true;
+                    self.advance();
+                    if self.at(&Tok::RParen) {
+                        break;
+                    }
+                    subs.push(self.pattern()?);
+                }
+                self.expect(Tok::RParen, "')'")?;
+                if !tuple {
+                    return Ok(subs.pop().unwrap());
+                }
+                Ok(Pattern::Ctor(tuple_name(subs.len()), subs, span))
+            }
             Tok::Underscore => {
                 self.advance();
                 Ok(Pattern::Wildcard)
@@ -1272,5 +1406,82 @@ impl Parser {
             }
             other => Err(self.err(format!("expected a pattern, found {}", describe(&other)))),
         }
+    }
+}
+
+/// `let (a, (b, _)) = #d` followed by the rest of the block, as one `match` that takes the
+/// tuple apart and holds the rest: `match #d: (#a, (#b, _)) => let a = #a; let b = #b; rest`.
+/// A tuple always matches; taking it apart once lets its parts move into the names (no counts
+/// change). The hidden binders make `var` possible (match binders are immutable). Names, `_`
+/// and tuples only.
+fn destructure(pat: &Pattern, src: &str, mutable: bool, span: Span, rest: Vec<Stmt>) -> PResult<Stmt> {
+    fn names(p: &Pattern, out: &mut Vec<String>, span: Span) -> PResult<()> {
+        match p {
+            Pattern::Bind(n) => {
+                if out.contains(n) {
+                    return Err(Error::new(span, format!("`{}` appears twice in this pattern", n)).kind("syntax error"));
+                }
+                out.push(n.clone());
+                Ok(())
+            }
+            Pattern::Wildcard => Ok(()),
+            Pattern::Ctor(c, subs, _) if tuple_size(c).is_some() => subs.iter().try_for_each(|q| names(q, out, span)),
+            _ => Err(Error::new(span, "only names, `_` and tuples can be taken apart here (use `match` for other patterns)").kind("syntax error")),
+        }
+    }
+    let mut ns = Vec::new();
+    names(pat, &mut ns, span)?;
+    if !matches!(pat, Pattern::Ctor(..)) {
+        return Err(Error::new(span, "expected a tuple pattern like `(a, b)`").kind("syntax error"));
+    }
+    Ok(flat(pat, src, mutable, span, rest))
+}
+
+/// One level of `destructure`: a flat pattern (names and `_`), so the tuple's parts move out
+/// (drop specialization handles flat patterns); a nested tuple gets a hidden name and its own
+/// `match` inside.
+fn flat(pat: &Pattern, src: &str, mutable: bool, span: Span, rest: Vec<Stmt>) -> Stmt {
+    let var = |n: &str| Expr { kind: ExprKind::Var(n.to_string()), span };
+    let Pattern::Ctor(c, subs, sp) = pat else { unreachable!("checked: a tuple pattern") };
+    let mut lets = Vec::new();
+    let mut inner: Vec<(&Pattern, String)> = Vec::new();
+    let flat_subs: Vec<Pattern> = subs
+        .iter()
+        .enumerate()
+        .map(|(i, q)| match q {
+            Pattern::Bind(n) => {
+                lets.push(Stmt::Let { name: n.clone(), mutable, ty: None, value: var(&format!("#{}", n)), span });
+                Pattern::Bind(format!("#{}", n))
+            }
+            Pattern::Ctor(..) => {
+                let h = format!("{}.{}", src, i);
+                inner.push((q, h.clone()));
+                Pattern::Bind(h)
+            }
+            _ => Pattern::Wildcard,
+        })
+        .collect();
+    let mut body = rest;
+    for (q, h) in inner.into_iter().rev() {
+        body = vec![flat(q, &h, mutable, span, body)];
+    }
+    lets.extend(body);
+    if lets.is_empty() {
+        lets.push(Stmt::Expr(Expr { kind: ExprKind::Unit, span }));
+    }
+    let arm = Arm { pattern: Pattern::Ctor(c.clone(), flat_subs, *sp), body: lets, span };
+    Stmt::Expr(Expr { kind: ExprKind::Match(Box::new(var(src)), vec![arm]), span })
+}
+
+/// `target = value` where target is `name` or `name[index]`.
+fn assignment(target: Expr, value: Expr, span: Span, aspan: Span) -> PResult<Stmt> {
+    let bad = || Err(Error::new(aspan, "can only assign to `name` or `name[index]`").kind("syntax error"));
+    match target.kind {
+        ExprKind::Var(name) => Ok(Stmt::Assign { target: name, index: None, value, span }),
+        ExprKind::Index(base, idx) => match base.kind {
+            ExprKind::Var(name) => Ok(Stmt::Assign { target: name, index: Some(*idx), value, span }),
+            _ => bad(),
+        },
+        _ => bad(),
     }
 }

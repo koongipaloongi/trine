@@ -74,12 +74,14 @@ name      = ident ('.' ident)?        -- `mod.Name` for an imported module's nam
 ### 2.2 Blocks and statements
 
 ```
-block     = expr                                   -- on the same line
+block     = expr | target '=' expr                 -- on the same line
+          | 'break' | 'continue' | 'return' expr?  -- on the same line too: `if x < 0: break`
           | NEWLINE INDENT stmt+ DEDENT
 stmt      = ('let' | 'var') ident (':' type)? '=' expr NEWLINE
+          | ('let' | 'var') tuplepat '=' expr NEWLINE   -- destructuring (§3.10)
           | target '=' expr NEWLINE               -- target: ident | ident '[' expr ']'
           | 'while' expr ':' block
-          | 'for' ident 'in' expr ':' block
+          | 'for' (ident | tuplepat) 'in' expr ':' block
           | 'return' expr? NEWLINE
           | 'break' NEWLINE                        -- only inside a loop (§4)
           | 'continue' NEWLINE
@@ -102,6 +104,7 @@ postfix   = primary ( '(' args? ')' | '[' expr ']' | '.' ident | '.' 'with' '(' 
 args      = expr (',' expr)* (',' ident ':' expr)* | ident ':' expr (',' ident ':' expr)*
 primary   = int | float | string | fstring | 'true' | 'false' | ident
           | '(' ')' | '(' expr ')'
+          | '(' expr (',' expr)+ ','? ')'          -- a tuple
           | '[' (expr (',' expr)*)? ']'
           | '{' (expr ':' expr (',' expr ':' expr)*)? '}'
           | 'fn' params '=>' expr                  -- lambda
@@ -109,6 +112,8 @@ primary   = int | float | string | fstring | 'true' | 'false' | ident
           | 'match' expr ':' NEWLINE INDENT (pattern '=>' (expr | block) NEWLINE?)+ DEDENT
 pattern   = '_' | '-'? int | string | 'true' | 'false' | ident
           | Name ('(' pattern (',' pattern)* (',' ident ':' pattern)* ')')?
+          | '(' pattern (',' pattern)+ ')'          -- a tuple
+tuplepat  = '(' tp (',' tp)+ ')'    tp = ident | '_' | tuplepat
 ```
 
 An identifier starting with an uppercase letter in a pattern is a constructor; lowercase binds.
@@ -125,7 +130,8 @@ whose body calls `#extern`; `yield e` becomes `#yield(e)`; trait methods get dis
 
 Base types `Int Float Bool Str Unit`; `List[a]`, `Map[k, v]`, `Set[a]`; function types
 `(a, b) -> c`; `Option[a]` (`Some(x)`, `None`) and `Result[a, e]` (`Ok(x)`, `Err(e)`) from the
-prelude; user types from `type`; capabilities `Sys`, `Dir`, `Py` (§3.6); generators `Gen[a]`.
+prelude; user types from `type`; tuples `(a, b, ...)` (§3.10); capabilities `Sys`, `Dir`, `Py`
+(§3.6); generators `Gen[a]`.
 There is no null, no subtyping and no implicit conversion (`float(i)`, `int(x)`, `str(x)`).
 
 ### 3.2 Inference
@@ -204,6 +210,19 @@ compared with `==`.
 
 `import "path.tr" as m` makes the module's `pub` names available as `m.name` (functions,
 types, constructors, traits). A module has no authority of its own. Import cycles are errors.
+
+### 3.10 Tuples
+
+`(e1, e2, ...)` (two or more elements) has type `(T1, T2, ...)`; the same syntax is the type
+in annotations (`fn f(p: (Int, Str)) -> (Int, Int)`); `(T)` is just `T` and `()` is `Unit`.
+A tuple is a data value like a one-constructor type: `==`, map keys and set elements work when
+its elements do, and `match` can take it apart (`(0, y) => ...`); a match on a tuple needs a
+catch-all arm unless one arm matches everything. It prints as it is written: `(1, "a")`.
+
+`let (a, (b, _)) = e` and `var (a, b) = e` bind each name to its part (`var` makes each one
+mutable); `for (k, v) in xs:` takes each element apart. Only names, `_` and nested tuples may
+appear there (other patterns could fail to match: use `match`). The parser rewrites them to one
+`let` per name.
 
 ## 4. Dynamic semantics
 

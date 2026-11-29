@@ -243,6 +243,7 @@ impl Value {
             Value::List(xs) => format!("[{}]", xs.iter().map(|x| x.repr()).collect::<Vec<_>>().join(", ")),
             // constructors from a module print without the module (`Circle`, not `geo.Circle`)
             Value::Ctor(n, _) if n.as_ref() == "#Task" => "<task>".into(),
+            Value::Ctor(n, xs) if n.starts_with("#T") => format!("({})", xs.iter().map(|x| x.repr()).collect::<Vec<_>>().join(", ")),
             Value::Ctor(n, xs) if xs.is_empty() => n.rsplit('.').next().unwrap_or(n).to_string(),
             Value::Ctor(n, xs) => format!("{}({})", n.rsplit('.').next().unwrap_or(n), xs.iter().map(|x| x.repr()).collect::<Vec<_>>().join(", ")),
             Value::CtorFn(n, _) | Value::Func(n) => format!("<fn {}>", n),

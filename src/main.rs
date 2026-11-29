@@ -864,14 +864,18 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Run on a thread with a large stack: the tree-walking interpreter recurses deeply.
     let t0 = std::time::Instant::now();
-    let handle = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(move || {
+    let run = move || {
         let r = real_main(args);
         if std::env::var_os("TRINE_REPORT_STEPS").is_some() && sysio::grants().max_steps.is_some() {
             eprintln!("steps: {}", interp::steps());
         }
         r
-    }).expect("spawn");
-    let r = handle.join();
+    };
+    // WebAssembly (the playground) has no threads: its stack is set at link time instead
+    #[cfg(target_family = "wasm")]
+    let r: std::thread::Result<Result<(), String>> = Ok(run());
+    #[cfg(not(target_family = "wasm"))]
+    let r = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(run).expect("spawn").join();
     if std::env::var_os("TRINE_PROFILE_COMPILE").is_some() {
         eprintln!("compile profile: {} type check(s), {:.1} ms total", types::CHECKS.load(std::sync::atomic::Ordering::Relaxed), t0.elapsed().as_secs_f64() * 1e3);
     }

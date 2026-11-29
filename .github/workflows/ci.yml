@@ -57,3 +57,24 @@ jobs:
               ./target/release/trine build "$f" --target "$t" -o "/tmp/x-$t-$(basename "$f" .tr)" || exit 1
             done
           done
+  playground:
+    # the compiler itself as WebAssembly (the browser playground's engine): every example on its
+    # interpreter and VM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install wasmtime
+      - run: rustup target add wasm32-wasip1
+      - name: Build trine.wasm
+        run: cargo build --release --target wasm32-wasip1
+        env:
+          RUSTFLAGS: "-C link-arg=-zstack-size=268435456"
+      - run: ls -la target/wasm32-wasip1/release/trine.wasm
+      - run: python tools/playground_check.py target/wasm32-wasip1/release/trine.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trine-wasm
+          path: target/wasm32-wasip1/release/trine.wasm

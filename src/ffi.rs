@@ -115,6 +115,17 @@ pub fn c_name(symbol: &str) -> String {
     symbol.to_string()
 }
 
+/// WebAssembly (the playground): no C library to call into.
+#[cfg(not(any(unix, windows)))]
+pub fn lookup(_symbol: &str) -> Option<usize> {
+    None
+}
+
+#[cfg(not(any(unix, windows)))]
+unsafe fn raw_call(_addr: usize, _args: &[Num], _float_ret: bool) -> (i64, f64) {
+    (0, 0.0)
+}
+
 /// The address of a C function in the running process (libc, libm), if there is one.
 #[cfg(unix)]
 pub fn lookup(symbol: &str) -> Option<usize> {
@@ -175,9 +186,9 @@ pub enum Num {
     Unit,
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 type IntFn = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64) -> i64;
-#[cfg(not(windows))]
+#[cfg(unix)]
 type FloatFn = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64) -> f64;
 
 /// Call the C function described by `sig` (already checked by the parser) with `args`.
@@ -198,7 +209,7 @@ pub fn call(sig: &str, args: &[Num]) -> Result<Num, String> {
 
 /// The integer and floating-point results of calling `addr` (only the one the signature names
 /// is meaningful).
-#[cfg(not(windows))]
+#[cfg(unix)]
 unsafe fn raw_call(addr: usize, args: &[Num], float_ret: bool) -> (i64, f64) {
     let (mut is, mut fs) = ([0i64; MAX_ARGS], [0f64; MAX_ARGS]);
     let (mut ni, mut nf) = (0, 0);

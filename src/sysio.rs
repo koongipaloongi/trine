@@ -556,6 +556,27 @@ fn open_nofollow(p: &Path, write: bool) -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// WebAssembly (WASI): the host's preopened directories confine the program; links are refused
+/// by looking first.
+#[cfg(not(any(unix, windows)))]
+fn open_nofollow(p: &Path, write: bool) -> std::io::Result<std::fs::File> {
+    if std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "symbolic link"));
+    }
+    let mut o = std::fs::OpenOptions::new();
+    if write {
+        o.write(true).create(true).truncate(true);
+    } else {
+        o.read(true);
+    }
+    o.open(p)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn name_bytes(n: &std::ffi::OsStr) -> Vec<u8> {
+    n.to_string_lossy().into_owned().into_bytes()
+}
+
 /// A directory entry's name as bytes (UTF-8 on Windows, where names are UTF-16).
 #[cfg(unix)]
 fn name_bytes(n: &std::ffi::OsStr) -> Vec<u8> {

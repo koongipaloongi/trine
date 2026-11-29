@@ -6,7 +6,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 concurrency:
@@ -22,8 +22,17 @@ jobs:
         env:
           RUSTFLAGS: "-C link-arg=-zstack-size=268435456"
       - run: python3 tools/playground_site.py target/wasm32-wasip1/release/trine.wasm _site
+      - name: Keep the built site on the playground-site branch
+        run: |
+          cd _site
+          git init -q -b playground-site
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "playground site for ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}" playground-site
       - uses: actions/upload-pages-artifact@v3
   deploy:
+    # GitHub Pages serves private repositories only on paid plans
+    if: ${{ !github.event.repository.private }}
     needs: build
     runs-on: ubuntu-latest
     environment:

@@ -112,6 +112,9 @@ pub enum Stmt {
     While { cond: Expr, body: Block, span: Span },
     For { var: String, iter: Expr, body: Block, span: Span },
     Return { value: Option<Expr>, span: Span },
+    /// `break` / `continue`: the innermost enclosing `while` or `for` of the same function
+    Break { span: Span },
+    Continue { span: Span },
     Expr(Expr),
 }
 

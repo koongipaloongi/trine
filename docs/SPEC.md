@@ -25,8 +25,8 @@ fstring  = 'f"' (char | escape | '{{' | '}}' | '{' expr (':.' digit+)? '}')* '"'
 ident    = (letter | '_') (letter | digit | '_')*
 ```
 
-Keywords: `fn let var if elif else while for in return match type trait impl where true false
-and or not`, and `_`. Contextual words (identifiers except in these positions): `import`,
+Keywords: `fn let var if elif else while for in return break continue match type trait impl
+where true false and or not`, and `_`. Contextual words (identifiers except in these positions): `import`,
 `as`, `pub`, `const`, `extern`, `yields`, `yield`, `with`.
 
 Operators and punctuation: `( ) [ ] { } , : -> => = == != < <= > >= + - * / % | . ?`.
@@ -81,6 +81,8 @@ stmt      = ('let' | 'var') ident (':' type)? '=' expr NEWLINE
           | 'while' expr ':' block
           | 'for' ident 'in' expr ':' block
           | 'return' expr? NEWLINE
+          | 'break' NEWLINE                        -- only inside a loop (§4)
+          | 'continue' NEWLINE
           | 'yield' expr NEWLINE                  -- only in a generator (§3.7)
           | expr NEWLINE
 ```
@@ -177,7 +179,9 @@ accepts `Gen[T]` with `x : T`.
 Dynamically: calling a generator runs nothing and returns the generator value (one step, as a
 call). `for x in g` runs `g`'s body from the start; each `yield v` runs the loop body with
 `x = v` (one step), then the generator continues. A `return` in the loop body leaves the loop's
-function; a `return` in the generator ends the loop. Generators can't be compared with `==`.
+function; a `return` in the generator ends the loop. A `continue` in the loop body ends that
+round (the generator goes on to its next `yield`); a `break` stops the generator there, and
+the program carries on after the loop. Generators can't be compared with `==`.
 
 ### 3.8 Tasks
 
@@ -212,6 +216,11 @@ types, constructors, traits). A module has no authority of its own. Import cycle
 - `print(x)` writes `str(x)` and a newline. Strings are sequences of Unicode characters:
   `len(s)` counts characters, `s[i]` is a one-character string.
 - Maps and sets iterate in insertion order. `for` over a Map yields its keys.
+- `break` leaves the innermost `while` or `for` around it; `continue` goes on to its next round
+  (the next test of a `while`, the next element of a `for`). Both must be inside a loop of the
+  same function: a lambda's body is a function of its own. Like `return`, they produce no
+  value, so `let x = if c: break else: 1` is fine. After a `break`, a `for` loop does not make
+  its final "no more elements" test (one step fewer than a loop that runs out).
 - A program's observable behavior (output, errors, exit status) is the same on every engine:
   the interpreter, the VM and native code (the conformance suite enforces this).
 - Resource limits (`--max-steps`, `--max-mem`, `--max-time`, `--max-output`) stop a run with

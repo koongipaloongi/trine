@@ -261,6 +261,8 @@ struct Checker {
     ret_stack: Vec<Type>,
     /// what `yield` may produce here: the enclosing generator's `yields T` (None: not a generator)
     yield_stack: Vec<Option<Type>>,
+    /// enclosing loops per function or lambda body, innermost last (`break` / `continue` need one)
+    loop_depth: Vec<usize>,
     // raw types recorded during inference; resolved into `TypeInfo` at the end
     rec_exprs: Vec<(usize, Type)>,
     /// scoped tasks (28b): set once the program calls `spawn`; then every expression's type with
@@ -737,7 +739,10 @@ impl Checker {
             Stmt::While { cond, body, .. } => {
                 let c = self.expr(cond)?;
                 self.unify(&c, &con("Bool"), cond.span)?;
-                self.block(body)?;
+                *self.loop_depth.last_mut().unwrap() += 1;
+                let r = self.block(body);
+                *self.loop_depth.last_mut().unwrap() -= 1;
+                r?;
                 Ok(con("Unit"))
             }
             Stmt::For { var, iter, body, span } => {
@@ -752,9 +757,21 @@ impl Checker {
                 }
                 self.scopes.push(HashMap::new());
                 self.bind(var, elem, false);
-                self.block(body)?;
+                *self.loop_depth.last_mut().unwrap() += 1;
+                let r = self.block(body);
+                *self.loop_depth.last_mut().unwrap() -= 1;
+                r?;
                 self.scopes.pop();
                 Ok(con("Unit"))
+            }
+            Stmt::Break { span } | Stmt::Continue { span } => {
+                if self.loop_depth.last().copied().unwrap_or(0) == 0 {
+                    let w = if matches!(s, Stmt::Break { .. }) { "break" } else { "continue" };
+                    let why = if self.lambda_floor.is_empty() { "" } else { " (a lambda's body is a function of its own)" };
+                    return Err(terr(*span, format!("`{}` outside a loop{}", w, why)));
+                }
+                // like `return`, it produces no value where it stands
+                Ok(self.fresh())
             }
             Stmt::Return { value, span } => {
                 let ret = match self.ret_stack.last() {
@@ -1049,7 +1066,10 @@ impl Checker {
                 let ret = self.fresh();
                 self.ret_stack.push(ret.clone());
                 self.yield_stack.push(None);
-                let bt = self.expr(body)?;
+                self.loop_depth.push(0);
+                let bt = self.expr(body);
+                self.loop_depth.pop();
+                let bt = bt?;
                 self.yield_stack.pop();
                 self.ret_stack.pop();
                 self.unify(&bt, &ret, body.span)?;
@@ -1506,7 +1526,10 @@ impl Checker {
         self.unify(&func(pts, sig_ret), self_ty, f.span)?;
         self.ret_stack.push(ret.clone());
         self.yield_stack.push(yt);
-        let bt = self.block(&f.body)?;
+        self.loop_depth.push(0);
+        let bt = self.block(&f.body);
+        self.loop_depth.pop();
+        let bt = bt?;
         self.yield_stack.pop();
         let at = f.body.last().map_or(f.span, stmt_span);
         self.unify(&bt, &ret, at)
@@ -1539,7 +1562,7 @@ fn subst(t: &Type, m: &HashMap<u32, Type>) -> Type {
 
 pub fn stmt_span(s: &Stmt) -> Span {
     match s {
-        Stmt::Let { span, .. } | Stmt::Assign { span, .. } | Stmt::While { span, .. } | Stmt::For { span, .. } | Stmt::Return { span, .. } => *span,
+        Stmt::Let { span, .. } | Stmt::Assign { span, .. } | Stmt::While { span, .. } | Stmt::For { span, .. } | Stmt::Return { span, .. } | Stmt::Break { span } | Stmt::Continue { span } => *span,
         Stmt::Expr(e) => e.span,
     }
 }
@@ -1578,6 +1601,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
         rec_index: vec![],
         ret_stack: vec![],
         yield_stack: vec![],
+        loop_depth: vec![0],
         rec_exprs: vec![],
         uses_spawn,
         task_exprs: vec![],
@@ -2085,6 +2109,7 @@ fn mentions(prog: &Program, n: &str) -> bool {
             Stmt::While { cond, body, .. } => e(cond, n) || bl(body, n),
             Stmt::For { iter, body, .. } => e(iter, n) || bl(body, n),
             Stmt::Return { value, .. } => value.as_ref().map_or(false, |v| e(v, n)),
+            Stmt::Break { .. } | Stmt::Continue { .. } => false,
             Stmt::Expr(x) => e(x, n),
         })
     }

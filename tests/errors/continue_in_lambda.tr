@@ -1,0 +1,7 @@
+fn main():
+  for i in range(3):
+    let f = fn(x) => match x:
+      0 =>
+        continue
+      _ => x
+    print(f(i))

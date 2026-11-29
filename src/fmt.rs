@@ -25,7 +25,7 @@ enum R {
     Question,
 }
 
-const KEYWORDS: &[&str] = &["fn", "let", "var", "if", "elif", "else", "while", "for", "in", "return", "match", "type", "trait", "impl", "where", "and", "or", "not"];
+const KEYWORDS: &[&str] = &["fn", "let", "var", "if", "elif", "else", "while", "for", "in", "return", "break", "continue", "match", "type", "trait", "impl", "where", "and", "or", "not"];
 
 /// Raw tokens of one line and its trailing comment (with its column).
 fn split(line: &str) -> (Vec<R>, Option<(usize, String)>) {

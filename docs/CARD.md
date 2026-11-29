@@ -40,7 +40,8 @@ fn main():
 - `if` and `match` are expressions: `let y = if x > 0: 1 else: 2`. The last expression of a
   function is its result (`return x` also works).
 - `match` must cover every case (or use `_`). No `null`: use `Option` (`Some(x)` / `None`).
-- Loops: `for x in xs`, `for i in range(n)`, `for i in range(a, b)`, `while cond`. No `break`.
+- Loops: `for x in xs`, `for i in range(n)`, `for i in range(a, b)`, `while cond`. `break`
+  leaves the innermost loop, `continue` skips to its next round (also in loops over generators).
 - Generators: `fn evens(n) yields Int:` with `yield i`; the type is `(Int) -> Gen[Int]`, consumed
   lazily by `for x in evens(10)` (compiled to a plain loop when it can be). A function that just
   loops over its parameter takes any iterable: `total : (a) -> Int where a: Iter[Int]` accepts a

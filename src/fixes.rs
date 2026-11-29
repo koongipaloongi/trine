@@ -37,6 +37,7 @@ pub fn code(e: &Error) -> &'static str {
     let m = e.msg.as_str();
     let table: &[(&str, &str)] = &[
         ("is only allowed in a generator", "yield-outside-generator"),
+        ("outside a loop", "outside-loop"),
         ("can't return a value: its values come from `yield`", "generator-returns"),
         ("is never used", "unused-variable"),
         ("is never reassigned", "var-never-reassigned"),

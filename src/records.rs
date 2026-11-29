@@ -46,6 +46,7 @@ fn walk_block(b: &mut Block, f: &mut dyn FnMut(&mut Expr) -> Result<(), Error>, 
                     walk(v, f, p)?;
                 }
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Expr(e) => walk(e, f, p)?,
         }
     }
@@ -252,6 +253,8 @@ impl De<'_> {
                     Stmt::For { var: var.clone(), iter: it, body: self.block(body), span: *span }
                 }
                 Stmt::Return { value, span } => Stmt::Return { value: value.as_ref().map(|v| self.expr(v)), span: *span },
+                Stmt::Break { span } => Stmt::Break { span: *span },
+                Stmt::Continue { span } => Stmt::Continue { span: *span },
                 Stmt::Expr(e) => Stmt::Expr(self.expr(e)),
             })
             .collect()

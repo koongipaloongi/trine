@@ -207,6 +207,7 @@ fn first_grid(b: &Block) -> Option<&Expr> {
         Stmt::While { cond, body, .. } => in_expr(cond).or_else(|| first_grid(body)),
         Stmt::For { iter, body, .. } => in_expr(iter).or_else(|| first_grid(body)),
         Stmt::Return { value, .. } => value.as_ref().and_then(in_expr),
+        Stmt::Break { .. } | Stmt::Continue { .. } => None,
         Stmt::Expr(e) => in_expr(e),
     })
 }

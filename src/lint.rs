@@ -87,6 +87,7 @@ impl W {
                     self.expr(v);
                 }
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Expr(e) => self.expr(e),
         }
     }

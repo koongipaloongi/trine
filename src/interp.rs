@@ -261,6 +261,13 @@ impl Value {
 pub enum Ctrl {
     Return(Value),
     Err(Error),
+    /// `break` / `continue`, on their way to the innermost loop (the checker keeps them inside
+    /// a loop of the same function or lambda)
+    Break,
+    Continue,
+    /// a `break` that left a loop body over a generator: it unwinds through the generator's own
+    /// body (whose loops let it pass) to the `for` loop with this handler id
+    Stop(usize),
 }
 
 impl From<Ctrl> for Error {
@@ -268,6 +275,7 @@ impl From<Ctrl> for Error {
         match c {
             Ctrl::Err(e) => e,
             Ctrl::Return(_) => Error::new(Span::default(), "unexpected return"),
+            Ctrl::Break | Ctrl::Continue | Ctrl::Stop(_) => Error::new(Span::default(), "internal error: `break` or `continue` outside a loop"),
         }
     }
 }
@@ -326,8 +334,8 @@ impl Interp {
         let args = if main.params.is_empty() { vec![] } else { vec![crate::sysio::sys()] };
         match self.call_fn(&main, args, main.span) {
             Ok(_) => Ok(()),
-            Err(Ctrl::Err(e)) => Err(e),
             Err(Ctrl::Return(_)) => Ok(()),
+            Err(c) => Err(c.into()),
         }
     }
 
@@ -336,8 +344,8 @@ impl Interp {
         self.scopes = vec![HashMap::new()];
         match self.expr(e) {
             Ok(v) => Ok(v),
-            Err(Ctrl::Err(e)) => Err(e),
             Err(Ctrl::Return(v)) => Ok(v),
+            Err(c) => Err(c.into()),
         }
     }
 
@@ -440,7 +448,8 @@ impl Interp {
     /// the generator's state. There is no `break`, so the only early exits are errors (which
     /// just propagate) and a `return` in the loop body, which unwinds through the generator's
     /// body tagged with this loop's id (`escaping`) and becomes the enclosing function's return.
-    fn run_gen(&mut self, g: &Rc<(Rc<FnDef>, Vec<Value>)>, var: &str, body: &Block, span: Span) -> R<()> {
+    /// `Ok(true)`: a `break` in the loop body stopped it (no final "no more elements" step).
+    fn run_gen(&mut self, g: &Rc<(Rc<FnDef>, Vec<Value>)>, var: &str, body: &Block, span: Span) -> R<bool> {
         let (f, args) = (&g.0, &g.1);
         self.depth += 1;
         if self.depth > MAX_DEPTH {
@@ -459,7 +468,8 @@ impl Interp {
         self.scopes = h.scopes;
         self.depth -= 1;
         match r {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(false),
+            Err(Ctrl::Stop(i)) if i == id => Ok(true),
             Err(Ctrl::Return(v)) if self.escaping == Some(id) => {
                 self.escaping = None;
                 Err(Ctrl::Return(v))
@@ -467,7 +477,7 @@ impl Interp {
             // unwinding to an outer loop
             Err(Ctrl::Return(v)) if self.escaping.is_some() => Err(Ctrl::Return(v)),
             // the generator's own `return`: it is finished
-            Err(Ctrl::Return(_)) => Ok(()),
+            Err(Ctrl::Return(_)) => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -485,7 +495,9 @@ impl Interp {
         let id = h.id;
         self.handlers.push(h);
         match r {
-            Ok(_) => Ok(()),
+            // `continue`: this element is done
+            Ok(_) | Err(Ctrl::Continue) => Ok(()),
+            Err(Ctrl::Break) => Err(Ctrl::Stop(id)),
             Err(Ctrl::Return(v)) => {
                 if self.escaping.is_none() {
                     self.escaping = Some(id);
@@ -611,9 +623,11 @@ impl Interp {
                     // count as compiled loops
                     tick(cond.span)?;
                     match self.expr(cond)? {
-                        Value::Bool(true) => {
-                            self.block(body)?;
-                        }
+                        Value::Bool(true) => match self.block(body) {
+                            Ok(_) | Err(Ctrl::Continue) => {}
+                            Err(Ctrl::Break) => break,
+                            Err(e) => return Err(e),
+                        },
                         Value::Bool(false) => break,
                         _ => return Err(rt(cond.span, "condition must be a Bool")),
                     }
@@ -624,8 +638,9 @@ impl Interp {
                 let xs = match self.expr(iter)? {
                     Value::List(xs) => xs,
                     Value::Gen(g) => {
-                        self.run_gen(&g, var, body, iter.span)?;
-                        tick(iter.span)?;
+                        if !self.run_gen(&g, var, body, iter.span)? {
+                            tick(iter.span)?;
+                        }
                         return Ok(Value::Unit);
                     }
                     // a generic loop (`Iter`) over a Map or a Set: what the checker's rewrite to
@@ -642,11 +657,18 @@ impl Interp {
                     self.scopes.push(HashMap::from([(var.clone(), x.clone())]));
                     let r = self.block(body);
                     self.scopes.pop();
-                    r?;
+                    match r {
+                        Ok(_) | Err(Ctrl::Continue) => {}
+                        // no final "no more elements" test after a `break`
+                        Err(Ctrl::Break) => return Ok(Value::Unit),
+                        Err(e) => return Err(e),
+                    }
                 }
                 tick(iter.span)?;
                 Ok(Value::Unit)
             }
+            Stmt::Break { .. } => Err(Ctrl::Break),
+            Stmt::Continue { .. } => Err(Ctrl::Continue),
             Stmt::Return { value, .. } => {
                 let v = match value {
                     Some(e) => self.expr(e)?,

@@ -72,6 +72,7 @@ An error:
 | `not-a-key` | Float or function as a map key or set element | needs a decision |
 | `not-comparable` | `<` on lists or records | needs a decision |
 | `bad-in` | `in` on a non-collection | needs a decision |
+| `outside-loop` | `break` / `continue` not inside a loop of the same function (a lambda's body is its own) | needs a decision |
 | `index-out-of-bounds`, `overflow`, `missing-key`, `todo`, `permission`, `no-main` | runtime | needs a decision |
 | `syntax`, `error`, `runtime` | everything else | needs a decision |
 | `var-never-reassigned` (warning, `trine lint`) | a `var` nobody assigns | certain: `let` |

@@ -587,6 +587,9 @@ struct An<'a> {
     violations: Refinements,
     marking: bool,
     dry: usize, // > 0 while inside a Houdini trial run
+    /// the states at each `continue` of the loops being run, innermost last: like the end of the
+    /// body, each goes back to the loop's head, so a loop invariant must hold there too
+    conts: Vec<Vec<State>>,
     verdict: HashMap<usize, bool>, // op address -> proven on every visit
     smt: Option<Vec<String>>,
     params: Vec<Sym>,
@@ -1335,6 +1338,12 @@ impl<'a> An<'a> {
                     breaks.push(st);
                     return None;
                 }
+                Op::Continue => {
+                    if let Some(c) = self.conts.last_mut() {
+                        c.push(st);
+                    }
+                    return None;
+                }
                 Op::If { cond, then, els } => {
                     let c = match self.get(&mut st, cond.slot) {
                         SV::Bool(f) => f,
@@ -1484,7 +1493,12 @@ impl<'a> An<'a> {
             let mut s0 = head.clone();
             s0.facts.extend(cands.iter().cloned());
             let mut brk = Vec::new();
+            self.conts.push(Vec::new());
             let end = self.exec(body, s0, &mut brk);
+            // the back edges: the end of the body and every `continue`
+            let mut backs: Vec<State> = self.conts.pop().unwrap_or_default();
+            backs.extend(end);
+            let end = self.join_all(backs);
             let before = cands.len();
             if let Some(mut end) = end {
                 let mut m = HashMap::new();
@@ -1528,7 +1542,9 @@ impl<'a> An<'a> {
         let mut s0 = head;
         s0.facts.extend(cands);
         let mut brk = Vec::new();
+        self.conts.push(Vec::new());
         let _ = self.exec(body, s0, &mut brk);
+        self.conts.pop();
         self.join_all(brk)
     }
 }
@@ -1745,6 +1761,7 @@ fn analyze_fn(prog: &IrProgram, refs: &Refinements, fi: usize, marking: bool, sm
         violations: Refinements::default(),
         marking,
         dry: 0,
+        conts: vec![],
         verdict: HashMap::new(),
         smt: if smt { Some(Vec::new()) } else { None },
         params: Vec::new(),

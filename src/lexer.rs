@@ -19,7 +19,7 @@ pub enum Tok {
     FStr(Vec<FPart>),
     Ident(String),
     // keywords
-    Fn, Let, Var, If, Elif, Else, While, For, In, Return, Match, Type, True, False, And, Or, Not, Trait, Impl, Where,
+    Fn, Let, Var, If, Elif, Else, While, For, In, Return, Break, Continue, Match, Type, True, False, And, Or, Not, Trait, Impl, Where,
     // symbols
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Arrow, FatArrow, Assign,
     EqEq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent, Pipe, Underscore, Question, Dot,
@@ -211,6 +211,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                     "for" => Tok::For,
                     "in" => Tok::In,
                     "return" => Tok::Return,
+                    "break" => Tok::Break,
+                    "continue" => Tok::Continue,
                     "match" => Tok::Match,
                     "type" => Tok::Type,
                     "trait" => Tok::Trait,

@@ -90,6 +90,8 @@ pub enum Op {
     If { cond: Arg, then: Vec<Op>, els: Vec<Op> },
     Loop { body: Vec<Op> },
     Break,
+    /// back to the top of the innermost loop (M1 `continue`)
+    Continue,
     Match { scrut: Arg, arms: Vec<(Pat, Vec<Op>)>, sp: Span },
     Ret { val: Arg },
     Drop { slot: Slot },
@@ -153,6 +155,22 @@ struct Lower<'a> {
     inline_gens: &'a HashMap<String, &'a FnDef>,
     /// loops whose generator is being inlined, innermost last: where `yield` sends values
     inlining: Vec<Inline>,
+    /// the loops `break` / `continue` can reach here, innermost last (see `Target`)
+    loops: Vec<Target>,
+}
+
+/// How `break` and `continue` reach a loop (M1). The checker keeps them inside a loop of the same
+/// function, so the innermost entry is theirs.
+#[derive(Clone)]
+enum Target {
+    /// an IR `Loop` directly around the code: `Break` / `Continue`
+    Plain,
+    /// the body of a loop over an inlined generator, at one `yield`: the body runs in a loop
+    /// that runs once, so `continue` is its `Break`. (A body with `break` isn't inlined.)
+    InlineYield,
+    /// the body of a general loop over a generator, a function of its own (see RetMode): both
+    /// return the state; `break` with `done` and `broke` set
+    Body { written: Vec<String> },
 }
 
 /// A `for` loop whose generator's body is being lowered in place (20c).
@@ -181,8 +199,40 @@ enum RetMode {
     Normal,
     /// in a generator's driver: `return` ends the generator, handing back `#st`
     Gen,
-    /// in a loop body over a generator: `return` hands back `[true, value, assigned...]`
-    Body { written: Vec<String> },
+    /// in a loop body over a generator: `return` hands back `[true, value, (broke,) assigned...]`
+    /// (`brk`: the body has a `break`, so the state has a `broke` entry)
+    Body { written: Vec<String>, brk: bool },
+}
+
+/// Does a `break` in `b` leave this loop (not a nested one)?
+fn breaks_out(b: &Block) -> bool {
+    fn e(x: &Expr) -> bool {
+        match &x.kind {
+            ExprKind::If(br, els) => br.iter().any(|(c, b)| e(c) || breaks_out(b)) || els.as_ref().map_or(false, breaks_out),
+            ExprKind::Match(s, arms) => e(s) || arms.iter().any(|a| breaks_out(&a.body)),
+            ExprKind::Call(f, args) => e(f) || args.iter().any(e),
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => e(a) || e(b),
+            ExprKind::Unary(_, a) | ExprKind::Try(a) => e(a),
+            ExprKind::List(xs) => xs.iter().any(e),
+            ExprKind::Map(ps) => ps.iter().any(|(k, v)| e(k) || e(v)),
+            ExprKind::Field(a, _) => e(a),
+            ExprKind::With(a, fs) => e(a) || fs.iter().any(|(_, y)| e(y)),
+            ExprKind::CallNamed(f, xs) => e(f) || xs.iter().any(|(_, y)| e(y)),
+            // a lambda's body can't break out (the checker); the rest hold no statements
+            ExprKind::Lambda(..) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Var(_) => false,
+        }
+    }
+    b.iter().any(|s| match s {
+        Stmt::Break { .. } => true,
+        // a nested loop's own `break`s are its own; its test and iterable aren't
+        Stmt::While { cond, .. } => e(cond),
+        Stmt::For { iter, .. } => e(iter),
+        Stmt::Let { value, .. } => e(value),
+        Stmt::Assign { value, index, .. } => e(value) || index.as_ref().map_or(false, e),
+        Stmt::Return { value, .. } => value.as_ref().map_or(false, e),
+        Stmt::Continue { .. } => false,
+        Stmt::Expr(x) => e(x),
+    })
 }
 
 fn builtin_static(n: &str) -> Option<&'static str> {
@@ -209,6 +259,7 @@ fn assigns_to(b: &Block, name: &str) -> bool {
         Stmt::For { iter, body, .. } => e(iter, name) || assigns_to(body, name),
         Stmt::Let { value, .. } => e(value, name),
         Stmt::Return { value, .. } => value.as_ref().map_or(false, |v| e(v, name)),
+        Stmt::Break { .. } | Stmt::Continue { .. } => false,
         Stmt::Expr(x) => e(x, name),
     })
 }
@@ -317,7 +368,9 @@ impl<'a> Lower<'a> {
                     lb.push(Op::Bin { dst: t, op: BinOp::Ge, a: bor(z), b: bor(z), sp: cond.span, checked: true });
                 }
                 lb.push(Op::If { cond: bor(c), then: vec![], els: vec![Op::Break] });
+                self.loops.push(Target::Plain);
                 self.block(body, &mut lb);
+                self.loops.pop();
                 out.push(Op::Loop { body: lb });
                 None
             }
@@ -368,8 +421,8 @@ impl<'a> Lower<'a> {
                             let x = self.bind(var);
                             self.set_ty(x, Repr::Int);
                             lb.push(Op::Mov { dst: x, src: own(i) });
-                            self.block(body, &mut lb);
-                            self.scopes.pop();
+                            // the counter moves on before the body, so `continue` is a jump to the
+                            // top (i < end here, so i + 1 can't overflow)
                             let one = self.temp();
                             self.set_ty(one, Repr::Int);
                             lb.push(Op::Lit { dst: one, lit: Lit::Int(1) });
@@ -377,6 +430,10 @@ impl<'a> Lower<'a> {
                             self.set_ty(next, Repr::Int);
                             lb.push(Op::Bin { dst: next, op: BinOp::Add, a: bor(i), b: bor(one), sp: *span, checked: true });
                             lb.push(Op::Mov { dst: i, src: own(next) });
+                            self.loops.push(Target::Plain);
+                            self.block(body, &mut lb);
+                            self.loops.pop();
+                            self.scopes.pop();
                             out.push(Op::Loop { body: lb });
                             return None;
                         }
@@ -414,6 +471,25 @@ impl<'a> Lower<'a> {
                 self.lower_return(v, out);
                 None
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {
+                let brk = matches!(s, Stmt::Break { .. });
+                match self.loops.last().cloned().expect("checked: break/continue inside a loop") {
+                    Target::Plain => out.push(if brk { Op::Break } else { Op::Continue }),
+                    Target::InlineYield => {
+                        assert!(!brk, "a loop body with `break` isn't inlined");
+                        out.push(Op::Break);
+                    }
+                    Target::Body { written } => {
+                        // the body ends here: hand back the state (`break`: done, and broke; the
+                        // state has a `broke` entry only when the body has a `break`)
+                        let has_broke = matches!(self.ret_mode, RetMode::Body { brk: true, .. });
+                        let u = self.lit(Lit::Unit, out);
+                        let t = self.state_update(brk, u, &written, has_broke.then_some(brk), out);
+                        out.push(Op::Ret { val: own(t) });
+                    }
+                }
+                None
+            }
             Stmt::Expr(e) => Some(self.expr(e, out)),
         }
     }
@@ -438,8 +514,7 @@ impl<'a> Lower<'a> {
                 let r = self.ty_of(|t| t.binds.get(&addr(s)).copied(), s);
                 self.set_ty(x, r);
                 lb.push(Op::Index { dst: x, base: bor(list), idx: bor(i), sp: span, borrow: false, checked: true, take: false, obj: false });
-                self.block(body, &mut lb);
-                self.scopes.pop();
+                // the index moves on before the body, so `continue` is a jump to the top
                 let one = self.temp();
                 self.set_ty(one, Repr::Int);
                 lb.push(Op::Lit { dst: one, lit: Lit::Int(1) });
@@ -447,6 +522,10 @@ impl<'a> Lower<'a> {
                 self.set_ty(next, Repr::Int);
                 lb.push(Op::Bin { dst: next, op: BinOp::Add, a: bor(i), b: bor(one), sp: span, checked: true });
                 lb.push(Op::Mov { dst: i, src: own(next) });
+                self.loops.push(Target::Plain);
+                self.block(body, &mut lb);
+                self.loops.pop();
+                self.scopes.pop();
                 out.push(Op::Loop { body: lb });
             }
         }
@@ -745,6 +824,7 @@ impl<'a> Lower<'a> {
                     ret_mode: RetMode::Normal,
                     inline_gens: self.inline_gens,
                     inlining: vec![],
+                    loops: vec![],
                 };
                 for (k, (n, _)) in caps.iter().enumerate() {
                     let b = inner.bind(n);
@@ -815,16 +895,17 @@ impl<'a> Lower<'a> {
                 let st = self.lookup("#st").expect("generator state");
                 out.push(Op::Ret { val: own(st) });
             }
-            RetMode::Body { written } => {
-                let t = self.state_update(true, v, &written, out);
+            RetMode::Body { written, brk } => {
+                let t = self.state_update(true, v, &written, brk.then_some(false), out);
                 out.push(Op::Ret { val: own(t) });
             }
         }
     }
 
-    /// the incoming state, updated: `[done, value, assigned variables...]` (in place: the state
-    /// list is always unique, so a yield allocates nothing)
-    fn state_update(&mut self, done: bool, v: Slot, written: &[String], out: &mut Vec<Op>) -> Slot {
+    /// the incoming state, updated: `[done, value, (broke,) assigned variables...]` (in place:
+    /// the state list is always unique, so a yield allocates nothing). `broke` is there when the
+    /// loop body has a `break`.
+    fn state_update(&mut self, done: bool, v: Slot, written: &[String], broke: Option<bool>, out: &mut Vec<Op>) -> Slot {
         let st = self.lookup("#state").expect("loop state");
         let d = self.lit(Lit::Bool(done), out);
         let put = |me: &mut Self, k: i64, x: Slot, out: &mut Vec<Op>| {
@@ -833,9 +914,14 @@ impl<'a> Lower<'a> {
         };
         put(self, 0, d, out);
         put(self, 1, v, out);
+        if let Some(b) = broke {
+            let bv = self.lit(Lit::Bool(b), out);
+            put(self, 2, bv, out);
+        }
+        let base = if broke.is_some() { 3 } else { 2 };
         for (k, w) in written.iter().enumerate() {
             let x = self.lookup(w).expect("loop state variable");
-            put(self, 2 + k as i64, x, out);
+            put(self, base + k as i64, x, out);
         }
         st
     }
@@ -905,7 +991,9 @@ impl<'a> Lower<'a> {
         lb.push(Op::Mov { dst: x, src: own(v) });
         // SAFETY: see `Inline::body`
         let body: &Block = unsafe { &*h.body };
+        self.loops.push(Target::InlineYield);
         self.block(body, &mut lb);
+        self.loops.pop();
         self.scopes.pop();
         lb.push(Op::Break);
         out.push(Op::Loop { body: lb });
@@ -918,7 +1006,8 @@ impl<'a> Lower<'a> {
         if let ExprKind::Call(f, args) = &iter.kind {
             if let ExprKind::Var(n) = &f.kind {
                 if self.lookup(n).is_none() {
-                    if let Some(g) = self.inline_gens.get(n).copied() {
+                    // (a body that can `break` stops the generator: the general loop does that)
+                    if let Some(g) = self.inline_gens.get(n).copied().filter(|_| !breaks_out(body)) {
                         return self.for_gen_inline(s, var, g, args, iter, body, out);
                     }
                 }
@@ -934,6 +1023,9 @@ impl<'a> Lower<'a> {
         let written: Vec<(String, Slot)> = assigned.iter().filter_map(|n| self.lookup(n).map(|x| (n.clone(), x))).collect();
         let caps: Vec<(String, Slot)> = free.iter().filter(|n| !assigned.contains(*n)).filter_map(|n| self.lookup(n).map(|x| (n.clone(), x))).collect();
         let names: Vec<String> = written.iter().map(|(n, _)| n.clone()).collect();
+        // a body that can `break` has a `broke` entry in the state (see RetMode::Body)
+        let brk = breaks_out(body);
+        let base = if brk { 3 } else { 2 };
         // the body as a function: (captures..., state, x) -> state
         let idx = self.base + self.lambdas.len();
         let lname = format!("{}$for{}", self.fn_name, self.lambdas.len());
@@ -952,9 +1044,10 @@ impl<'a> Lower<'a> {
             vars: vec![],
             tys: vec![],
             fn_name: lname.clone(),
-            ret_mode: RetMode::Body { written: names.clone() },
+            ret_mode: RetMode::Body { written: names.clone(), brk },
             inline_gens: self.inline_gens,
             inlining: vec![],
+            loops: vec![Target::Body { written: names.clone() }],
         };
         for (k, (n, _)) in caps.iter().enumerate() {
             let b = inner.bind(n);
@@ -965,14 +1058,14 @@ impl<'a> Lower<'a> {
         inner.set_ty(x, elem);
         let mut ib = Vec::new();
         for (k, n) in names.iter().enumerate() {
-            let t = inner.take_index(stp, 2 + k as i64, sp, &mut ib);
+            let t = inner.take_index(stp, base + k as i64, sp, &mut ib);
             let b = inner.bind(n);
             inner.set_ty(b, w_tys[k]);
             ib.push(Op::Mov { dst: b, src: own(t) });
         }
         inner.block(body, &mut ib);
         let u = inner.lit(Lit::Unit, &mut ib);
-        let t = inner.state_update(false, u, &names, &mut ib);
+        let t = inner.state_update(false, u, &names, brk.then_some(false), &mut ib);
         ib.push(Op::Ret { val: own(t) });
         let n_params = caps.len() + 2;
         let mut may_borrow = vec![true; caps.len()];
@@ -996,6 +1089,10 @@ impl<'a> Lower<'a> {
         let f = self.lit(Lit::Bool(false), out);
         let u = self.lit(Lit::Unit, out);
         let mut items = vec![own(f), own(u)];
+        if brk {
+            let b = self.lit(Lit::Bool(false), out);
+            items.push(own(b));
+        }
         items.extend(written.iter().map(|(_, x)| own(*x)));
         let st0 = self.temp();
         out.push(Op::List { dst: st0, items });
@@ -1004,19 +1101,30 @@ impl<'a> Lower<'a> {
         let r = self.temp();
         out.push(Op::CallVal { dst: r, f: bor(g), args: vec![own(k), own(st0)], sp });
         for (k, (_, x)) in written.iter().enumerate() {
-            let t = self.take_index(r, 2 + k as i64, sp, out);
+            let t = self.take_index(r, base + k as i64, sp, out);
             out.push(Op::Mov { dst: *x, src: own(t) });
         }
         let d = self.read_index(r, 0, sp, out);
-        let mut then = Vec::new();
-        let rv = self.take_index(r, 1, sp, &mut then);
-        self.lower_return(rv, &mut then);
-        out.push(Op::If { cond: bor(d), then, els: vec![] });
-        // the final "no more elements" step of a loop (the comparison gives the step its position)
-        let z = self.lit(Lit::Int(0), out);
+        let mut ret = Vec::new();
+        let rv = self.take_index(r, 1, sp, &mut ret);
+        self.lower_return(rv, &mut ret);
+        // done: a `return` in the body (leave), or a `break` (carry on after the loop)
+        let then = if brk {
+            let mut t = Vec::new();
+            let b = self.read_index(r, 2, sp, &mut t);
+            t.push(Op::If { cond: bor(b), then: vec![], els: ret });
+            t
+        } else {
+            ret
+        };
+        // not done: the final "no more elements" step of a loop (the comparison gives the step its
+        // position); a `break` skips it, as the interpreter does
+        let mut els = Vec::new();
+        let z = self.lit(Lit::Int(0), &mut els);
         let t = self.temp();
         self.set_ty(t, Repr::Bool);
-        out.push(Op::Loop { body: vec![Op::Bin { dst: t, op: BinOp::Ge, a: bor(z), b: bor(z), sp, checked: true }, Op::Break] });
+        els.push(Op::Loop { body: vec![Op::Bin { dst: t, op: BinOp::Ge, a: bor(z), b: bor(z), sp, checked: true }, Op::Break] });
+        out.push(Op::If { cond: bor(d), then, els });
     }
 
     fn lit(&mut self, lit: Lit, out: &mut Vec<Op>) -> Slot {
@@ -1101,7 +1209,7 @@ fn lower_with(prog: &Program, ti: Option<&TypeInfo>) -> IrProgram {
     let mut lambdas = Vec::new();
     let mut out = Vec::new();
     for f in &fns {
-        let mut l = Lower { ti, globals: &globals, ctors: &ctors, lambdas: &mut lambdas, base: fns.len(), scopes: vec![HashMap::new()], names: vec![], vars: vec![], tys: vec![], fn_name: f.name.clone(), ret_mode: RetMode::Normal, inline_gens: &inline_gens, inlining: vec![] };
+        let mut l = Lower { ti, globals: &globals, ctors: &ctors, lambdas: &mut lambdas, base: fns.len(), scopes: vec![HashMap::new()], names: vec![], vars: vec![], tys: vec![], fn_name: f.name.clone(), ret_mode: RetMode::Normal, inline_gens: &inline_gens, inlining: vec![], loops: vec![] };
         for (i, p) in f.params.iter().enumerate() {
             let b = l.bind(&p.name);
             let r = l.ty_of(|t| t.params.get(&(addr(*f), i)).copied(), *f);
@@ -1116,7 +1224,7 @@ fn lower_with(prog: &Program, ti: Option<&TypeInfo>) -> IrProgram {
             let idx = l.base + l.lambdas.len();
             let dname = format!("{}$gen", f.name);
             l.lambdas.push(placeholder());
-            let mut d = Lower { ti, globals: &globals, ctors: &ctors, lambdas: &mut *l.lambdas, base: fns.len(), scopes: vec![HashMap::new()], names: vec![], vars: vec![], tys: vec![], fn_name: dname.clone(), ret_mode: RetMode::Gen, inline_gens: &inline_gens, inlining: vec![] };
+            let mut d = Lower { ti, globals: &globals, ctors: &ctors, lambdas: &mut *l.lambdas, base: fns.len(), scopes: vec![HashMap::new()], names: vec![], vars: vec![], tys: vec![], fn_name: dname.clone(), ret_mode: RetMode::Gen, inline_gens: &inline_gens, inlining: vec![], loops: vec![] };
             for (i, p) in f.params.iter().enumerate() {
                 let b = d.bind(&p.name);
                 d.set_ty(b, boxed_rec(ptys[i]));
@@ -1304,6 +1412,9 @@ fn print_ops(ops: &[Op], f: &IrFn, depth: usize, s: &mut String) {
             Op::Break => {
                 let _ = writeln!(s, "{}break", ind);
             }
+            Op::Continue => {
+                let _ = writeln!(s, "{}continue", ind);
+            }
             Op::Match { scrut, arms, .. } => {
                 let _ = writeln!(s, "{}match {}:", ind, a(f, scrut));
                 for (p, body) in arms {
@@ -1371,6 +1482,8 @@ fn inlinable(b: &Block, ti: &TypeInfo) -> bool {
         Stmt::While { cond, body, .. } => e(cond, ti) && inlinable(body, ti),
         Stmt::Let { value, .. } => e(value, ti),
         Stmt::Assign { value, index, .. } => e(value, ti) && index.as_ref().map_or(true, |i| e(i, ti)),
+        // the generator's own loops
+        Stmt::Break { .. } | Stmt::Continue { .. } => true,
         Stmt::Expr(x) => e(x, ti),
     })
 }

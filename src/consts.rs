@@ -73,7 +73,7 @@ fn block(b: &mut Block, f: &mut dyn FnMut(&mut Expr)) {
                 block(body, f);
             }
             Stmt::Return { value: Some(v), .. } => walk(v, f),
-            Stmt::Return { .. } => {}
+            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Expr(e) => walk(e, f),
         }
     }

@@ -108,6 +108,7 @@ fn block_names(b: &Block, bound: &mut Vec<HashSet<String>>, out: &mut BTreeSet<S
                     expr_names(v, bound, out);
                 }
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Expr(e) => expr_names(e, bound, out),
         }
     }
@@ -237,6 +238,7 @@ fn block_assigns(b: &Block, bound: &mut Vec<HashSet<String>>, out: &mut BTreeSet
                     expr_assigns(v, bound, out);
                 }
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Expr(e) => expr_assigns(e, bound, out),
         }
     }

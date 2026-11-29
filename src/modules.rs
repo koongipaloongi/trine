@@ -433,6 +433,7 @@ impl R<'_> {
                     self.expr(v, scope)?;
                 }
             }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
             Stmt::Expr(e) => self.expr(e, scope)?,
         }
         Ok(())

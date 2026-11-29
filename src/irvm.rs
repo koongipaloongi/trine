@@ -23,6 +23,7 @@ pub struct Vm<'a> {
 enum Flow {
     Normal,
     Break,
+    Continue,
     Return(Value),
 }
 
@@ -696,12 +697,13 @@ impl<'a> Vm<'a> {
                         e
                     })?;
                     match self.exec(body, frame, fi)? {
-                        Flow::Normal => {}
+                        Flow::Normal | Flow::Continue => {}
                         Flow::Break => break,
                         Flow::Return(v) => return Ok(Flow::Return(v)),
                     }
                 },
                 Op::Break => return Ok(Flow::Break),
+                Op::Continue => return Ok(Flow::Continue),
                 Op::Match { scrut, arms, sp } => {
                     // Is the scrutinee uniquely owned right now (before we take a borrow of it)?
                     self.set_aliases(frame, fi);

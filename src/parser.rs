@@ -665,6 +665,25 @@ impl Parser {
             self.advance();
             Ok(stmts)
         } else {
+            // on the same line: an expression, or one of the statements that leave
+            // (`if x < 0: break`, `if done: return total`)
+            let span = self.span();
+            match self.peek() {
+                Tok::Break => {
+                    self.advance();
+                    return Ok(vec![Stmt::Break { span }]);
+                }
+                Tok::Continue => {
+                    self.advance();
+                    return Ok(vec![Stmt::Continue { span }]);
+                }
+                Tok::Return => {
+                    self.advance();
+                    let value = if matches!(self.peek(), Tok::Newline | Tok::Dedent | Tok::Eof | Tok::Else | Tok::Elif) { None } else { Some(self.expr()?) };
+                    return Ok(vec![Stmt::Return { value, span }]);
+                }
+                _ => {}
+            }
             let e = self.expr()?;
             Ok(vec![Stmt::Expr(e)])
         }
@@ -726,6 +745,12 @@ impl Parser {
                 let sp = e.span;
                 let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var("#yield".into()), span }), vec![e]), span: sp };
                 Ok(Stmt::Expr(call))
+            }
+            Tok::Break | Tok::Continue => {
+                let brk = matches!(self.peek(), Tok::Break);
+                self.advance();
+                self.end_stmt()?;
+                Ok(if brk { Stmt::Break { span } } else { Stmt::Continue { span } })
             }
             Tok::Return => {
                 self.advance();

@@ -123,6 +123,8 @@ fn stmt(s: &Stmt, r: R) -> Stmt {
         Stmt::While { cond, body, span } => Stmt::While { cond: expr(cond, r), body: block(body, r), span: *span },
         Stmt::For { var, iter, body, span } => Stmt::For { var: var.clone(), iter: expr(iter, r), body: block(body, r), span: *span },
         Stmt::Return { value, span } => Stmt::Return { value: value.as_ref().map(|e| expr(e, r)), span: *span },
+        Stmt::Break { span } => Stmt::Break { span: *span },
+        Stmt::Continue { span } => Stmt::Continue { span: *span },
         Stmt::Expr(e) => Stmt::Expr(expr(e, r)),
     }
 }

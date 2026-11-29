@@ -53,7 +53,7 @@ pub fn prepare(p: &IrProgram, strategy: Strategy) -> IrProgram {
                     mark_borrowed_param_elements(&mut body, &snapshot, &ins, &mut roots);
                     mark_borrowed_local_elements(&mut body, &snapshot, &ins);
                 }
-                let (mut body, live_in) = ins.seq(body, &Set::new(), &Set::new());
+                let (mut body, live_in) = ins.seq(body, &Set::new(), &Exits::default());
                 if reuse {
                     mark_takes(&mut body);
                     // a `for` loop's own list (owned, never visible to the program) gives each
@@ -312,7 +312,7 @@ fn reuse_candidates(ops: &[Op], out: &mut HashSet<Slot>) {
 fn escapes(op: &Op, in_loop: bool) -> bool {
     match op {
         Op::Ret { .. } => true,
-        Op::Break => !in_loop,
+        Op::Break | Op::Continue => !in_loop,
         Op::Loop { body } => body.iter().any(|o| escapes(o, true)),
         Op::If { then, els, .. } => then.iter().chain(els.iter()).any(|o| escapes(o, in_loop)),
         Op::Match { arms, .. } => arms.iter().any(|(_, b)| b.iter().any(|o| escapes(o, in_loop))),
@@ -527,7 +527,7 @@ fn mark_for_takes(ops: &mut [Op], lists: &HashSet<Slot>, counters: &HashSet<Slot
 /// would expose the hole left by a take).
 fn take_blocked(op: &mut Op, base: Slot, idx: Slot) -> bool {
     match op {
-        Op::Loop { .. } | Op::Break | Op::Ret { .. } => true,
+        Op::Loop { .. } | Op::Break | Op::Continue | Op::Ret { .. } => true,
         Op::If { cond, then, els } => cond.slot == base || then.iter_mut().chain(els.iter_mut()).any(|o| take_blocked(o, base, idx)),
         Op::Match { scrut, arms, .. } => {
             fn binds(p: &Pat, s: Slot) -> bool {
@@ -766,7 +766,7 @@ fn mark_borrowed_local_elements(ops: &mut [Op], fn_body: &[Op], ins: &Ins) {
                 bad = true
             }
         });
-        bad || matches!(op, Op::Break | Op::Ret { .. })
+        bad || matches!(op, Op::Break | Op::Continue | Op::Ret { .. })
     }
     for k in 0..ops.len() {
         match &mut ops[k] {
@@ -825,6 +825,13 @@ fn reads_only_except_def(ops: &[Op], s: Slot) -> bool {
     ok
 }
 
+/// What is live where a loop's `break` and `continue` go: after the loop, and at its head.
+#[derive(Default)]
+struct Exits {
+    brk: Set,
+    cont: Set,
+}
+
 struct Ins {
     no_drop: RefCell<HashSet<Slot>>,
     borrow: bool,
@@ -837,7 +844,7 @@ impl Ins {
         !self.no_drop.borrow().contains(&s)
     }
 
-    fn seq(&self, ops: Vec<Op>, live_out: &Set, brk: &Set) -> (Vec<Op>, Set) {
+    fn seq(&self, ops: Vec<Op>, live_out: &Set, brk: &Exits) -> (Vec<Op>, Set) {
         let mut live = live_out.clone();
         let mut rev = Vec::new();
         for op in ops.into_iter().rev() {
@@ -858,9 +865,11 @@ impl Ins {
         v
     }
 
-    fn one(&self, op: Op, live: &Set, brk: &Set) -> (Op, Vec<Slot>, Set) {
+    fn one(&self, op: Op, live: &Set, brk: &Exits) -> (Op, Vec<Slot>, Set) {
         match op {
-            Op::Break => (Op::Break, vec![], brk.clone()),
+            // what is live where they jump to: after the loop, or at its head
+            Op::Break => (Op::Break, vec![], brk.brk.clone()),
+            Op::Continue => (Op::Continue, vec![], brk.cont.clone()),
             Op::Loop { mut body } => {
                 if self.borrow {
                     let snapshot = body.clone();
@@ -868,14 +877,14 @@ impl Ins {
                 }
                 let mut h = Set::new();
                 loop {
-                    let (_, h2) = self.seq(body.clone(), &h, live);
+                    let (_, h2) = self.seq(body.clone(), &h, &Exits { brk: live.clone(), cont: h.clone() });
                     let h2: Set = h2.union(&h).copied().collect();
                     if h2 == h {
                         break;
                     }
                     h = h2;
                 }
-                let (b, _) = self.seq(body, &h, live);
+                let (b, _) = self.seq(body, &h, &Exits { brk: live.clone(), cont: h.clone() });
                 (Op::Loop { body: b }, vec![], h)
             }
             Op::If { cond, then, els } => {

@@ -156,6 +156,8 @@ impl<'a> Ctx<'a> {
                 format!("(for {} {})", it, b)
             }
             Stmt::Return { value, .. } => format!("(return {})", value.as_ref().map_or("()".into(), |v| self.expr(v))),
+            Stmt::Break { .. } => "(break)".into(),
+            Stmt::Continue { .. } => "(continue)".into(),
             Stmt::Expr(e) => self.expr(e),
         }
     }

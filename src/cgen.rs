@@ -612,6 +612,7 @@ impl<'a> Gen<'a> {
                 self.line(d, "}");
             }
             Op::Break => self.line(d, "break;"),
+            Op::Continue => self.line(d, "continue;"),
             Op::Match { scrut, arms, .. } if matches!(self.ty(scrut.slot), Repr::Rec(_)) => {
                 // an unboxed record: one constructor, Float fields; every pattern matches
                 let (p, body) = &arms[0];
@@ -1206,7 +1207,7 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
 fn pure_fns(ir: &IrProgram) -> Vec<bool> {
     fn ops_ok(ops: &[Op], pure: &[bool]) -> bool {
         ops.iter().all(|op| match op {
-            Op::Lit { .. } | Op::Mov { .. } | Op::Bin { .. } | Op::Un { .. } | Op::Break | Op::Ret { .. } | Op::Drop { .. } => true,
+            Op::Lit { .. } | Op::Mov { .. } | Op::Bin { .. } | Op::Un { .. } | Op::Break | Op::Continue | Op::Ret { .. } | Op::Drop { .. } => true,
             Op::If { then, els, .. } => ops_ok(then, pure) && ops_ok(els, pure),
             Op::Loop { body } => ops_ok(body, pure),
             Op::Call { func, .. } => pure.get(*func).copied().unwrap_or(false),

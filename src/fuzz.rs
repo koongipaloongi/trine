@@ -84,6 +84,7 @@ struct Gen {
     fns: Vec<FnSig>,
     next_var: u32,
     loop_mult: u64, // product of loop trip counts around the current point
+    loops: u32,     // loops around the current point (in this function): `break` / `continue` allowed
     cost: u64,      // estimated calls executed by the function being generated
     in_main: bool,
     ret: Option<Ty>, // return type of the function being generated (None in main)
@@ -496,6 +497,21 @@ impl Gen {
     }
 
     fn stmt(&mut self, depth: usize, nest: u32) {
+        if self.loops > 0 && self.rng.chance(12) {
+            // leave the loop or skip to its next round, usually on a condition
+            let w = if self.rng.chance(50) { "break" } else { "continue" };
+            if self.rng.chance(40) {
+                let c = self.expr(Ty::Bool, 2);
+                self.line(depth, &format!("if {}:", c));
+                self.line(depth + 1, w);
+            } else if self.rng.chance(70) {
+                let c = self.expr(Ty::Bool, 2);
+                self.line(depth, &format!("if {}: {}", c, w));
+            } else {
+                self.line(depth, w);
+            }
+            return;
+        }
         let pick = self.rng.below(if nest >= 2 { 7 } else { 11 });
         match pick {
             0 | 1 => {
@@ -590,23 +606,35 @@ impl Gen {
                 self.line(depth, &format!("for {} in {}:", v, iter));
                 let saved = self.loop_mult;
                 self.loop_mult = self.loop_mult.saturating_mul(8);
+                if self.rng.chance(40) {
+                    // every round shows, so a wrong `break` / `continue` changes the output
+                    self.line(depth + 1, &format!("print({})", v));
+                }
                 self.scopes.push(vec![Var { name: v, ty: Ty::Int, mutable: false }]);
+                self.loops += 1;
                 { let n = 1 + self.rng.below(3) as usize; self.block(depth + 1, n, nest + 1); }
+                self.loops -= 1;
                 self.scopes.pop();
                 self.loop_mult = saved;
             }
             8 => {
-                // bounded while: the counter is incremented last and never assigned in the body
+                // bounded while: the counter is incremented first (so `continue` can't skip it)
+                // and never assigned in the rest of the body
                 let c = self.fresh();
                 let k = self.rng.range(1, 4);
                 self.line(depth, &format!("var {} = 0", c));
                 self.line(depth, &format!("while {} < {}:", c, k));
+                self.line(depth + 1, &format!("{} = {} + 1", c, c));
+                if self.rng.chance(40) {
+                    self.line(depth + 1, &format!("print({})", c));
+                }
                 let saved = self.loop_mult;
                 self.loop_mult = self.loop_mult.saturating_mul(k as u64);
                 self.scopes.push(vec![Var { name: c.clone(), ty: Ty::Int, mutable: false }]);
+                self.loops += 1;
                 { let n = 1 + self.rng.below(3) as usize; self.block(depth + 1, n, nest + 1); }
+                self.loops -= 1;
                 self.scopes.pop();
-                self.line(depth + 1, &format!("{} = {} + 1", c, c));
                 self.loop_mult = saved;
                 self.bind(&c, Ty::Int, false);
             }
@@ -643,11 +671,16 @@ impl Gen {
                 self.line(depth, &format!("for {} in {}:", v, g));
                 let saved = self.loop_mult;
                 self.loop_mult = self.loop_mult.saturating_mul(8);
+                if self.rng.chance(40) {
+                    self.line(depth + 1, &format!("print({})", v));
+                }
                 self.scopes.push(vec![Var { name: v.clone(), ty: Ty::Int, mutable: false }]);
+                self.loops += 1;
                 {
                     let n = 1 + self.rng.below(3) as usize;
                     self.block(depth + 1, n, nest + 1);
                 }
+                self.loops -= 1;
                 self.scopes.pop();
                 self.loop_mult = saved;
             }
@@ -710,7 +743,7 @@ impl Gen {
     }
 
     fn program(seed: u64) -> String {
-        let mut g = Gen { rng: Rng::new(seed), out: String::new(), scopes: vec![], fns: vec![], next_var: 0, loop_mult: 1, cost: 0, in_main: false, ret: None };
+        let mut g = Gen { rng: Rng::new(seed), out: String::new(), scopes: vec![], fns: vec![], next_var: 0, loop_mult: 1, loops: 0, cost: 0, in_main: false, ret: None };
         g.out.push_str("type T =\n  | A(Int)\n  | B(Int, Int)\n  | C\n\n");
         g.out.push_str("type G[a] =\n  | G0\n  | G1(a, a)\n\n");
         g.out.push_str("type R =\n  | R1(k: Int, xs: List[Int])\n  | R2(k: Int, xs: List[Int], m: Int)\n\n");

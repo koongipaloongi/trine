@@ -42,6 +42,8 @@ fn expect_error(file: &str, needle: &str) {
 fn safety_errors_are_caught_and_explained() {
     expect_error("non_exhaustive.tr", "not exhaustive: missing Rect");
     expect_error("immutable.tr", "`total` is immutable");
+    expect_error("break_outside_loop.tr", "`break` outside a loop");
+    expect_error("continue_in_lambda.tr", "`continue` outside a loop (a lambda's body is a function of its own)");
     expect_error("mismatch.tr", "expected Int, found Str");
     expect_error("typo.tr", "did you mean `compute`?");
     expect_error("bounds.tr", "index 3 is out of bounds");
@@ -820,6 +822,8 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("try_not_option", "try-not-option", true),
         ("try_wrong_return", "try-return-type", true),
         ("typo", "unknown-name", true),
+        ("break_outside_loop", "outside-loop", false),
+        ("continue_in_lambda", "outside-loop", false),
     ];
     let dir = std::env::temp_dir().join(format!("trine-fix-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

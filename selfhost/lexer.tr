@@ -57,7 +57,7 @@ fn src_lines(src: Str) -> List[Str]:
   out
 
 fn keyword(w: Str) -> Str:
-  let kws = {"fn": "Fn", "let": "Let", "var": "Var", "if": "If", "elif": "Elif", "else": "Else", "while": "While", "for": "For", "in": "In", "return": "Return", "match": "Match", "type": "Type", "trait": "Trait", "impl": "Impl", "where": "Where", "true": "True", "false": "False", "and": "And", "or": "Or", "not": "Not", "_": "Underscore"}
+  let kws = {"fn": "Fn", "let": "Let", "var": "Var", "if": "If", "elif": "Elif", "else": "Else", "while": "While", "for": "For", "in": "In", "return": "Return", "break": "Break", "continue": "Continue", "match": "Match", "type": "Type", "trait": "Trait", "impl": "Impl", "where": "Where", "true": "True", "false": "False", "and": "And", "or": "Or", "not": "Not", "_": "Underscore"}
   match get(kws, w):
     Some(k) => k
     None => "Ident " + w

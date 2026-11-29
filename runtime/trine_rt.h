@@ -88,7 +88,6 @@ static inline V mk_imm(int ctor, V x) { V r = {T_IMM, ctor | (x.tag << 24), {.i 
 
 /* ---------------- errors ---------------- */
 
-#include <setjmp.h>
 /* set on a par_map worker thread: an error there unwinds to the worker instead of exiting, and the
    map is then rerun on the main thread so the error reported is the first one, as in sequence */
 static __thread jmp_buf *rt_worker_jb;
@@ -1196,6 +1195,18 @@ static V cap_resolve(const char *root, const char *name, int for_write, char *ou
     /* "a.txt:stream" (an alternate data stream) and "dir\\..\\x" (another separator) */
     if (strchr(name, ':') || strchr(name, '\\')) return cap_errf("'%s' is outside the directory", name);
 #endif
+    /* `..` climbing above the directory is outside, whether or not the target exists */
+    {
+        long depth = 0;
+        for (const char *q = name; *q;) {
+            const char *e = strchr(q, '/');
+            size_t len = e ? (size_t)(e - q) : strlen(q);
+            if (len == 2 && q[0] == '.' && q[1] == '.') { if (--depth < 0) return cap_errf("'%s' is outside the directory", name); }
+            else if (!(len == 0 || (len == 1 && q[0] == '.'))) depth++;
+            q += len;
+            if (*q == '/') q++;
+        }
+    }
     char joined[2 * PATH_MAX];
     snprintf(joined, sizeof joined, "%s/%s", root, name);
     char c[PATH_MAX];
@@ -1784,7 +1795,7 @@ static int par_threads(int64_t n) {
     return by_size < t ? (int)(by_size < 1 ? 1 : by_size) : t;
 }
 static int par_try(int64_t dp, V f, List *l, List *out, int line, int col) {
-#ifdef TRINE_COUNT_STEPS
+#if defined(TRINE_COUNT_STEPS) || defined(TRINE_NO_THREADS)
     (void)dp; (void)f; (void)l; (void)out; (void)line; (void)col; return 0;
 #else
     if (f.tag != T_FN || !trine_fn_pure(f.aux) || (l->st != ST_INT && l->st != ST_FLOAT)) return 0;
@@ -1915,8 +1926,8 @@ static void *rt_task_main(void *arg) {
 }
 
 static int rt_tasks_parallel(void) {
-#ifdef TRINE_COUNT_STEPS
-    return 0;
+#if defined(TRINE_COUNT_STEPS) || defined(TRINE_NO_THREADS)
+    return 0; /* run each task at its spawn: the meaning, exactly */
 #else
     return rt_max_output < 0 && rt_task_threads != 1;
 #endif

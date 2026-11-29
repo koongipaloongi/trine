@@ -294,6 +294,21 @@ fn resolve(root: &Path, name: &str, for_write: bool) -> Result<PathBuf, String> 
     if name.is_empty() || Path::new(name).is_absolute() || b[0] == b'/' || (cfg!(windows) && (b[0] == b'\\' || drive || name.contains(':') || name.contains('\\'))) {
         return Err(format!("'{}' is outside the directory", name));
     }
+    // `..` climbing above the directory is outside, whether or not the target exists (nothing
+    // about the outside is revealed, and WASI, which can't see it, says the same)
+    let mut depth = 0i64;
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(format!("'{}' is outside the directory", name));
+                }
+            }
+            _ => depth += 1,
+        }
+    }
     let joined = root.join(name);
     match std::fs::canonicalize(&joined) {
         Ok(c) if inside(&c, root) => Ok(c),

@@ -1166,7 +1166,7 @@ fn python_script_as_a_capability() {
     std::fs::write(dir.join("helper.py"), "print('to stderr')\ndef mean(xs):\n    return sum(xs) / len(xs)\ndef boom():\n    raise ValueError('bad')\n").unwrap();
     let p = dir.join("p.tr");
     std::fs::write(&p, "fn ask(py, f, args):\n  match py_call(py, f, args):\n    Ok(v) => print(v)\n    Err(e) => print(\"error: \" + e)\n\nfn main(sys):\n  match dir(sys, \".\"):\n    Err(e) => print(e)\n    Ok(d) =>\n      match python(d, \"helper.py\"):\n        Err(e) => print(e)\n        Ok(py) =>\n          ask(py, \"mean\", \"[[1, 2, 3, 4]]\")\n          ask(py, \"boom\", \"[]\")\n          ask(py, \"_x\", \"[]\")\n          ask(py, \"mean\", \"[1], \\\"fn\\\": \\\"boom\\\"\")\n      match python(d, \"../helper.py\"):\n        Err(e) => print(e)\n        Ok(_) => print(\"escaped!\")\n").unwrap();
-    let want = "2.5\nerror: ValueError: bad\nerror: NameError: no function '_x' in the script\nerror: JSONDecodeError: Extra data: line 1 column 4 (char 3)\n'../helper.py' doesn't exist\n";
+    let want = "2.5\nerror: ValueError: bad\nerror: NameError: no function '_x' in the script\nerror: JSONDecodeError: Extra data: line 1 column 4 (char 3)\n'../helper.py' is outside the directory\n";
     for engine in ["--interp", "--vm", "--native"] {
         let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "p.tr", engine, "--allow-read=.", "--allow-python"]).env("TRINE_NO_CACHE", "1").output().unwrap();
         let o = String::from_utf8_lossy(&out.stdout);

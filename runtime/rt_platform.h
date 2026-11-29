@@ -66,7 +66,12 @@ typedef intptr_t ssize_t;
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <dirent.h>
+#if defined(__wasi__) && !defined(TRINE_NO_THREADS)
+#define TRINE_NO_THREADS /* WASI preview 1: one thread */
+#endif
+#if !defined(__wasi__)
 #include <signal.h>
+#endif
 #ifndef TRINE_NO_THREADS
 #include <pthread.h>
 #endif
@@ -77,6 +82,15 @@ typedef intptr_t ssize_t;
 #include <unistd.h>
 #endif
 #include <limits.h>
+/* setjmp/longjmp unwind par_map workers and task threads only; with one thread neither runs, and
+   WASI has no setjmp without the exception-handling proposal */
+#if defined(__wasi__)
+typedef int jmp_buf[1];
+#define setjmp(b) ((void)(b), 0)
+#define longjmp(b, v) ((void)(b), (void)(v), abort())
+#else
+#include <setjmp.h>
+#endif
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif

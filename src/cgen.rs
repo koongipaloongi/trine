@@ -14,7 +14,6 @@ use crate::types::Repr;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
 /// The operating-system layer the runtime includes (M0 P1).
@@ -1006,6 +1005,19 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
         // the C name under the platform's label prefix (`_hypot` on macOS); on Windows the name
         // the C runtime actually exports (`_j0` for `j0`)
         let name = crate::ffi::c_name(sig.symbol);
+        if crate::ffi::is_pure(sig.symbol) {
+            // a C library function declared by <math.h>/<stdlib.h>: call it through its real
+            // prototype, so the compiler converts (`long` is 32 bits on Windows and wasm32, where
+            // a mismatched signature would be wrong or, in WebAssembly, invalid)
+            let names: Vec<String> = (0..sig.params.len()).map(|i| format!("a{}", i)).collect();
+            let decl: Vec<String> = sig.params.iter().zip(&names).map(|(l, n)| format!("{} {}", crate::ffi::c_type(*l), n)).collect();
+            let decl = if decl.is_empty() { "void".to_string() } else { decl.join(", ") };
+            let ret = crate::ffi::c_type(sig.ret);
+            let call = format!("{}({})", sig.symbol, names.join(", "));
+            let body = if sig.ret == b'v' { format!("{};", call) } else { format!("return ({}){};", ret, call) };
+            let _ = writeln!(c, "static inline {} trine_x_{}({}) {{ {} }}", ret, sig.symbol, decl, body);
+            continue;
+        }
         let _ = writeln!(c, "extern {} trine_x_{}({}) __asm__(TRINE_LABEL \"{}\");", crate::ffi::c_type(sig.ret), sig.symbol, ps, name);
     }
 
@@ -1145,10 +1157,10 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     }
     let exe = match out {
         Some(p) => p.to_path_buf(),
-        None => dir.join(format!("program{}", std::env::consts::EXE_SUFFIX)),
+        None => dir.join(format!("program{}", crate::toolchain::exe_suffix())),
     };
-    let cc = crate::toolchain::find().ok_or_else(crate::toolchain::missing)?.cc.clone();
-    let mut cmd = Command::new(&cc);
+    let mut cmd = crate::toolchain::compiler()?;
+    let cc = cmd.get_program().to_string_lossy().into_owned();
     // -ffp-contract=off: never fuse a*b+c into one rounding (FMA); results must match the
     // interpreter bit for bit, and schedules must not change them either.
     cmd.arg(&c_path).arg("-o").arg(&exe).arg("-std=gnu11").arg("-w").arg("-ffp-contract=off").arg("-I").arg(&dir);
@@ -1177,8 +1189,8 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
         // testing: data races between tasks (28b) abort
         cmd.args(["-g", "-fsanitize=thread", "-fno-omit-frame-pointer"]);
     }
-    cmd.args(crate::toolchain::link_flags());
-    let output = cmd.output().map_err(|e| format!("can't run C compiler `{}`: {} (set CC to choose one)", cc.display(), e))?;
+    cmd.args(crate::toolchain::target_link_flags());
+    let output = cmd.output().map_err(|e| format!("can't run C compiler `{}`: {} (set CC to choose one)", cc, e))?;
     if out.is_some() {
         std::fs::remove_dir_all(&dir).ok(); // the executable lives elsewhere: clean up the build dir
     }

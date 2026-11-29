@@ -207,3 +207,27 @@ Particles (1,000 records, 3,000 steps): 15 ms with cells, 13 ms with in-place re
 all-Float record now goes through flat lists, shared appends, `==`, `in`, printing and generic
 loops. Mutation checks are caught: appending to a shared list without copying it, and boxing
 fields in the wrong order when generalizing.
+
+## Platforms and cross-compiling (M0)
+
+Native builds run on Linux (x86-64, arm64), macOS (arm64, x86-64), Windows (x86-64) and
+WebAssembly (WASI); CI checks every push on the first five, and the conformance runner checks
+WASI (`python3 tools/conform.py --wasi`). Everything the runtime needs from the operating system
+is in `runtime/rt_platform.h`.
+
+- **C compiler.** `trine toolchain` shows which one native builds use: `$CC`, else `cc`,
+  `clang` or `gcc` on the PATH, else (Windows) the Clang from Visual Studio's "C++ Clang tools"
+  or from the LLVM installer. MSVC's `cl` can't compile the generated C (it uses GNU
+  extensions Clang and GCC share).
+- **Cross-compiling.** `trine build prog.tr --target T` builds with `zig cc -target T` (zig
+  carries a C library for each target; install it with `pip install ziglang` or from
+  ziglang.org). Tested targets: `wasm32-wasi`, `x86_64-windows-gnu`, `aarch64-macos`,
+  `x86_64-macos`, `aarch64-linux-gnu`, `x86_64-linux-gnu`. `-o name` gets the target's suffix
+  (`.exe`, `.wasm`).
+- **WebAssembly (WASI).** One thread: `spawn` runs each task at its spawn and `par_map` runs in
+  order (the meaning is the same; only the speed differs). No Python bridge (no processes).
+  `--max-mem` is enforced by the allocator. Run with any WASI runtime, for example
+  `wasmtime --dir examples prog.wasm --allow-read=examples`, or `python3 tools/wasi_run.py`.
+- **`extern fn` and C's `long`.** `Int` is C's `int64_t`. The allowlisted math functions are
+  called through their real C prototypes, so `labs` or `lround` (C `long`) are converted
+  correctly where `long` is 32 bits (Windows, wasm32): results outside 32 bits are cut there.

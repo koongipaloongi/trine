@@ -10,10 +10,12 @@ stdout, the same exit status, and (for programs that fail) the same first error 
   native          compiled C, -O2 (what `trine run` caches)
   native-debug    compiled C, -O1, every removed check re-validated (TRINE_VERIFY_BOUNDS)
   release         `trine build --release` (-O3)
+  wasi            `trine build --target wasm32-wasi`, run by wasmtime (with --wasi; needs the
+                  ziglang and wasmtime Python packages)
 
 Programs: examples/*.tr, tests/errors/*.tr, and N generated programs (`trine fuzz --show`).
 
-Usage: python3 tools/conform.py [--fuzz N] [--quick]   (exit status 1 on any mismatch)
+Usage: python3 tools/conform.py [--fuzz N] [--quick] [--wasi]   (exit status 1 on any mismatch)
 """
 import glob, os, subprocess, sys, tempfile
 
@@ -50,6 +52,16 @@ def tiers(path, tmp):
         yield "release", (code, "", err)
     else:
         yield "release", run([exe])
+    if WASI:
+        wasm = os.path.join(tmp, "prog.wasm")
+        code, _, err = run([TRINE, "build", path, "-o", wasm, "--target", "wasm32-wasi"], timeout=300)
+        if code != 0:
+            yield "wasi", (code, "", err)
+        else:
+            yield "wasi", run([sys.executable, os.path.join(ROOT, "tools", "wasi_run.py"), wasm])
+
+
+WASI = "--wasi" in sys.argv
 
 
 def main():

@@ -97,13 +97,18 @@ them to cached native builds).
 
 A `Dir` can only be narrowed, never widened. A name is refused, with
 `'NAME' is outside the directory`, when it:
-- is absolute (`/etc/passwd`);
-- climbs out (`../x`, `sub/../../x`);
+- is absolute (`/etc/passwd`; on Windows also `\\x`, `C:x`, `C:\\x`);
+- climbs out (`../x`, `sub/../../x`), whether or not the target exists, so nothing about the
+  outside is revealed;
+- on Windows: contains a backslash or a `:` (another separator, a drive, an alternate data
+  stream);
 - resolves through a symbolic link to somewhere outside (in a file name or any directory on
   the way).
 
-Writes never follow a symbolic link at the last step (`O_NOFOLLOW`), and reads open the
-resolved path with `O_NOFOLLOW` too. `dir(sys, p)` doesn't reveal whether an ungranted path
+Writes never follow a symbolic link at the last step (`O_NOFOLLOW`; on Windows the link itself
+is opened with `FILE_FLAG_OPEN_REPARSE_POINT` and refused), and reads open the resolved path the
+same way. On WASI the host's preopened directories are an outer fence: run a WebAssembly build
+with `--dir D` for each directory granted with `--allow-read=D` / `--allow-write=D`. `dir(sys, p)` doesn't reveal whether an ungranted path
 exists. Printing a `Dir` shows the path as the program wrote it.
 
 **Known limit.** Names are resolved, then opened. A process that can change the directory tree

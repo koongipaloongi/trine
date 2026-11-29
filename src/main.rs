@@ -50,6 +50,7 @@ usage:
   trine bounds <file.tr> [--smt out.smt2]   bet 2: prove index operations in bounds
   trine build <file.tr> [-o exe] [--debug] [--emit-c out.c]   compile to a native executable
       --release: -O3   --pgo: also profile-guided (trains by running it once: -- args)
+      --target T: cross-compile with zig cc (wasm32-wasi, x86_64-windows-gnu, aarch64-macos, ...)
   trine run <file.tr>              run: a cached native build if there is one, else the interpreter
                                   now (with a native build in the background for next time)
   trine run <file.tr> --interp     always the interpreter (the reference semantics)
@@ -267,8 +268,16 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             }
         }
         "build" => {
-            // Windows: `-o name` makes `name.exe`, as cargo and go do (a file without it can't be run)
-            let exe_name = |p: std::path::PathBuf| if cfg!(windows) && p.extension().is_none() { p.with_extension("exe") } else { p };
+            // --target <triple>: cross-compile with zig cc (wasm32-wasi, x86_64-windows-gnu,
+            // aarch64-macos, x86_64-linux-gnu...)
+            if let Some(i) = args.iter().position(|a| a == "--target") {
+                let t = args.get(i + 1).ok_or("--target needs a target triple, such as wasm32-wasi")?.clone();
+                *toolchain::TARGET.lock().unwrap() = Some(t);
+            }
+            // `-o name` gets the target's suffix: `name.exe` on Windows (as cargo and go do),
+            // `name.wasm` for WebAssembly
+            let suffix = toolchain::exe_suffix();
+            let exe_name = |p: std::path::PathBuf| if !suffix.is_empty() && p.extension().is_none() { p.with_extension(&suffix[1..]) } else { p };
             let out = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from).map(exe_name);
             let emit = args.iter().position(|a| a == "--emit-c").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
             let debug = args.iter().any(|a| a == "--debug");

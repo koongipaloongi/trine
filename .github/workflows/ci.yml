@@ -27,3 +27,33 @@ jobs:
         run: cargo test --release -- --test-threads=2
       - name: Conformance
         run: python tools/conform.py
+  wasi:
+    # WebAssembly: every example, error program and generated program, built with zig cc for
+    # wasm32-wasi and run by wasmtime, against the interpreter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ziglang wasmtime
+      - run: cargo build --release
+      - run: python tools/conform.py --wasi --quick
+  cross:
+    # cross-compiling from Linux: each target's executable builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ziglang
+      - run: cargo build --release
+      - name: Build examples for every target
+        shell: bash
+        run: |
+          for t in x86_64-windows-gnu aarch64-macos x86_64-macos aarch64-linux-gnu x86_64-linux-gnu wasm32-wasi; do
+            for f in examples/raytrace.tr examples/tasks.tr examples/capabilities.tr examples/ffi.tr; do
+              ./target/release/trine build "$f" --target "$t" -o "/tmp/x-$t-$(basename "$f" .tr)" || exit 1
+            done
+          done

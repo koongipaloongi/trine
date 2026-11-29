@@ -40,7 +40,7 @@ unsafe extern "system" {
 fn libm() -> *mut c_void {
     static H: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *H.get_or_init(|| {
-        for name in ["libm.so.6", "libm.so"] {
+        for name in ["libm.so.6", "libm.so", "libm.dylib"] {
             let c = CString::new(name).unwrap();
             let h = unsafe { dlopen(c.as_ptr(), 1 /* RTLD_LAZY */) };
             if !h.is_null() {
@@ -104,8 +104,9 @@ pub fn lookup(symbol: &str) -> Option<usize> {
 #[cfg(unix)]
 pub fn lookup(symbol: &str) -> Option<usize> {
     let c = CString::new(symbol).ok()?;
-    // RTLD_DEFAULT is the null handle on glibc and musl
-    let mut p = unsafe { dlsym(std::ptr::null_mut(), c.as_ptr()) };
+    // RTLD_DEFAULT: the null handle on glibc and musl, -2 on macOS and the BSDs
+    let default = if cfg!(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")) { -2isize as *mut c_void } else { std::ptr::null_mut() };
+    let mut p = unsafe { dlsym(default, c.as_ptr()) };
     if p.is_null() && !libm().is_null() {
         p = unsafe { dlsym(libm(), c.as_ptr()) };
     }

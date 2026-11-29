@@ -996,11 +996,17 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
         }
     }
     for f in &ir.fns { collect_ext(&f.body, &mut externs); }
+    if !externs.is_empty() {
+        c.push_str("#define TRINE_LABEL_STR2(x) #x\n#define TRINE_LABEL_STR(x) TRINE_LABEL_STR2(x)\n#define TRINE_LABEL TRINE_LABEL_STR(__USER_LABEL_PREFIX__)\n");
+    }
     for n in &externs {
         let sig = crate::ffi::parse_sig(&n["#extern:".len()..]).unwrap();
         let ps: Vec<&str> = sig.params.iter().map(|l| crate::ffi::c_type(*l)).collect();
         let ps = if ps.is_empty() { "void".to_string() } else { ps.join(", ") };
-        let _ = writeln!(c, "extern {} trine_x_{}({}) __asm__(\"{}\");", crate::ffi::c_type(sig.ret), sig.symbol, ps, sig.symbol);
+        // the C name under the platform's label prefix (`_hypot` on macOS); on Windows the name
+        // the C runtime actually exports (`_j0` for `j0`)
+        let name = crate::ffi::c_name(sig.symbol);
+        let _ = writeln!(c, "extern {} trine_x_{}({}) __asm__(TRINE_LABEL \"{}\");", crate::ffi::c_type(sig.ret), sig.symbol, ps, name);
     }
 
     // the Python bridge's driver (37a): one copy of the protocol, shared with the interpreter

@@ -87,17 +87,32 @@ fn crt_dlls() -> &'static [usize] {
 /// The address of a C function in the running process (libc, libm), if there is one.
 #[cfg(windows)]
 pub fn lookup(symbol: &str) -> Option<usize> {
-    // the Microsoft C runtime spells the POSIX Bessel functions with a leading underscore
+    lookup_named(symbol).map(|(p, _)| p)
+}
+
+/// Windows: the address and the exported name. The Microsoft C runtime spells some POSIX
+/// functions with a leading underscore (`_j0`, `_getpid`).
+#[cfg(windows)]
+fn lookup_named(symbol: &str) -> Option<(usize, String)> {
     for name in [symbol.to_string(), format!("_{}", symbol)] {
-        let c = CString::new(name).ok()?;
+        let c = CString::new(name.clone()).ok()?;
         for &h in crt_dlls() {
             let p = unsafe { GetProcAddress(h as *mut c_void, c.as_ptr()) };
             if !p.is_null() {
-                return Some(p as usize);
+                return Some((p as usize, name));
             }
         }
     }
     None
+}
+
+/// The name native code links against for `symbol`.
+pub fn c_name(symbol: &str) -> String {
+    #[cfg(windows)]
+    if let Some((_, n)) = lookup_named(symbol) {
+        return n;
+    }
+    symbol.to_string()
 }
 
 /// The address of a C function in the running process (libc, libm), if there is one.

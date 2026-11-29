@@ -506,6 +506,17 @@ static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, c
 static void rt_proc_wait(intptr_t pid) { int st; waitpid((pid_t)pid, &st, 0); }
 #endif
 
+/* ---------------- process start ---------------- */
+
+/* Output is bytes, the same on every platform: no "\n" → "\r\n" on Windows. */
+static void rt_platform_init(void) {
+#if defined(RT_WIN32)
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+}
+
 /* ---------------- resource limits ---------------- */
 
 /* --max-mem: allocation past the limit (beyond what the process uses now) fails, and the runtime

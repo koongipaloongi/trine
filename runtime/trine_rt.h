@@ -2063,6 +2063,7 @@ static void *trine_thread(void *arg) {
 }
 
 int main(int argc, char **argv) {
+    rt_platform_init();
     rt_parse_grants(argc, argv);
     static char outbuf[1 << 16];
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);

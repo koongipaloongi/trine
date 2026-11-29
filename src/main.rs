@@ -192,7 +192,10 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         return Ok(());
     }
     if cmd == "fmt" {
-        let src = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {}", path, e))?;
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {}", path, e))?;
+        // a file with Windows line endings is formatted as LF and written back with CRLF
+        let crlf = raw.contains("\r\n");
+        let src = if crlf { raw.replace("\r\n", "\n") } else { raw.clone() };
         let out = fmt::format(&src)?;
         if args.iter().any(|a| a == "--check") {
             if out != src {
@@ -201,9 +204,10 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             }
             return Ok(());
         }
+        let out = if crlf { out.replace('\n', "\r\n") } else { out };
         if args.iter().any(|a| a == "--stdout") {
             print!("{}", out);
-        } else if out != src {
+        } else if out != raw {
             std::fs::write(path, &out).map_err(|e| format!("can't write {}: {}", path, e))?;
         }
         return Ok(());

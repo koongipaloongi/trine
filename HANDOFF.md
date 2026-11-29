@@ -83,3 +83,11 @@ Size estimate: about 45 steps, roughly 15–25 sessions at the recent pace. Risk
   "1.1–1.2× C" needs re-measuring; the `.git` folder is empty (no history yet); no LICENSE;
   version is still 0.1.0.
 - Every step is packaged as `trine-vX.Y.tar.gz` in /home/claude (latest: v0.41).
+
+## 2026-11-29 morning: M0 in progress
+
+- GitHub: https://github.com/koongipaloongi/trine (CI on every push: `.github/workflows/ci.yml`). All five platforms green as of commit 82555c1.
+- User's Windows PC: project at `C:\Temp\trine\trine` (connected folder; the shell there is a Linux VM, so Windows runs go through CI or the user's PowerShell). VS Build Tools + Clang installed.
+- Done: P1 (rt_platform.h), P2 (toolchain), P5 (macOS, Linux arm64). P4 Windows: tests pass; conformance runner (tools/conform.py) not yet run there.
+- Next: P4 remainder (conform.py on Windows, Windows fuzz), P3 `--target` (zig cc), P6 WASM (needs the zig/wasmtime install approved), P8 binaries/installers.
+- Noticed: the interpreter panics with "Broken pipe" when stdout closes early (`trine run x.tr | head`): should exit quietly.

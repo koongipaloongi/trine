@@ -512,7 +512,7 @@ impl Parser {
         if !crate::ffi::supported_arch() {
             return Err(Error::new(span, "extern fn needs an x86-64 or arm64 machine"));
         }
-        if crate::ffi::lookup(&name).is_none() {
+        if !crate::ffi::available(&name, &sig, rl) {
             return Err(Error::new(nspan, format!("no C function `{}` in the C library or libm", name)));
         }
         if !self.at(&Tok::Eof) {

@@ -19,6 +19,8 @@ mod sched;
 mod sysio;
 mod text;
 mod ffi;
+#[cfg(target_family = "wasm")]
+mod ffi_wasm;
 mod toolchain;
 #[cfg(windows)]
 mod ffi_win;

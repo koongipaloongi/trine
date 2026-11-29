@@ -74,6 +74,11 @@ jobs:
           RUSTFLAGS: "-C link-arg=-zstack-size=268435456"
       - run: ls -la target/wasm32-wasip1/release/trine.wasm
       - run: python tools/playground_check.py target/wasm32-wasip1/release/trine.wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: The page's WASI layer, in Node
+        run: node playground/test_node.mjs target/wasm32-wasip1/release/trine.wasm
       - uses: actions/upload-artifact@v4
         with:
           name: trine-wasm

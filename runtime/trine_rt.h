@@ -7,25 +7,8 @@
  * Every user-visible behaviour (printing, errors, integer semantics) matches the reference
  * interpreter byte for byte; the differential tests depend on it.
  */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE /* pthread_timedjoin_np for --max-time */
-#endif
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
-#include <string.h>
+#include "rt_platform.h" /* everything from the operating system (M0 P1) */
 #include <math.h>
-#include <pthread.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-#define dup trine_posix_dup_ /* the runtime's dup() is reference counting */
-#include <unistd.h>
-#undef dup
-#include <dirent.h>
-#include <limits.h>
 
 /* T_IMM: a one-field constructor whose field is a scalar (`Some(3)`, `Ok(2.5)`), held in the value
    itself instead of a heap cell: aux = constructor id | field tag << 24, u = the field (42a) */
@@ -64,7 +47,7 @@ typedef struct { Obj h; int64_t n, cap, live, ixcap; V *k, *v; uint64_t *hs; uin
 #define AS_MAP(x) ((Map *)(x).u.o)
 /* a capability (see "capability-gated I/O"): Sys, or a directory (`root` canonical, `shown` as written) */
 /* py: a running Python script (37a): its process and the pipes to and from its driver */
-typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py, pid; FILE *to, *from; } Cap;
+typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from; } Cap;
 static void py_close(Cap *c);
 #define AS_CAP(x) ((Cap *)(x).u.o)
 static void map_free_parts(Map *m);
@@ -868,11 +851,8 @@ static V rt_add_own(V a, V b, int line, int col) {
             x = m;
             goto append;
         }
-#ifdef __GLIBC__
-        if (malloc_usable_size(x) < need) x = realloc(x, need * 2);
-#else
-        x = realloc(x, need);
-#endif
+        if (rt_usable_size(x) < need) x = realloc(x, need * 2);
+        if (!x) rt_oom();
         if (!x) rt_oom();
     append:
         memcpy(x->data + x->len, y->data, y->len);
@@ -921,7 +901,7 @@ static V rt_neg(V a, int line, int col) {
    segment, the code after a `spawn` into a new one after it, and segments are written out in
    order as they complete. Without tasks, output goes straight to stdout. */
 typedef struct Seg { char *p; int64_t n, cap; int done; char *err; struct Seg *next; } Seg;
-static pthread_mutex_t seg_mu = PTHREAD_MUTEX_INITIALIZER;
+static rt_mutex_t seg_mu = RT_MUTEX_INIT;
 static Seg *seg_head = NULL;
 static __thread Seg *my_seg = NULL;
 static Seg *seg_new(void) { Seg *s = calloc(1, sizeof(Seg)); if (!s) rt_oom(); return s; }
@@ -936,7 +916,7 @@ static void seg_flush_locked(void) {
 }
 static void rt_out(const char *p, int64_t n) {
     if (!my_seg) { fwrite(p, 1, n, stdout); return; }
-    pthread_mutex_lock(&seg_mu);
+    rt_mutex_lock(&seg_mu);
     if (my_seg == seg_head && !rt_task_jb) {
         /* the program's own segment reached the front: everything before it is out */
         if (my_seg->n) fwrite(my_seg->p, 1, my_seg->n, stdout);
@@ -949,7 +929,7 @@ static void rt_out(const char *p, int64_t n) {
         if (s->n + n > s->cap) { s->cap = (s->n + n) * 2 + 64; s->p = realloc(s->p, s->cap); if (!s->p) rt_oom(); }
         memcpy(s->p + s->n, p, n); s->n += n;
     }
-    pthread_mutex_unlock(&seg_mu);
+    rt_mutex_unlock(&seg_mu);
 }
 
 static V rt_print(V v) {
@@ -1205,17 +1185,21 @@ static int path_inside(const char *p, const char *root) {
     return p[n] == 0 || p[n] == '/' || (n == 1 && root[0] == '/');
 }
 static int granted(char **gs, int n, const char *canon) {
-    for (int i = 0; i < n; i++) { char r[PATH_MAX]; if (realpath(gs[i], r) && path_inside(canon, r)) return 1; }
+    for (int i = 0; i < n; i++) { char r[PATH_MAX]; if (rt_realpath(gs[i], r) && path_inside(canon, r)) return 1; }
     return 0;
 }
 /* resolve `name` inside `root` into out (as sysio.rs `resolve`); NULL on success, else the error */
 static V cap_resolve(const char *root, const char *name, int for_write, char *out, int *ok) {
     *ok = 0;
-    if (!name[0] || name[0] == '/') return cap_errf("'%s' is outside the directory", name);
+    if (!name[0] || rt_is_abs(name)) return cap_errf("'%s' is outside the directory", name);
+#if defined(RT_WIN32)
+    /* "a.txt:stream" (an alternate data stream) and "dir\\..\\x" (another separator) */
+    if (strchr(name, ':') || strchr(name, '\\')) return cap_errf("'%s' is outside the directory", name);
+#endif
     char joined[2 * PATH_MAX];
     snprintf(joined, sizeof joined, "%s/%s", root, name);
     char c[PATH_MAX];
-    if (realpath(joined, c)) {
+    if (rt_realpath(joined, c)) {
         if (!path_inside(c, root)) return cap_errf("'%s' is outside the directory", name);
         strcpy(out, c); *ok = 1; return UNIT;
     }
@@ -1227,12 +1211,12 @@ static V cap_resolve(const char *root, const char *name, int for_write, char *ou
     const char *file = slash + 1;
     if (!*file || !strcmp(file, "..") || !strcmp(file, ".")) return cap_errf("'%s' is outside the directory", name);
     *slash = 0;
-    if (!realpath(joined, c)) return cap_errf("'%s' doesn't exist", name);
+    if (!rt_realpath(joined, c)) return cap_errf("'%s' doesn't exist", name);
     if (!path_inside(c, root)) return cap_errf("'%s' is outside the directory", name);
     snprintf(out, PATH_MAX, "%s/%s", strcmp(c, "/") ? c : "", file);
     *ok = 1; return UNIT;
 }
-static int is_dir(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+static int is_dir(const char *p) { return rt_is_dir(p); }
 static int cmp_cstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 static int rt_allow_c = 0, rt_allow_python = 0;
@@ -1291,7 +1275,7 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
     case 33: if (sys && n == 1) {
                 fflush(stdout);
                 char *ln = NULL; size_t cap = 0;
-                ssize_t k = getline(&ln, &cap, stdin);
+                ssize_t k = rt_getline(&ln, &cap, stdin);
                 if (k <= 0) { free(ln); return cap_none(); }
                 if (ln[k - 1] == '\n') { k--; if (k > 0 && ln[k - 1] == '\r') k--; }
                 if (!utf8_valid(ln, k)) { free(ln); return cap_none(); }
@@ -1306,11 +1290,11 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
     case 35: if (sys && n == 2 && IS_OBJ(a[1], K_STR)) {
                 const char *p = AS_STR(a[1])->data;
                 char c[PATH_MAX];
-                if (!realpath(p, c)) {
+                if (!rt_realpath(p, c)) {
                     /* don't reveal whether an ungranted path exists */
                     char ab[2 * PATH_MAX + 2];
-                    if (p[0] == '/') snprintf(ab, sizeof ab, "%s", p);
-                    else { char cwd[PATH_MAX]; if (!getcwd(cwd, sizeof cwd)) cwd[0] = 0; snprintf(ab, sizeof ab, "%s/%s", cwd, p); }
+                    if (rt_is_abs(p)) snprintf(ab, sizeof ab, "%s", p);
+                    else { char cwd[PATH_MAX]; rt_getcwd(cwd, sizeof cwd); snprintf(ab, sizeof ab, "%s/%s", cwd, p); }
                     if (granted(g_read, g_nread, ab) || granted(g_write, g_nwrite, ab)) return cap_errf("'%s' doesn't exist", p);
                     return cap_errf("no permission for '%s' (run with --allow-read=%s or --allow-write=%s)", p, p, p);
                 }
@@ -1324,11 +1308,11 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 V e = cap_resolve(AS_CAP(a[0])->root, name, 0, p, &ok);
                 if (!ok) return e;
                 if (is_dir(p)) return cap_errf("'%s' is a directory", name);
-                int fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+                int fd = rt_open_nofollow(p, 0);
                 if (fd < 0) return cap_errf("can't read '%s'", name);
                 Buf b = {0}; char t[1 << 16]; ssize_t k;
-                while ((k = read(fd, t, sizeof t)) > 0) buf_put(&b, t, k);
-                close(fd);
+                while ((k = rt_fd_read(fd, t, sizeof t)) > 0) buf_put(&b, t, k);
+                rt_fd_close(fd);
                 if (k < 0) { free(b.p); return cap_errf("can't read '%s'", name); }
                 if (!utf8_valid(b.p ? b.p : "", b.n)) { free(b.p); return cap_errf("'%s' is not valid UTF-8", name); }
                 V s = str_v(b.p ? b.p : "", b.n); free(b.p); return cap_ok(s);
@@ -1339,24 +1323,17 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 V e = cap_resolve(AS_CAP(a[0])->root, name, 1, p, &ok);
                 if (!ok) return e;
                 if (is_dir(p)) return cap_errf("'%s' is a directory", name);
-                int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+                int fd = rt_open_nofollow(p, 1);
                 if (fd < 0) return cap_errf("can't write '%s'", name);
                 Str *s = AS_STR(a[2]); int64_t off = 0;
-                while (off < s->len) { ssize_t k = write(fd, s->data + off, s->len - off); if (k <= 0) break; off += k; }
-                close(fd);
+                while (off < s->len) { ssize_t k = rt_fd_write(fd, s->data + off, (size_t)(s->len - off)); if (k <= 0) break; off += k; }
+                rt_fd_close(fd);
                 if (off < s->len) return cap_errf("can't write '%s'", name);
                 return cap_ok(UNIT);
             } break;
     case 38: if (dir && n == 1) {
-                DIR *d = opendir(AS_CAP(a[0])->root);
-                if (!d) return cap_errf("can't read '%s'", AS_CAP(a[0])->shown);
-                char **names = NULL; int64_t k = 0, cap = 0; struct dirent *de;
-                while ((de = readdir(d))) {
-                    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-                    if (k == cap) { cap = cap ? cap * 2 : 16; names = realloc(names, sizeof(char *) * cap); }
-                    names[k++] = strdup(de->d_name);
-                }
-                closedir(d);
+                char **names = NULL; int64_t k = 0;
+                if (!rt_list_dir(AS_CAP(a[0])->root, &names, &k)) return cap_errf("can't read '%s'", AS_CAP(a[0])->shown);
                 if (k) qsort(names, k, sizeof(char *), cmp_cstr);
                 List *l = list_new(0);
                 for (int64_t i = 0; i < k; i++) { list_push_raw(l, str_lossy(names[i], (int64_t)strlen(names[i]))); free(names[i]); }
@@ -1445,14 +1422,11 @@ static V rt_text_builtin(int id, V *a, int n, int line, int col) {
 }
 
 /* ---------------- the Python bridge (37a; protocol in sysio.rs, driver text from the compiler) ---------------- */
-#include <sys/wait.h>
-#include <errno.h>
-#include <signal.h>
 static const char *trine_py_driver;
 static void py_close(Cap *c) {
     if (c->to) fclose(c->to);
     if (c->from) fclose(c->from);
-    if (c->pid > 0) { int st; waitpid(c->pid, &st, 0); }
+    if (c->pid > 0) rt_proc_wait(c->pid);
     c->to = c->from = NULL; c->pid = 0;
 }
 static V rt_python(Cap *d, const char *name) {
@@ -1460,29 +1434,12 @@ static V rt_python(Cap *d, const char *name) {
     char p[PATH_MAX]; int ok;
     V e = cap_resolve(d->root, name, 0, p, &ok);
     if (!ok) return e;
-    struct stat st;
-    if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) return cap_errf("'%s' is not a file", name);
-    int in[2], out[2], status[2];
-    if (pipe(in) || pipe(out) || pipe(status)) return cap_errf("can't start python3: %s", strerror(errno));
-    fcntl(status[1], F_SETFD, FD_CLOEXEC);
+    if (!rt_is_file(p)) return cap_errf("'%s' is not a file", name);
     fflush(stdout);
-    signal(SIGPIPE, SIG_IGN);
-    pid_t pid = fork();
-    if (pid < 0) return cap_errf("can't start python3: %s", strerror(errno));
-    if (pid == 0) {
-        dup2(in[0], 0); dup2(out[1], 1);
-        close(in[0]); close(in[1]); close(out[0]); close(out[1]); close(status[0]);
-        execlp("python3", "python3", "-c", trine_py_driver, p, (char *)NULL);
-        int err = errno; ssize_t w = write(status[1], &err, sizeof err); (void)w; _exit(127);
-    }
-    close(in[0]); close(out[1]); close(status[1]);
-    int err = 0; ssize_t k = read(status[0], &err, sizeof err); close(status[0]);
-    if (k == (ssize_t)sizeof err) {
-        close(in[1]); close(out[0]); int s_; waitpid(pid, &s_, 0);
-        return cap_errf("can't start python3: %s", strerror(err));
-    }
+    rt_proc pr; char err[256];
+    if (!rt_proc_python(trine_py_driver, p, &pr, err, sizeof err)) return cap_errf("can't start python3: %s", err);
     Cap *c = cap_new(0, 0, NULL, name);
-    c->py = 1; c->pid = pid; c->to = fdopen(in[1], "w"); c->from = fdopen(out[0], "r");
+    c->py = 1; c->pid = pr.pid; c->to = pr.to; c->from = pr.from;
     return cap_ok(mk_obj(c));
 }
 static V rt_py_call(Cap *c, Str *name, Str *args) {
@@ -1502,7 +1459,7 @@ static V rt_py_call(Cap *c, Str *name, Str *args) {
     free(b.p);
     if (bad) return cap_errf("the Python script has stopped");
     char *ln = NULL; size_t cap = 0;
-    ssize_t k = getline(&ln, &cap, c->from);
+    ssize_t k = rt_getline(&ln, &cap, c->from);
     if (k <= 0) { free(ln); return cap_errf("the Python script has stopped"); }
     if (ln[k - 1] == '\n') k--;
     V r;
@@ -1521,13 +1478,11 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id >= 41 && id <= 46) return rt_text_builtin(id, a, n, line, col);
     if (id == 47 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "not implemented: %s", AS_STR(a[0])->data);
     if (id == 50 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* now */
-        struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-        return mk_float((double)ts.tv_sec + (double)ts.tv_nsec / 1e9);
+        return mk_float(rt_now());
     }
     if (id == 51 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* seed */
-        uint64_t v = 0; FILE *f = fopen("/dev/urandom", "rb");
-        if (!f || fread(&v, 1, 8, f) != 8) { struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); v = (uint64_t)ts.tv_nsec ^ ((uint64_t)getpid() << 32); }
-        if (f) fclose(f);
+        uint64_t v = 0;
+        if (!rt_os_random(&v)) v = (uint64_t)rt_now_nsec() ^ ((uint64_t)rt_pid() << 32);
         return mk_int((int64_t)v);
     }
     if (id == 52 && n == 1 && a[0].tag == T_INT) {                                     /* random: SplitMix64 */
@@ -1820,7 +1775,7 @@ static void *par_worker(void *p) {
 #define PAR_MIN_CHUNK 1024
 static int par_threads(int64_t n) {
     static int ncpu = 0;
-    if (!ncpu) { long c = sysconf(_SC_NPROCESSORS_ONLN); ncpu = c < 1 ? 1 : c > 64 ? 64 : (int)c; }
+    if (!ncpu) { int c = rt_ncpu(); ncpu = c < 1 ? 1 : c > 64 ? 64 : c; }
     const char *e = getenv("TRINE_THREADS");
     int t = e ? atoi(e) : ncpu;
     if (t < 1) t = 1;
@@ -1838,22 +1793,19 @@ static int par_try(int64_t dp, V f, List *l, List *out, int line, int col) {
     if (t < 2) return 0;
     V *res = malloc(sizeof(V) * (size_t)l->len);
     if (!res) return 0;
-    ParJob jobs[64]; pthread_t th[64]; int started[64] = {0};
-    pthread_attr_t attr; pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+    ParJob jobs[64]; rt_thread_t th[64]; int started[64] = {0};
     int64_t per = (l->len + t - 1) / t;
     for (int k = 0; k < t; k++) {
         int64_t lo = k * per, hi = lo + per > l->len ? l->len : lo + per;
         jobs[k] = (ParJob){dp, f, l, res, lo, hi, 0};
-        if (k > 0) started[k] = pthread_create(&th[k], &attr, par_worker, &jobs[k]) == 0;
+        if (k > 0) started[k] = rt_thread_start(&th[k], par_worker, &jobs[k]);
     }
     par_worker(&jobs[0]);
     int failed = jobs[0].failed;
     for (int k = 1; k < t; k++) {
-        if (started[k]) pthread_join(th[k], NULL); else par_worker(&jobs[k]);
+        if (started[k]) rt_thread_join(th[k]); else par_worker(&jobs[k]);
         failed |= jobs[k].failed;
     }
-    pthread_attr_destroy(&attr);
     if (failed) { free(res); return 0; } /* rerun in order for the deterministic first error */
     (void)line; (void)col;
     for (int64_t i = 0; i < l->len; i++) list_push_raw(out, res[i]);
@@ -1877,10 +1829,10 @@ static void rt_tasks_init(void) {
     e = getenv("TRINE_THREADS");
     if (e) rt_task_threads = atoi(e);
 }
-typedef struct Task { Obj h; pthread_t th; int threaded, waited, failed; int64_t dp; V f, result; Seg *seg; } Task;
+typedef struct Task { Obj h; rt_thread_t th; int threaded, waited, failed; int64_t dp; V f, result; Seg *seg; } Task;
 static __thread Task *rt_cur_task;
 static int rt_running = 0; /* tasks whose thread hasn't finished */
-static pthread_cond_t rt_task_cv = PTHREAD_COND_INITIALIZER;
+static rt_cond_t rt_task_cv = RT_COND_INIT;
 static int rt_tasks_pending(void) { return seg_head != NULL || __atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0; }
 
 /* everything `v` reaches becomes shared (its counts change atomically from now on) */
@@ -1911,8 +1863,8 @@ static void rt_share(V v) {
 /* the program failed: wait for every task, write out the output in program order up to the
    first error (a task's, if it came first), report it, stop */
 static void rt_fail_all(void) {
-    pthread_mutex_lock(&seg_mu);
-    while (__atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0) pthread_cond_wait(&rt_task_cv, &seg_mu);
+    rt_mutex_lock(&seg_mu);
+    while (__atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0) rt_cond_wait(&rt_task_cv, &seg_mu);
     for (Seg *s = seg_head; s; s = s->next) {
         if (s->n) fwrite(s->p, 1, s->n, stdout);
         if (s->err && s->err[0]) { fflush(stdout); fputs(s->err, stderr); exit(1); }
@@ -1924,11 +1876,11 @@ static void rt_main_error(const char *text) {
     if (!my_seg) {
         /* the program's output is direct: tasks still running were spawned by it earlier and
            come first (their segments are all before this point) */
-        pthread_mutex_lock(&seg_mu);
+        rt_mutex_lock(&seg_mu);
         Seg *s = seg_new();
         if (!seg_head) seg_head = s; else { Seg *t = seg_head; while (t->next) t = t->next; t->next = s; }
         my_seg = s;
-        pthread_mutex_unlock(&seg_mu);
+        rt_mutex_unlock(&seg_mu);
     }
     my_seg->err = strdup(text);
     my_seg->done = 1;
@@ -1945,20 +1897,20 @@ static void *rt_task_main(void *arg) {
     rt_cur_task = t;
     my_seg = t->seg;
     /* testing: let the spawner run ahead, so ordering mistakes show up (the fuzzer sets it) */
-    if (rt_task_delay > 0 && t->threaded) usleep((useconds_t)rt_task_delay);
+    if (rt_task_delay > 0 && t->threaded) rt_sleep_us((long)rt_task_delay);
     jmp_buf jb;
     if (!setjmp(jb)) {
         rt_task_jb = &jb;
         t->result = rt_call_value(t->dp + 1, t->f, NULL, 0, 0, 0);
     }
     rt_task_jb = NULL;
-    pthread_mutex_lock(&seg_mu);
+    rt_mutex_lock(&seg_mu);
     my_seg->done = 1;
     seg_flush_locked();
     if (t->threaded) __atomic_fetch_add(&rt_live_done, trine_live, __ATOMIC_RELAXED);
     __atomic_fetch_sub(&rt_running, 1, __ATOMIC_RELEASE);
-    pthread_cond_broadcast(&rt_task_cv);
-    pthread_mutex_unlock(&seg_mu);
+    rt_cond_broadcast(&rt_task_cv);
+    rt_mutex_unlock(&seg_mu);
     return NULL;
 }
 
@@ -1978,19 +1930,16 @@ static V rt_spawn(int64_t dp, V f, int line, int col) {
         rt_share(f);
         t->f = cpy(f);
         Seg *ts = seg_new(), *next = seg_new();
-        pthread_mutex_lock(&seg_mu);
+        rt_mutex_lock(&seg_mu);
         Seg *cur = my_seg;
         if (!cur) { ts->next = next; next->next = NULL; if (seg_head) { Seg *e = seg_head; while (e->next) e = e->next; e->next = ts; } else seg_head = ts; }
         else { ts->next = next; next->next = cur->next; cur->next = ts; cur->done = 1; }
         my_seg = next;
         t->seg = ts;
         __atomic_fetch_add(&rt_running, 1, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&seg_mu);
-        pthread_attr_t attr; pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+        rt_mutex_unlock(&seg_mu);
         t->threaded = 1; t->waited = 0;
-        int ok = pthread_create(&t->th, &attr, rt_task_main, t) == 0;
-        pthread_attr_destroy(&attr);
+        int ok = rt_thread_start(&t->th, rt_task_main, t);
         if (ok) return mk_obj(t);
         t->threaded = 0; t->waited = 1;
         /* no thread: run it here, into its own segment */
@@ -2005,7 +1954,7 @@ static V rt_spawn(int64_t dp, V f, int line, int col) {
     return mk_obj(t);
 }
 static void rt_task_join(Task *t) {
-    if (t->threaded && !t->waited) { pthread_join(t->th, NULL); t->waited = 1; }
+    if (t->threaded && !t->waited) { rt_thread_join(t->th); t->waited = 1; }
     if (t->failed) {
         /* the task's error is the program's: on a task's own thread, stop it here (its segment
            comes after the failed one, so the walk reports the first error) */
@@ -2017,11 +1966,11 @@ static void rt_task_join(Task *t) {
    so far must have succeeded, as if they had run at their spawns */
 static void rt_effect_barrier(void) {
     if (!rt_tasks_pending()) return;
-    pthread_mutex_lock(&seg_mu);
-    while (__atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0) pthread_cond_wait(&rt_task_cv, &seg_mu);
+    rt_mutex_lock(&seg_mu);
+    while (__atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0) rt_cond_wait(&rt_task_cv, &seg_mu);
     int failed = 0;
     for (Seg *s = seg_head; s; s = s->next) if (s->err) failed = 1;
-    pthread_mutex_unlock(&seg_mu);
+    rt_mutex_unlock(&seg_mu);
     if (failed) rt_fail_all();
 }
 static V rt_wait(V tv, int line, int col) {
@@ -2089,20 +2038,8 @@ static void trine_init_literals(void);
 static V trine_main(void);
 static V trine_sys(void) { return mk_obj(cap_new(1, 0, NULL, NULL)); }
 
-#include <sys/resource.h>
-#include <time.h>
-#include <errno.h>
-/* --max-mem: cap the address space at what the process uses now plus the limit (Linux; reading
-   /proc). Allocation past it fails, and the runtime reports the limit. */
-static void rt_apply_mem_limit(void) {
-    if (rt_max_mem < 0) return;
-    long pages = 0;
-    FILE *f = fopen("/proc/self/statm", "r");
-    if (f) { if (fscanf(f, "%ld", &pages) != 1) pages = 0; fclose(f); }
-    rlim_t cap = (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE) + (rlim_t)rt_max_mem;
-    struct rlimit rl = { cap, cap };
-    setrlimit(RLIMIT_AS, &rl);
-}
+/* --max-mem: allocation past what the process uses now plus the limit fails (rt_platform.h) */
+static void rt_apply_mem_limit(void) { rt_platform_mem_limit(rt_max_mem); }
 static void *trine_thread(void *arg) {
     (void)arg;
     rt_apply_mem_limit();
@@ -2115,12 +2052,13 @@ static void *trine_thread(void *arg) {
     V r = trine_main();
     drop(r);
     /* every task was waited for (the scope rules); write out what is left in order */
-    pthread_mutex_lock(&seg_mu);
+    rt_mutex_lock(&seg_mu);
     for (Seg *s = seg_head; s; s = s->next) s->done = 1;
     seg_flush_locked();
-    pthread_mutex_unlock(&seg_mu);
+    rt_mutex_unlock(&seg_mu);
     my_seg = NULL;
     __atomic_fetch_add(&rt_live_done, trine_live, __ATOMIC_RELAXED);
+    rt_signal_done();
     return NULL;
 }
 
@@ -2128,26 +2066,17 @@ int main(int argc, char **argv) {
     rt_parse_grants(argc, argv);
     static char outbuf[1 << 16];
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)1 << 30); /* deep recursion is limited by depth, not the C stack */
-    pthread_t t;
-    if (pthread_create(&t, &attr, trine_thread, NULL) != 0) { trine_thread(NULL); }
-#ifdef __GLIBC__
+    rt_thread_t t;
+    if (!rt_thread_start(&t, trine_thread, NULL)) trine_thread(NULL);
     else if (rt_max_time > 0) {
         /* --max-time: wait for the program thread with a deadline */
-        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
-        double whole = (double)(long long)rt_max_time;
-        dl.tv_sec += (time_t)whole; dl.tv_nsec += (long)((rt_max_time - whole) * 1e9);
-        if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
-        if (pthread_timedjoin_np(t, NULL, &dl) == ETIMEDOUT) {
+        if (rt_thread_join_timeout(t, rt_max_time)) {
             fflush(stdout);
             fprintf(stderr, "%s:0:0: runtime error: time limit reached (--max-time=%g)\n", trine_path, rt_max_time);
             _exit(1);
         }
     }
-#endif
-    else pthread_join(t, NULL);
+    else rt_thread_join(t);
     fflush(stdout);
     if (getenv("TRINE_REPORT_STEPS") && rt_max_steps >= 0) fprintf(stderr, "steps: %lld\n", (long long)(rt_max_steps - rt_steps));
     if (getenv("TRINE_LEAKCHECK")) fprintf(stderr, "trine: %lld live objects at exit\n", (long long)(rt_live_done + trine_live));

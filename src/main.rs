@@ -19,6 +19,7 @@ mod sched;
 mod sysio;
 mod text;
 mod ffi;
+mod toolchain;
 #[cfg(windows)]
 mod ffi_win;
 mod fixes;
@@ -61,6 +62,7 @@ usage:
   trine tokens <file.tr>           the lexer's tokens, one per line (compared with selfhost/lexer.tr)
   trine lsp                        language server on stdio (diagnostics, hover types, inlay hints)
   trine repl                       interactive: definitions show their types, expressions their values
+  trine toolchain                  the C compiler native builds use (or how to install one)
   trine fmt <file.tr> [--check|--stdout]   format in place (or check / print)
   trine doc <file.tr>              Markdown reference: types, traits, functions with inferred types
   trine lint <file.tr> [--strict]  warnings: unused variables and functions, `var` never reassigned
@@ -144,6 +146,9 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     }
     sysio::set_grants(grants);
     interp::start_clock();
+    if args.first().map(|a| a.as_str()) == Some("toolchain") {
+        std::process::exit(toolchain::report());
+    }
     if args.first().map(|a| a.as_str()) == Some("lsp") {
         return lsp::serve();
     }
@@ -258,10 +263,12 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             }
         }
         "build" => {
-            let out = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+            // Windows: `-o name` makes `name.exe`, as cargo and go do (a file without it can't be run)
+            let exe_name = |p: std::path::PathBuf| if cfg!(windows) && p.extension().is_none() { p.with_extension("exe") } else { p };
+            let out = args.iter().position(|a| a == "-o").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from).map(exe_name);
             let emit = args.iter().position(|a| a == "--emit-c").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
             let debug = args.iter().any(|a| a == "--debug");
-            let default_out = std::path::PathBuf::from(path.trim_end_matches(".tr"));
+            let default_out = exe_name(std::path::PathBuf::from(path.trim_end_matches(".tr")));
             let sched = load_schedule(path, &args)?;
             let native_cpu = args.iter().any(|a| a == "--native-cpu");
             let pgo = args.iter().any(|a| a == "--pgo");

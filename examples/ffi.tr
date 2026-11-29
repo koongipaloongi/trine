@@ -5,7 +5,7 @@ extern fn ldexp(x: Float, e: Int) -> Float
 
 fn main():
   print(hypot(3.0, 4.0))
-  print(cbrt(27.0))
+  print(format_float(cbrt(27.0), 6))  # C libraries differ in the last bit
   print(labs(-42))
   print(ldexp(1.5, 4))
   var t = 0.0

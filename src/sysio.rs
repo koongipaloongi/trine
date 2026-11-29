@@ -47,6 +47,8 @@ impl Drop for PyProc {
 }
 
 pub const PY_DRIVER: &str = r#"import sys, json, importlib.util
+sys.stdin.reconfigure(encoding="utf-8", newline="\n")
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 out = sys.stdout
 sys.stdout = sys.stderr
 load_error = None
@@ -94,14 +96,13 @@ fn json_str(s: &str) -> String {
 
 fn py_start(path: &Path, shown: &str) -> Result<PyProc, String> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new("python3")
-        .arg("-c")
-        .arg(PY_DRIVER)
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("can't start python3: {}", e))?;
+    // Windows installs from python.org name it `python` (the Store's is `python3`)
+    let start = |exe: &str| Command::new(exe).arg("-c").arg(PY_DRIVER).arg(path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+    let spawned = match start("python3") {
+        Err(e) if cfg!(windows) => start("python").map_err(|_| e),
+        r => r,
+    };
+    let mut child = spawned.map_err(|e| format!("can't start python3: {}", e))?;
     let stdin = child.stdin.take().unwrap();
     let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     Ok(PyProc { shown: shown.to_string(), io: std::cell::RefCell::new(Some((child, stdin, stdout))) })
@@ -285,7 +286,12 @@ fn inside(p: &Path, root: &Path) -> bool {
 /// Resolve `name` inside `root`: no absolute paths, and the result (after following symbolic
 /// links) must stay inside. For a path that doesn't exist yet (`for_write`), its parent must.
 fn resolve(root: &Path, name: &str, for_write: bool) -> Result<PathBuf, String> {
-    if name.is_empty() || Path::new(name).is_absolute() {
+    // absolute on any platform ("/x"; Windows also "\\x", "C:x"), and on Windows a second
+    // separator ('\\') or an alternate data stream ("a.txt:s"): the same names are refused everywhere
+    // a program could be moved to, as the native runtime does
+    let b = name.as_bytes();
+    let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    if name.is_empty() || Path::new(name).is_absolute() || b[0] == b'/' || (cfg!(windows) && (b[0] == b'\\' || drive || name.contains(':') || name.contains('\\'))) {
         return Err(format!("'{}' is outside the directory", name));
     }
     let joined = root.join(name);

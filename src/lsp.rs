@@ -210,8 +210,13 @@ struct Doc {
     last_good: Option<Analysis>,
 }
 
+/// `file:///home/x/a.tr` → `/home/x/a.tr`; on Windows `file:///C:/x/a.tr` → `C:/x/a.tr`.
 fn uri_to_path(uri: &str) -> String {
-    let p = uri.strip_prefix("file://").unwrap_or(uri);
+    let mut p = uri.strip_prefix("file://").unwrap_or(uri);
+    let b = p.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && (b[2] == b':' || p[2..].starts_with("%3A") || p[2..].starts_with("%3a")) {
+        p = &p[1..];
+    }
     // percent-decoding (spaces and the like)
     let b = p.as_bytes();
     let mut out = Vec::new();
@@ -228,6 +233,24 @@ fn uri_to_path(uri: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A path → a `file://` URI (forward slashes; a Windows drive gets the leading `/`).
+pub fn path_to_uri(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    let mut out = String::from("file://");
+    if !p.starts_with('/') {
+        out.push('/');
+    }
+    for ch in p.chars() {
+        match ch {
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '%' => out.push_str("%25"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Character column (1-based) on `line_text` → UTF-16 offset (0-based), as LSP counts.
@@ -557,8 +580,8 @@ pub fn serve() -> Result<(), String> {
                         let (target, text) = if file == path {
                             (uri.clone(), d.text.clone())
                         } else {
-                            let abs = std::fs::canonicalize(&file).map(|p| p.display().to_string()).unwrap_or(file.clone());
-                            (format!("file://{}", abs), std::fs::read_to_string(&file).unwrap_or_default())
+                            let abs = crate::modules::canonical(std::path::Path::new(&file)).display().to_string();
+                            (path_to_uri(&abs), std::fs::read_to_string(&file).unwrap_or_default())
                         };
                         let lt = text.lines().nth(l as usize - 1).unwrap_or("");
                         let ch = utf16_col(lt, c);

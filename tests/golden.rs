@@ -392,8 +392,21 @@ fn fuzz_regressions_stay_fixed() {
     assert!(n >= 6);
 }
 
+/// The C compiler native builds use, as `trine toolchain` finds it (M0 P2).
+fn cc() -> Option<String> {
+    static CC: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CC.get_or_init(|| {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).arg("toolchain").output().ok()?;
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        let line = out.lines().find(|l| l.starts_with("C compiler: "))?;
+        let rest = &line["C compiler: ".len()..];
+        Some(rest[..rest.rfind(" (found by").unwrap_or(rest.len())].to_string())
+    })
+    .clone()
+}
+
 fn has_cc() -> bool {
-    Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into())).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    cc().is_some()
 }
 
 /// Roadmap #23: every golden program compiles to native code and produces exactly its golden output.
@@ -411,7 +424,7 @@ fn native_backend_matches_golden_output_without_leaks() {
         if path.extension().map_or(false, |e| e == "tr") {
             let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
             for debug in [false, true] {
-                let exe = dir.join(format!("{}{}", path.file_stem().unwrap().to_str().unwrap(), if debug { "_dbg" } else { "" }));
+                let exe = dir.join(format!("{}{}{}", path.file_stem().unwrap().to_str().unwrap(), if debug { "_dbg" } else { "" }, std::env::consts::EXE_SUFFIX));
                 let mut args = vec!["build", path.to_str().unwrap(), "-o", exe.to_str().unwrap()];
                 if debug {
                     args.push("--debug");
@@ -467,7 +480,7 @@ fn bet3_invalid_schedules_are_rejected_safely() {
     std::fs::create_dir_all(&dir).unwrap();
     let sched = dir.join("bad.sched");
     std::fs::write(&sched, "matmul:\n  order i j\n  vectorize t 4\ntranspose:\n  order j i\n").unwrap();
-    let exe = dir.join("k");
+    let exe = dir.join(format!("k{}", std::env::consts::EXE_SUFFIX));
     let p = root().join("examples/kernels.tr");
     let (ok, _, stderr) = trine(&["build", p.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--schedule", sched.to_str().unwrap()]);
     assert!(ok, "{}", stderr);
@@ -536,7 +549,7 @@ fn native_code_is_clean_under_sanitizers() {
     }
     let probe = std::env::temp_dir().join(format!("trine-asan-probe-{}.c", std::process::id()));
     std::fs::write(&probe, "int main(void){return 0;}").unwrap();
-    let ok = Command::new("cc").arg(&probe).arg("-fsanitize=address,undefined").arg("-o").arg(probe.with_extension("out")).output().map(|o| o.status.success()).unwrap_or(false);
+    let ok = Command::new(cc().unwrap()).arg(&probe).arg("-fsanitize=address,undefined").arg("-o").arg(probe.with_extension("out")).output().map(|o| o.status.success()).unwrap_or(false);
     std::fs::remove_file(&probe).ok();
     std::fs::remove_file(probe.with_extension("out")).ok();
     if !ok {
@@ -1408,7 +1421,9 @@ fn language_server_goes_to_definitions() {
     let path = std::fs::canonicalize(root().join("examples/modules_demo.tr")).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     let esc = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
-    let uri = format!("file://{}", path.display());
+    let shown = path.display().to_string().replace('\\', "/");
+    let shown = shown.strip_prefix("//?/").unwrap_or(&shown).to_string();
+    let uri = if shown.starts_with('/') { format!("file://{}", shown) } else { format!("file:///{}", shown) };
     send(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","text":"{}"}}}}}}"#, uri, esc));
     assert!(recv().contains(r#""diagnostics":[]"#));
     let lines: Vec<&str> = text.lines().collect();
@@ -1485,9 +1500,9 @@ fn tasks_run_in_parallel_in_program_order_and_race_free() {
     if has_cc() {
         let probe = dir.join("probe.c");
         std::fs::write(&probe, "int main(void){return 0;}").unwrap();
-        let tsan = Command::new("cc").arg(&probe).arg("-fsanitize=thread").arg("-o").arg(dir.join("probe")).output().map(|o| o.status.success()).unwrap_or(false);
+        let tsan = Command::new(cc().unwrap()).arg(&probe).arg("-fsanitize=thread").arg("-o").arg(dir.join("probe")).output().map(|o| o.status.success()).unwrap_or(false);
         if tsan {
-            let exe = dir.join("tasks");
+            let exe = dir.join(format!("tasks{}", std::env::consts::EXE_SUFFIX));
             let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["build", p.to_str().unwrap(), "-o", exe.to_str().unwrap()]).env("TRINE_TSAN", "1").output().unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             for delay in ["0", "2000"] {

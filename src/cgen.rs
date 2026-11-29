@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
+/// The operating-system layer the runtime includes (M0 P1).
+pub const PLATFORM: &str = include_str!("../runtime/rt_platform.h");
 
 const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait"];
 
@@ -1087,7 +1089,7 @@ fn writes_slot(ops: &[Op], slot: u32) -> bool {
 /// Is a C compiler available? (Probed once per process.)
 pub fn have_cc() -> bool {
     static CC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CC.get_or_init(|| std::process::Command::new("cc").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
+    *CC.get_or_init(|| crate::toolchain::find().is_some())
 }
 
 /// Build with AddressSanitizer + UBSan (testing; also the `TRINE_SANITIZE` environment variable).
@@ -1131,14 +1133,15 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     let c_path = dir.join("program.c");
     std::fs::write(&c_path, &c).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("trine_rt.h"), RUNTIME).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("rt_platform.h"), PLATFORM).map_err(|e| e.to_string())?;
     if let Some(p) = emit_c {
         std::fs::write(p, &c).map_err(|e| e.to_string())?;
     }
     let exe = match out {
         Some(p) => p.to_path_buf(),
-        None => dir.join("program"),
+        None => dir.join(format!("program{}", std::env::consts::EXE_SUFFIX)),
     };
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let cc = crate::toolchain::find().ok_or_else(crate::toolchain::missing)?.cc.clone();
     let mut cmd = Command::new(&cc);
     // -ffp-contract=off: never fuse a*b+c into one rounding (FMA); results must match the
     // interpreter bit for bit, and schedules must not change them either.
@@ -1168,8 +1171,8 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
         // testing: data races between tasks (28b) abort
         cmd.args(["-g", "-fsanitize=thread", "-fno-omit-frame-pointer"]);
     }
-    cmd.args(["-lm", "-lpthread"]);
-    let output = cmd.output().map_err(|e| format!("can't run C compiler `{}`: {} (set CC to choose one)", cc, e))?;
+    cmd.args(crate::toolchain::link_flags());
+    let output = cmd.output().map_err(|e| format!("can't run C compiler `{}`: {} (set CC to choose one)", cc.display(), e))?;
     if out.is_some() {
         std::fs::remove_dir_all(&dir).ok(); // the executable lives elsewhere: clean up the build dir
     }

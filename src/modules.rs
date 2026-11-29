@@ -105,8 +105,15 @@ enum LoadErr {
     Msg(String),
 }
 
-fn canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+/// The canonical path, without Windows' `\\?\` prefix when the path doesn't need it (so messages
+/// show `C:\x\a.tr`, as the user wrote it).
+pub fn canonical(p: &Path) -> PathBuf {
+    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = c.to_string_lossy();
+    if cfg!(windows) && s.starts_with(r"\\?\") && !s.starts_with(r"\\?\UNC\") && s.len() < 260 {
+        return PathBuf::from(&s[4..]);
+    }
+    c
 }
 
 impl Loader {

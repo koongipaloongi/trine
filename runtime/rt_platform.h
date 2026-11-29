@@ -1,0 +1,595 @@
+/* Trine runtime platform layer (M0 P1).
+ *
+ * Everything the runtime needs from the operating system goes through this header, so the rest
+ * of trine_rt.h is plain C11 plus the GNU extensions Clang and GCC share (statement expressions,
+ * __thread, __atomic_*, __builtin_*_overflow). Three implementations:
+ *
+ *   - POSIX (Linux, macOS, the BSDs): pthreads, open(O_NOFOLLOW), realpath, fork/exec;
+ *   - Win32 (Windows with Clang): Win32 threads, CreateFile, GetFinalPathNameByHandle,
+ *     CreateProcess, job objects;
+ *   - TRINE_NO_THREADS (WASI and other single-threaded targets): threads never start, so
+ *     `spawn` and `par_map` run in place (the meaning is sequential anyway).
+ *
+ * Paths handed to the rest of the runtime always use '/' separators, on Windows too
+ * ("C:/Users/x"), so path_inside and the error messages are the same everywhere.
+ */
+#ifndef TRINE_RT_PLATFORM_H
+#define TRINE_RT_PLATFORM_H
+
+#define dup trine_posix_dup_ /* the runtime's dup() is reference counting, not the C library's */
+#if defined(_WIN32)
+#define RT_WIN32 1
+#ifndef _CRT_RAND_S
+#define _CRT_RAND_S /* rand_s */
+#endif
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <io.h>
+#include <direct.h>
+#include <process.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <time.h>
+#undef ERROR
+#undef IN
+#undef OUT
+#undef OPTIONAL
+#undef interface
+#undef small
+#undef near
+#undef far
+typedef intptr_t ssize_t;
+#else
+#define RT_POSIX 1
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <signal.h>
+#ifndef TRINE_NO_THREADS
+#include <pthread.h>
+#endif
+#if !defined(TRINE_NO_PROCESSES) && !defined(__wasi__)
+#include <sys/wait.h>
+#include <sys/resource.h>
+#endif
+#include <unistd.h>
+#endif
+#include <limits.h>
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+/* ---------------- threads, locks, condition variables ---------------- */
+/* (dup stays renamed while this header is read: the POSIX code below calls dup2 only) */
+
+typedef void *(*rt_thread_fn)(void *);
+
+#if defined(TRINE_NO_THREADS)
+typedef int rt_thread_t;
+typedef int rt_mutex_t;
+typedef int rt_cond_t;
+#define RT_MUTEX_INIT 0
+#define RT_COND_INIT 0
+static int rt_thread_start(rt_thread_t *t, rt_thread_fn f, void *arg) { (void)t; (void)f; (void)arg; return 0; }
+static void rt_thread_join(rt_thread_t t) { (void)t; }
+static int rt_thread_join_timeout(rt_thread_t t, double secs) { (void)t; (void)secs; return 1; }
+static void rt_mutex_lock(rt_mutex_t *m) { (void)m; }
+static void rt_mutex_unlock(rt_mutex_t *m) { (void)m; }
+static void rt_cond_wait(rt_cond_t *c, rt_mutex_t *m) { (void)c; (void)m; }
+static void rt_cond_broadcast(rt_cond_t *c) { (void)c; }
+
+#elif defined(RT_WIN32)
+typedef struct { HANDLE h; } rt_thread_t;
+typedef SRWLOCK rt_mutex_t;
+typedef CONDITION_VARIABLE rt_cond_t;
+#define RT_MUTEX_INIT SRWLOCK_INIT
+#define RT_COND_INIT CONDITION_VARIABLE_INIT
+typedef struct { rt_thread_fn f; void *arg; } rt_thread_boot;
+static DWORD WINAPI rt_thread_tramp(LPVOID p) {
+    rt_thread_boot b = *(rt_thread_boot *)p;
+    free(p);
+    b.f(b.arg);
+    return 0;
+}
+/* 1 GiB stacks, as on POSIX: deep recursion is limited by depth, not by the C stack */
+static int rt_thread_start(rt_thread_t *t, rt_thread_fn f, void *arg) {
+    rt_thread_boot *b = malloc(sizeof *b);
+    if (!b) return 0;
+    b->f = f; b->arg = arg;
+    t->h = CreateThread(NULL, (SIZE_T)1 << 30, rt_thread_tramp, b, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    if (!t->h) { free(b); return 0; }
+    return 1;
+}
+static void rt_thread_join(rt_thread_t t) { WaitForSingleObject(t.h, INFINITE); CloseHandle(t.h); }
+/* 0: joined; 1: the deadline passed first */
+static int rt_thread_join_timeout(rt_thread_t t, double secs) {
+    DWORD ms = secs * 1000.0 > 4.0e9 ? INFINITE - 1 : (DWORD)(secs * 1000.0);
+    if (WaitForSingleObject(t.h, ms) == WAIT_TIMEOUT) return 1;
+    CloseHandle(t.h);
+    return 0;
+}
+static void rt_mutex_lock(rt_mutex_t *m) { AcquireSRWLockExclusive(m); }
+static void rt_mutex_unlock(rt_mutex_t *m) { ReleaseSRWLockExclusive(m); }
+static void rt_cond_wait(rt_cond_t *c, rt_mutex_t *m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
+static void rt_cond_broadcast(rt_cond_t *c) { WakeAllConditionVariable(c); }
+
+#else
+typedef pthread_t rt_thread_t;
+typedef pthread_mutex_t rt_mutex_t;
+typedef pthread_cond_t rt_cond_t;
+#define RT_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+#define RT_COND_INIT PTHREAD_COND_INITIALIZER
+static int rt_thread_start(rt_thread_t *t, rt_thread_fn f, void *arg) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)1 << 30); /* deep recursion is limited by depth, not the C stack */
+    int ok = pthread_create(t, &attr, f, arg) == 0;
+    pthread_attr_destroy(&attr);
+    return ok;
+}
+static void rt_thread_join(rt_thread_t t) { pthread_join(t, NULL); }
+static void rt_mutex_lock(rt_mutex_t *m) { pthread_mutex_lock(m); }
+static void rt_mutex_unlock(rt_mutex_t *m) { pthread_mutex_unlock(m); }
+static void rt_cond_wait(rt_cond_t *c, rt_mutex_t *m) { pthread_cond_wait(c, m); }
+static void rt_cond_broadcast(rt_cond_t *c) { pthread_cond_broadcast(c); }
+/* 0: joined; 1: the deadline passed first. Portable (macOS has no pthread_timedjoin_np): the
+   thread's own exit isn't observable, so the caller's thread function sets rt_main_done. */
+static pthread_mutex_t rt_done_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t rt_done_cv = PTHREAD_COND_INITIALIZER;
+static int rt_main_done = 0;
+static void rt_signal_done(void) {
+    pthread_mutex_lock(&rt_done_mu);
+    rt_main_done = 1;
+    pthread_cond_broadcast(&rt_done_cv);
+    pthread_mutex_unlock(&rt_done_mu);
+}
+static int rt_thread_join_timeout(rt_thread_t t, double secs) {
+    struct timespec dl;
+    timespec_get(&dl, TIME_UTC);
+    double whole = (double)(long long)secs;
+    dl.tv_sec += (time_t)whole;
+    dl.tv_nsec += (long)((secs - whole) * 1e9);
+    if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&rt_done_mu);
+    int timed_out = 0;
+    while (!rt_main_done && !timed_out) timed_out = pthread_cond_timedwait(&rt_done_cv, &rt_done_mu, &dl) == ETIMEDOUT;
+    int done = rt_main_done;
+    pthread_mutex_unlock(&rt_done_mu);
+    if (!done) return 1;
+    pthread_join(t, NULL);
+    return 0;
+}
+#endif
+#if !defined(RT_POSIX) || defined(TRINE_NO_THREADS)
+static void rt_signal_done(void) {}
+#endif
+
+/* ---------------- time, sleeping, processors ---------------- */
+
+/* seconds since the epoch, as a double (C11 timespec_get: glibc, macOS 10.15+, the UCRT, WASI) */
+static double rt_now(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+static long rt_now_nsec(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (long)ts.tv_nsec;
+}
+static void rt_sleep_us(long us) {
+#if defined(RT_WIN32)
+    Sleep((DWORD)((us + 999) / 1000));
+#else
+    usleep((useconds_t)us);
+#endif
+}
+static int rt_ncpu(void) {
+#if defined(TRINE_NO_THREADS)
+    return 1;
+#elif defined(RT_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (int)si.dwNumberOfProcessors;
+#else
+    long c = sysconf(_SC_NPROCESSORS_ONLN);
+    return c < 1 ? 1 : (int)c;
+#endif
+}
+static int64_t rt_pid(void) {
+#if defined(RT_WIN32)
+    return (int64_t)GetCurrentProcessId();
+#else
+    return (int64_t)getpid();
+#endif
+}
+/* 8 random bytes from the operating system; 0 if there are none */
+static int rt_os_random(uint64_t *v) {
+#if defined(RT_WIN32)
+    unsigned int a, b;
+    if (rand_s(&a) || rand_s(&b)) return 0;
+    *v = (uint64_t)a << 32 | b;
+    return 1;
+#else
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return 0;
+    int ok = fread(v, 1, 8, f) == 8;
+    fclose(f);
+    return ok;
+#endif
+}
+
+/* ---------------- files and directories ---------------- */
+
+/* one line from f, without the limit getline has on some systems; -1 at the end */
+static ssize_t rt_getline(char **ln, size_t *cap, FILE *f) {
+    size_t n = 0;
+    int c;
+    for (;;) {
+        c = getc(f);
+        if (c == EOF) break;
+        if (n + 2 > *cap) {
+            size_t nc = *cap ? *cap * 2 : 128;
+            char *p = realloc(*ln, nc);
+            if (!p) return -1;
+            *ln = p; *cap = nc;
+        }
+        (*ln)[n++] = (char)c;
+        if (c == '\n') break;
+    }
+    if (n == 0 && c == EOF) return -1;
+    if (!*ln) { *ln = malloc(1); *cap = 1; }
+    (*ln)[n] = 0;
+    return (ssize_t)n;
+}
+
+/* an absolute path on this platform ("/x"; on Windows also "\x", "C:x", "C:/x") */
+static int rt_is_abs(const char *p) {
+#if defined(RT_WIN32)
+    if (p[0] == '/' || p[0] == '\\') return 1;
+    if (((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z') && p[1] == ':') return 1;
+    return 0;
+#else
+    return p[0] == '/';
+#endif
+}
+
+#if defined(RT_WIN32)
+static void rt_slashes(char *p) { for (; *p; p++) if (*p == '\\') *p = '/'; }
+/* the final path of an open handle, '/'-separated, without the \\?\ prefix */
+static int rt_handle_path(HANDLE h, char *out) {
+    char tmp[PATH_MAX + 8];
+    DWORD n = GetFinalPathNameByHandleA(h, tmp, (DWORD)sizeof tmp, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (n == 0 || n >= sizeof tmp) return 0;
+    const char *s = tmp;
+    if (!strncmp(s, "\\\\?\\UNC\\", 8)) { out[0] = '/'; out[1] = '/'; s += 8; strncpy(out + 2, s, PATH_MAX - 3); out[PATH_MAX - 1] = 0; rt_slashes(out); return 1; }
+    if (!strncmp(s, "\\\\?\\", 4)) s += 4;
+    strncpy(out, s, PATH_MAX - 1);
+    out[PATH_MAX - 1] = 0;
+    rt_slashes(out);
+    return 1;
+}
+#endif
+
+/* the canonical path of an existing file or directory (links followed), or 0 */
+static int rt_realpath(const char *p, char *out) {
+#if defined(RT_WIN32)
+    HANDLE h = CreateFileA(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int ok = rt_handle_path(h, out);
+    CloseHandle(h);
+    return ok;
+#else
+    return realpath(p, out) != NULL;
+#endif
+}
+static int rt_getcwd(char *out, size_t n) {
+#if defined(RT_WIN32)
+    if (!_getcwd(out, (int)n)) { out[0] = 0; return 0; }
+    rt_slashes(out);
+    return 1;
+#else
+    if (!getcwd(out, n)) { out[0] = 0; return 0; }
+    return 1;
+#endif
+}
+static int rt_is_dir(const char *p) {
+#if defined(RT_WIN32)
+    DWORD a = GetFileAttributesA(p);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+static int rt_is_file(const char *p) {
+#if defined(RT_WIN32)
+    DWORD a = GetFileAttributesA(p);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
+
+/* Open a file for reading, or for writing (created, truncated), never following a symbolic link
+   at the last step (it could point outside a granted directory). A file descriptor, or -1. */
+static int rt_open_nofollow(const char *p, int write) {
+#if defined(RT_WIN32)
+    DWORD a = GetFileAttributesA(p);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) return -1;
+    HANDLE h = CreateFileA(p, write ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           write ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) { CloseHandle(h); return -1; }
+    if (write && !SetEndOfFile(h)) { CloseHandle(h); return -1; }
+    int fd = _open_osfhandle((intptr_t)h, (write ? _O_WRONLY : _O_RDONLY) | _O_BINARY);
+    if (fd < 0) CloseHandle(h);
+    return fd;
+#else
+    return write ? open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666) : open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+#endif
+}
+static ssize_t rt_fd_read(int fd, void *b, size_t n) {
+#if defined(RT_WIN32)
+    return _read(fd, b, (unsigned)(n > 1u << 30 ? 1u << 30 : n));
+#else
+    return read(fd, b, n);
+#endif
+}
+static ssize_t rt_fd_write(int fd, const void *b, size_t n) {
+#if defined(RT_WIN32)
+    return _write(fd, b, (unsigned)(n > 1u << 30 ? 1u << 30 : n));
+#else
+    return write(fd, b, n);
+#endif
+}
+static void rt_fd_close(int fd) {
+#if defined(RT_WIN32)
+    _close(fd);
+#else
+    close(fd);
+#endif
+}
+
+/* The names in a directory (without "." and ".."), malloc'd; 0 if it can't be read. */
+static int rt_list_dir(const char *root, char ***names, int64_t *count) {
+    char **v = NULL;
+    int64_t k = 0, cap = 0;
+#if defined(RT_WIN32)
+    char pat[PATH_MAX + 4];
+    snprintf(pat, sizeof pat, "%s/*", root);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (GetLastError() != ERROR_FILE_NOT_FOUND) return 0;
+        *names = NULL; *count = 0; return 1;
+    }
+    do {
+        const char *nm = fd.cFileName;
+#else
+    DIR *d = opendir(root);
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d))) {
+        const char *nm = de->d_name;
+#endif
+        if (!strcmp(nm, ".") || !strcmp(nm, "..")) continue;
+        if (k == cap) { cap = cap ? cap * 2 : 16; v = realloc(v, sizeof(char *) * (size_t)cap); }
+        size_t len = strlen(nm);
+        v[k] = malloc(len + 1);
+        memcpy(v[k], nm, len + 1);
+        k++;
+#if defined(RT_WIN32)
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    }
+    closedir(d);
+#endif
+    *names = v; *count = k;
+    return 1;
+}
+
+/* ---------------- child processes (the Python bridge) ---------------- */
+
+typedef struct { FILE *to, *from; intptr_t pid; } rt_proc;
+
+#if defined(RT_WIN32)
+/* Windows: the driver is written to a temporary file (a multi-line -c argument doesn't survive
+   command-line quoting), then `python3`, or `python` when that isn't on the PATH, runs it. */
+static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, char *err, size_t errn) {
+    char dir[MAX_PATH], drv[MAX_PATH];
+    if (!GetTempPathA(sizeof dir, dir) || !GetTempFileNameA(dir, "trp", 0, drv)) { snprintf(err, errn, "no temporary directory"); return 0; }
+    FILE *f = fopen(drv, "wb");
+    if (!f) { snprintf(err, errn, "no temporary directory"); return 0; }
+    fputs(driver, f);
+    fclose(f);
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE in_r, in_w, out_r, out_w;
+    if (!CreatePipe(&in_r, &in_w, &sa, 0)) { snprintf(err, errn, "can't make a pipe"); return 0; }
+    if (!CreatePipe(&out_r, &out_w, &sa, 0)) { CloseHandle(in_r); CloseHandle(in_w); snprintf(err, errn, "can't make a pipe"); return 0; }
+    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = in_r;
+    si.hStdOutput = out_w;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION pi;
+    const char *exes[] = { "python3", "python" };
+    int started = 0;
+    for (int i = 0; i < 2 && !started; i++) {
+        char cmd[3 * MAX_PATH + 64];
+        snprintf(cmd, sizeof cmd, "%s \"%s\" \"%s\"", exes[i], drv, script);
+        started = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    }
+    CloseHandle(in_r);
+    CloseHandle(out_w);
+    if (!started) {
+        CloseHandle(in_w); CloseHandle(out_r);
+        snprintf(err, errn, "No such file or directory");
+        return 0;
+    }
+    CloseHandle(pi.hThread);
+    pr->pid = (intptr_t)pi.hProcess;
+    pr->to = _fdopen(_open_osfhandle((intptr_t)in_w, _O_WRONLY | _O_BINARY), "wb");
+    pr->from = _fdopen(_open_osfhandle((intptr_t)out_r, _O_RDONLY | _O_BINARY), "rb");
+    return 1;
+}
+static void rt_proc_wait(intptr_t pid) {
+    WaitForSingleObject((HANDLE)pid, INFINITE);
+    CloseHandle((HANDLE)pid);
+}
+#elif defined(TRINE_NO_PROCESSES) || defined(__wasi__)
+static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, char *err, size_t errn) {
+    (void)driver; (void)script; (void)pr;
+    snprintf(err, errn, "this platform can't start processes");
+    return 0;
+}
+static void rt_proc_wait(intptr_t pid) { (void)pid; }
+#else
+static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, char *err, size_t errn) {
+    int in[2], out[2], status[2];
+    if (pipe(in) || pipe(out) || pipe(status)) { snprintf(err, errn, "%s", strerror(errno)); return 0; }
+    fcntl(status[1], F_SETFD, FD_CLOEXEC);
+    signal(SIGPIPE, SIG_IGN);
+    pid_t pid = fork();
+    if (pid < 0) { snprintf(err, errn, "%s", strerror(errno)); return 0; }
+    if (pid == 0) {
+        dup2(in[0], 0); dup2(out[1], 1);
+        close(in[0]); close(in[1]); close(out[0]); close(out[1]); close(status[0]);
+        execlp("python3", "python3", "-c", driver, script, (char *)NULL);
+        int e = errno; ssize_t w = write(status[1], &e, sizeof e); (void)w; _exit(127);
+    }
+    close(in[0]); close(out[1]); close(status[1]);
+    int e = 0;
+    ssize_t k = read(status[0], &e, sizeof e);
+    close(status[0]);
+    if (k == (ssize_t)sizeof e) {
+        close(in[1]); close(out[0]);
+        int s_;
+        waitpid(pid, &s_, 0);
+        snprintf(err, errn, "%s", strerror(e));
+        return 0;
+    }
+    pr->pid = pid;
+    pr->to = fdopen(in[1], "w");
+    pr->from = fdopen(out[0], "r");
+    return 1;
+}
+static void rt_proc_wait(intptr_t pid) { int st; waitpid((pid_t)pid, &st, 0); }
+#endif
+
+/* ---------------- resource limits ---------------- */
+
+/* --max-mem: allocation past the limit (beyond what the process uses now) fails, and the runtime
+   reports the limit. Linux: RLIMIT_AS over /proc's current size. Windows: a job object.
+   macOS ignores RLIMIT_AS, so there the allocator's own count enforces it (rt_mem_budget). */
+static int64_t rt_mem_budget = -1; /* bytes the allocator may still hand out; -1: no limit */
+static void rt_platform_mem_limit(int64_t limit) {
+    if (limit < 0) return;
+#if defined(RT_WIN32)
+    HANDLE job = CreateJobObjectA(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
+        memset(&li, 0, sizeof li);
+        li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        /* the process's commit charge now, plus the limit */
+        SIZE_T now = 0;
+        MEMORY_BASIC_INFORMATION mbi;
+        for (char *a = NULL; VirtualQuery(a, &mbi, sizeof mbi) == sizeof mbi; a = (char *)mbi.BaseAddress + mbi.RegionSize)
+            if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE) now += mbi.RegionSize;
+        li.ProcessMemoryLimit = now + (SIZE_T)limit;
+        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li)) AssignProcessToJobObject(job, GetCurrentProcess());
+    }
+#elif defined(__linux__)
+    long pages = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f) { if (fscanf(f, "%ld", &pages) != 1) pages = 0; fclose(f); }
+    rlim_t cap = (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE) + (rlim_t)limit;
+    struct rlimit rl = { cap, cap };
+    setrlimit(RLIMIT_AS, &rl);
+#else
+    rt_mem_budget = limit;
+#endif
+}
+
+/* the usable size of a malloc'd block, or 0 when the platform can't say */
+#if defined(__GLIBC__)
+#include <malloc.h>
+#define rt_usable_size(p) malloc_usable_size(p)
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
+#define rt_usable_size(p) malloc_size(p)
+#elif defined(RT_WIN32)
+#include <malloc.h>
+#define rt_usable_size(p) _msize(p)
+#else
+#define rt_usable_size(p) ((size_t)0)
+#endif
+
+/* macOS: --max-mem through the allocator. Every malloc/realloc/free in the runtime goes through
+   these while a limit is set; past the budget, allocation fails like it does elsewhere. */
+#if defined(__APPLE__)
+static int64_t rt_mem_used = 0;
+static void *rt_budget_malloc(size_t n) {
+    void *p = malloc(n);
+    if (p && rt_mem_budget >= 0) {
+        int64_t u = __atomic_add_fetch(&rt_mem_used, (int64_t)malloc_size(p), __ATOMIC_RELAXED);
+        if (u > rt_mem_budget) { __atomic_sub_fetch(&rt_mem_used, (int64_t)malloc_size(p), __ATOMIC_RELAXED); free(p); return NULL; }
+    }
+    return p;
+}
+static void *rt_budget_realloc(void *o, size_t n) {
+    if (rt_mem_budget < 0) return realloc(o, n);
+    int64_t before = o ? (int64_t)malloc_size(o) : 0;
+    void *p = realloc(o, n);
+    if (p) {
+        int64_t u = __atomic_add_fetch(&rt_mem_used, (int64_t)malloc_size(p) - before, __ATOMIC_RELAXED);
+        if (u > rt_mem_budget) return NULL; /* the caller reports the limit and stops */
+    }
+    return p;
+}
+static void rt_budget_free(void *p) {
+    if (p && rt_mem_budget >= 0) __atomic_sub_fetch(&rt_mem_used, (int64_t)malloc_size(p), __ATOMIC_RELAXED);
+    free(p);
+}
+static void *rt_budget_calloc(size_t a, size_t b) {
+    void *p = rt_budget_malloc(a * b);
+    if (p) memset(p, 0, a * b);
+    return p;
+}
+#define malloc(n) rt_budget_malloc(n)
+#define realloc(p, n) rt_budget_realloc(p, n)
+#define free(p) rt_budget_free(p)
+#define calloc(a, b) rt_budget_calloc(a, b)
+#endif
+
+#undef dup
+#endif /* TRINE_RT_PLATFORM_H */

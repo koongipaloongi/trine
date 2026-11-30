@@ -1,0 +1,14 @@
+fn apply_twice(f, x):
+  f(f(x))
+
+fn make_adder(n: Int):
+  fn(x) => x + n
+
+fn main():
+  let add3 = make_adder(3)
+  print(apply_twice(add3, 10))
+  let words = ["pear", "fig", "banana", "kiwi"]
+  print(sort_by(words, fn(w) => len(w)))
+  print(sort_by(words, fn(w) => (-len(w), w)))
+  let lengths = {w: len(w) for w in words}
+  print(lengths)

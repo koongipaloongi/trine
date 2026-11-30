@@ -600,7 +600,7 @@ impl Interp {
                             Value::List(rc) => {
                                 let len = rc.len();
                                 if i < 0 || i as usize >= len {
-                                    return Err(rt(ix.span, format!("index {} is out of bounds for a list of length {}", i, len)));
+                                    return Err(rt(ix.span, format!("index {} is out of bounds for a list of length {}{}", i, len, crate::text::neg_hint(i))));
                                 }
                                 if Rc::get_mut(rc).is_some() {
                                     bump(|s| s.in_place += 1);
@@ -768,7 +768,7 @@ impl Interp {
                 match bv {
                     Value::List(xs) => {
                         if idx < 0 || idx as usize >= xs.len() {
-                            return Err(rt(i.span, format!("index {} is out of bounds for a list of length {}", idx, xs.len())));
+                            return Err(rt(i.span, format!("index {} is out of bounds for a list of length {}{}", idx, xs.len(), crate::text::neg_hint(idx))));
                         }
                         xs[idx as usize].clone()
                     }
@@ -776,7 +776,7 @@ impl Interp {
                         let c = s.chars().nth(idx.max(0) as usize).filter(|_| idx >= 0);
                         match c {
                             Some(c) => Value::Str(c.to_string().into()),
-                            None => return Err(rt(i.span, format!("index {} is out of bounds for a string of length {}", idx, s.chars().count()))),
+                            None => return Err(rt(i.span, format!("index {} is out of bounds for a string of length {}{}", idx, s.chars().count(), crate::text::neg_hint(idx)))),
                         }
                     }
                     other => return Err(rt(b.span, format!("can't index into {}", other.repr()))),
@@ -1081,14 +1081,70 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
                 bump(|s| s.allocations += 1);
                 Value::List(Rc::new((*a..*z).map(Value::Int).collect()))
             }
+            ("range", [Value::Int(a), Value::Int(z), Value::Int(st)]) => {
+                if *st == 0 {
+                    return Err(rt(sp, "range: the step can't be 0"));
+                }
+                bump(|s| s.allocations += 1);
+                let mut v = Vec::new();
+                let mut i = *a;
+                while if *st > 0 { i < *z } else { i > *z } {
+                    v.push(Value::Int(i));
+                    match i.checked_add(*st) {
+                        Some(n) => i = n,
+                        None => break,
+                    }
+                }
+                Value::List(Rc::new(v))
+            }
+            ("#pad", [v, Value::Int(w), Value::Int(code)]) => {
+                let text = match v {
+                    Value::Str(s) => s.to_string(),
+                    other => other.to_string(),
+                };
+                let n = text.chars().count() as i64;
+                let fill = (*w - n).max(0) as usize;
+                let right = *code == 2 || (*code == 0 && matches!(v, Value::Int(_) | Value::Float(_)));
+                let (l, r) = if *code == 3 { (fill / 2, fill - fill / 2) } else if right { (fill, 0) } else { (0, fill) };
+                Value::Str(format!("{}{}{}", " ".repeat(l), text, " ".repeat(r)).into())
+            }
             ("sqrt", [Value::Float(f)]) => Value::Float(f.sqrt()),
             ("float", [Value::Int(i)]) => Value::Float(*i as f64),
-            ("int", [Value::Float(f)]) => {
-                if !f.is_finite() || *f >= 9.2e18 || *f <= -9.2e18 {
-                    return Err(rt(sp, format!("can't convert {} to Int", f)));
+            ("int", [Value::Float(f)]) => Value::Int(float_to_int(f.trunc(), *f, sp)?),
+            ("floor", [Value::Float(f)]) => Value::Int(float_to_int(f.floor(), *f, sp)?),
+            ("ceil", [Value::Float(f)]) => Value::Int(float_to_int(f.ceil(), *f, sp)?),
+            ("round", [Value::Float(f)]) => Value::Int(float_to_int(f.round_ties_even(), *f, sp)?),
+            ("pow", [Value::Float(x), Value::Float(y)]) => Value::Float(x.powf(*y)),
+            ("pow", [Value::Int(x), Value::Int(y)]) => {
+                if *y < 0 {
+                    return Err(rt(sp, "pow: a negative exponent needs Floats"));
                 }
-                Value::Int(f.trunc() as i64)
+                // 0, 1 and -1 directly; otherwise at most 63 products before an overflow
+                Value::Int(match *x {
+                    0 => (*y == 0) as i64,
+                    1 => 1,
+                    -1 => if y % 2 == 0 { 1 } else { -1 },
+                    _ => {
+                        let mut r: i64 = 1;
+                        for _ in 0..*y {
+                            r = r.checked_mul(*x).ok_or_else(|| rt(sp, "integer overflow"))?;
+                        }
+                        r
+                    }
+                })
             }
+            ("exp", [Value::Float(x)]) => Value::Float(x.exp()),
+            ("log", [Value::Float(x)]) => Value::Float(x.ln()),
+            ("log2", [Value::Float(x)]) => Value::Float(x.log2()),
+            ("log10", [Value::Float(x)]) => Value::Float(x.log10()),
+            ("sin", [Value::Float(x)]) => Value::Float(x.sin()),
+            ("cos", [Value::Float(x)]) => Value::Float(x.cos()),
+            ("tan", [Value::Float(x)]) => Value::Float(x.tan()),
+            ("asin", [Value::Float(x)]) => Value::Float(x.asin()),
+            ("acos", [Value::Float(x)]) => Value::Float(x.acos()),
+            ("atan", [Value::Float(x)]) => Value::Float(x.atan()),
+            ("atan2", [Value::Float(y), Value::Float(x)]) => Value::Float(y.atan2(*x)),
+            ("hypot", [Value::Float(x), Value::Float(y)]) => Value::Float(x.hypot(*y)),
             ("abs", [Value::Int(i)]) => Value::Int(i.checked_abs().ok_or_else(|| rt(sp, "integer overflow"))?),
             ("abs", [Value::Float(f)]) => Value::Float(f.abs()),
             ("min", [a, z]) => {
@@ -1124,6 +1180,7 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
                 None => return Err(rt(sp, format!("chr: {} is not a Unicode character", n))),
             },
             ("todo", [Value::Str(m)]) => return Err(rt(sp, format!("not implemented: {}", m))),
+            ("#fail", [Value::Str(m)]) => return Err(rt(sp, m.to_string())),
             ("parse_int", [Value::Str(s)]) => opt(crate::text::parse_int(s).map(Value::Int)),
             ("parse_float", [Value::Str(s)]) => opt(crate::text::parse_float(s).map(Value::Float)),
             ("starts_with", [Value::Str(s), Value::Str(p)]) => Value::Bool(s.starts_with(&**p)),
@@ -1243,6 +1300,24 @@ fn builtin_name(n: &str) -> &'static str {
         "sort" => "sort",
         "sort_by" => "sort_by",
         "reverse" => "reverse",
+        "#pad" => "#pad",
+        "#fail" => "#fail",
+        "floor" => "floor",
+        "ceil" => "ceil",
+        "round" => "round",
+        "pow" => "pow",
+        "exp" => "exp",
+        "log" => "log",
+        "log2" => "log2",
+        "log10" => "log10",
+        "sin" => "sin",
+        "cos" => "cos",
+        "tan" => "tan",
+        "asin" => "asin",
+        "acos" => "acos",
+        "atan" => "atan",
+        "atan2" => "atan2",
+        "hypot" => "hypot",
         "format_float" => "format_float",
         "todo" => "todo",
         "ord" => "ord",
@@ -1336,6 +1411,14 @@ fn values_eq(a: &Value, b: &Value, sp: Span) -> R<bool> {
         }
         _ => return Err(rt(sp, "functions can't be compared for equality")),
     })
+}
+
+/// A whole-number Float `w` (from `f`) as an Int; an error when it doesn't fit (NaN, inf, huge).
+fn float_to_int(w: f64, f: f64, sp: Span) -> R<i64> {
+    if !w.is_finite() || w >= 9.2e18 || w <= -9.2e18 {
+        return Err(rt(sp, format!("can't convert {} to Int", Value::Float(f).repr())));
+    }
+    Ok(w as i64)
 }
 
 /// `xs` sorted by `keys` (one per element), stably: equal keys keep their order. Comparing a

@@ -1,0 +1,15 @@
+fn is_prime(n):
+  if n < 2: return false
+  for d in range(2, n):
+    if d * d > n: break
+    if n % d == 0: return false
+  true
+
+fn main():
+  var primes = []
+  var n = 2
+  while len(primes) < 10:
+    if is_prime(n):
+      primes = push(primes, n)
+    n = n + 1
+  print(primes)

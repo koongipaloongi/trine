@@ -176,6 +176,9 @@ pub struct TypeInfo {
     pub iters: HashMap<usize, &'static str>,
     /// `m[k]` expressions and `m[k] = v` statements whose base is a Map
     pub map_index: std::collections::HashSet<usize>,
+    /// `s * n` / `xs * n`: repetition of a Str or List (lowered to a loop)
+    /// (true: a Str)
+    pub repeats: HashMap<usize, bool>,
     /// `p.x` / `p.with(..)` (keyed by that expression): the record type it resolved to.
     pub records: HashMap<usize, String>,
     /// A trait method used at a known type: the impl function to call directly (`show@Shape`).
@@ -202,7 +205,7 @@ impl TypeInfo {
     /// Does the program use syntax that `records::desugar` lowers (record access/update, loops
     /// over maps and sets)?
     pub fn needs_lowering(&self) -> bool {
-        !self.records.is_empty() || !self.iters.is_empty()
+        !self.records.is_empty() || !self.iters.is_empty() || !self.repeats.is_empty()
     }
 }
 
@@ -210,12 +213,12 @@ pub fn addr<T>(x: &T) -> usize {
     x as *const T as usize
 }
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot"];
 
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
     // no source program can name it.
-    BUILTINS.contains(&n) || matches!(n, "#head" | "#elements" | "#extern" | "#yield" | "#slice" | "#slice_from")
+    BUILTINS.contains(&n) || matches!(n, "#head" | "#elements" | "#extern" | "#yield" | "#slice" | "#slice_from" | "#pad" | "#fail")
 }
 
 struct Local {
@@ -228,6 +231,10 @@ struct Checker {
     adts: BTreeMap<String, Vec<String>>, // type -> ctor names in order
     adt_params: HashMap<String, usize>,  // type -> number of type parameters
     tries: Vec<(usize, &'static str)>,
+    /// `s * n` / `xs * n` repetitions (by expression)
+    repeats: Vec<(usize, bool)>,
+    /// `a * b` with `a` not yet known: (a, b, span, b's span, at)
+    deferred_mul: Vec<(Type, Type, Span, Span, usize)>,
     deferred_try: Vec<(Type, Type, Type, Span, usize)>,
     /// record accesses whose type isn't known yet: (record type, [(field, its type)], span, at)
     deferred_field: Vec<(Type, Vec<(String, Type)>, Span, usize)>,
@@ -541,6 +548,17 @@ impl Checker {
             "range" => func(vec![con("Int")], list(con("Int"))),
             "str" => func(vec![a], con("Str")),
             "sqrt" => func(vec![con("Float")], con("Float")),
+            // M1 math: to Int (round: halves to even, as Python), powers, the usual functions
+            "floor" | "ceil" | "round" => func(vec![con("Float")], con("Int")),
+            // f-string widths: `{x:>6}` (any value, a width, an alignment code)
+            "#pad" => func(vec![a, con("Int"), con("Int")], con("Str")),
+            "#fail" => func(vec![con("Str")], a),
+            "pow" => {
+                self.deferred.push((a.clone(), "Num".into(), sp));
+                func(vec![a.clone(), a.clone()], a)
+            }
+            "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" => func(vec![con("Float")], con("Float")),
+            "atan2" | "hypot" => func(vec![con("Float"), con("Float")], con("Float")),
             "float" => func(vec![con("Int")], con("Float")),
             "int" => func(vec![con("Float")], con("Int")),
             "abs" => {
@@ -926,6 +944,18 @@ impl Checker {
                         self.deferred.push((lt.clone(), "Add".into(), sp));
                         Ok(lt)
                     }
+                    // `"-" * 20`, `[0] * n`: repetition, when the left side is known to be a Str
+                    // or a List (lowered to a loop by `records::desugar`)
+                    BinOp::Mul if matches!(self.resolve(&lt), Type::Con(n, _) if n == "Str" || n == "List") => {
+                        self.unify(&rt, &con("Int"), r.span)?;
+                        self.repeats.push((addr(e), matches!(self.resolve(&lt), Type::Con(n, _) if n == "Str")));
+                        Ok(lt)
+                    }
+                    // not known yet: decided once it is (a number, unless it turns out a Str/List)
+                    BinOp::Mul if matches!(self.resolve(&lt), Type::Var(_)) => {
+                        self.deferred_mul.push((lt.clone(), rt, sp, r.span, addr(e)));
+                        Ok(lt)
+                    }
                     _ => {
                         self.unify(&rt, &lt, r.span)?;
                         self.deferred.push((lt.clone(), "Num".into(), sp));
@@ -969,7 +999,7 @@ impl Checker {
                         }
                         return Ok(self.fresh());
                     }
-                    if n == "range" && args.len() == 2 && self.lookup_local(n).is_none() && !self.globals.contains_key(n) {
+                    if n == "range" && (args.len() == 2 || args.len() == 3) && self.lookup_local(n).is_none() && !self.globals.contains_key(n) {
                         for a in args {
                             let t = self.expr(a)?;
                             self.unify(&t, &con("Int"), a.span)?;
@@ -1325,6 +1355,12 @@ impl Checker {
                 self.unify(x, &a[0], span)?;
                 Ok(true)
             }
+            // `for c in s`: the characters of a string
+            Type::Con(n, _) if n == "Str" && kind == "for" && at != 0 => {
+                self.unify(x, &con("Str"), span)?;
+                self.iters.push((at, "chars"));
+                Ok(true)
+            }
             Type::Con(n, _) if n == "Str" && kind == "in" => {
                 self.unify(x, &con("Str"), span)?;
                 Ok(true)
@@ -1334,6 +1370,25 @@ impl Checker {
                 self.unify(c, &list(x.clone()), span).map_err(|_| {
                     terr(span, format!("{} a List, Map, Set{}, found {}", if kind == "for" { "can loop over" } else { "`in` needs" }, if kind == "in" { " or Str" } else { " or generator" }, self.show(c)))
                 })?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// A deferred `a * b`: repetition once `a` is a Str or List, else multiplication (also when
+    /// `a` is still unknown at the end: `fallback`). False while undecided.
+    fn solve_mul(&mut self, m: &(Type, Type, Span, Span, usize), fallback: bool) -> TResult<bool> {
+        let (lt, rt, sp, rsp, at) = m;
+        match self.resolve(lt) {
+            Type::Con(n, _) if n == "Str" || n == "List" => {
+                self.unify(rt, &con("Int"), *rsp)?;
+                self.repeats.push((*at, n == "Str"));
+                Ok(true)
+            }
+            Type::Var(_) if !fallback => Ok(false),
+            _ => {
+                self.unify(rt, lt, *rsp)?;
+                self.deferred.push((lt.clone(), "Num".into(), *sp));
                 Ok(true)
             }
         }
@@ -1367,9 +1422,17 @@ impl Checker {
         // Index constraints first, to a fixpoint (one resolution can unlock another).
         loop {
             let pending = std::mem::take(&mut self.deferred_index);
-            if pending.is_empty() && self.deferred_member.is_empty() {
+            if pending.is_empty() && self.deferred_member.is_empty() && self.deferred_mul.is_empty() {
                 break;
             }
+            let muls = std::mem::take(&mut self.deferred_mul);
+            let mul_before = muls.len();
+            for m in muls {
+                if !self.solve_mul(&m, false)? {
+                    self.deferred_mul.push(m);
+                }
+            }
+            let mul_progress = self.deferred_mul.len() < mul_before;
             let before = pending.len();
             let mut still = Vec::new();
             for (base, r, span, it) in pending {
@@ -1402,8 +1465,11 @@ impl Checker {
                     self.deferred_member.push((c, x, span, kind, at));
                 }
             }
-            let progress = still.len() < before || self.deferred_member.len() < mstill_before;
+            let progress = still.len() < before || self.deferred_member.len() < mstill_before || mul_progress;
             if !progress {
+                for m in std::mem::take(&mut self.deferred_mul) {
+                    self.solve_mul(&m, true)?;
+                }
                 // No progress: default the rest to lists.
                 for (base, r, span, it) in still {
                     self.unify(&it, &con("Int"), span)?;
@@ -1615,6 +1681,8 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
         adts: BTreeMap::new(),
         adt_params: HashMap::new(),
         tries: vec![],
+        repeats: vec![],
+        deferred_mul: vec![],
         deferred_try: vec![],
         deferred_field: vec![],
         ctor_fields: HashMap::new(),
@@ -2057,6 +2125,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
     for (a, k) in &c.tries {
         info.tries.insert(*a, k);
     }
+    info.repeats.extend(c.repeats.iter().copied());
     for (a, adt) in &c.records {
         info.records.insert(*a, adt.clone());
     }
@@ -2123,7 +2192,7 @@ fn iter_req(c: &Type, x: &Type) -> Type {
 }
 
 /// Does the program name `n` anywhere (cheap pre-check for features with extra rules)?
-fn mentions(prog: &Program, n: &str) -> bool {
+pub fn mentions(prog: &Program, n: &str) -> bool {
     fn e(x: &Expr, n: &str) -> bool {
         match &x.kind {
             ExprKind::Var(v) => v == n,

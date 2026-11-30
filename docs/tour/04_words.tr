@@ -1,0 +1,8 @@
+fn main():
+  let text = "the quick brown fox jumps over the lazy dog the end"
+  var counts = {}
+  for word in split(text, " "):
+    counts[word] = if word in counts: counts[word] + 1 else: 1
+  let pairs = [(word, counts[word]) for word in counts]
+  for (word, n) in sort_by(pairs, fn((w, n)) => (-n, w))[:3]:
+    print(f"{word}: {n}")

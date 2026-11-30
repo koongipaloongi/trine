@@ -1,0 +1,7 @@
+fn main():
+  let name = "Ada"
+  var visits = 3
+  visits = visits + 1
+  print(f"Hello, {name}! Visit number {visits}.")
+  let price = 19.99
+  print(f"Total for 3: {price * 3.0:.2}")

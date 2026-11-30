@@ -274,6 +274,7 @@ impl De<'_> {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Var(_) => e.kind.clone(),
             ExprKind::List(xs) => ExprKind::List(xs.iter().map(|x| self.expr(x)).collect()),
             ExprKind::Map(ps) => ExprKind::Map(ps.iter().map(|(k, v)| (self.expr(k), self.expr(v))).collect()),
+            ExprKind::Binary(BinOp::Mul, x, y) if self.ti.repeats.contains_key(&crate::types::addr(e)) => return self.repeat(e, x, y),
             ExprKind::Binary(op, x, y) => ExprKind::Binary(*op, b(self.expr(x)), b(self.expr(y))),
             ExprKind::Unary(op, x) => ExprKind::Unary(*op, b(self.expr(x))),
             ExprKind::Try(x) => ExprKind::Try(b(self.expr(x))),
@@ -288,6 +289,29 @@ impl De<'_> {
             ExprKind::Lambda(ps, body) => ExprKind::Lambda(ps.clone(), b(self.expr(body))),
         };
         Expr { kind, span: sp }
+    }
+
+    /// `x * n` for a Str or List x, with pushes (in place in every engine): a List's elements are
+    /// pushed n times; a Str's copies are pushed onto a list, then joined
+    fn repeat(&mut self, e: &Expr, x: &Expr, n: &Expr) -> Expr {
+        let sp = e.span;
+        let is_str = self.ti.repeats[&crate::types::addr(e)];
+        let ex = |k: ExprKind| Expr { kind: k, span: sp };
+        let var = |s: &str| ex(ExprKind::Var(s.to_string()));
+        let call = |f: &str, a: Vec<Expr>| ex(ExprKind::Call(Box::new(var(f)), a));
+        self.fresh += 1;
+        let id = self.fresh;
+        let (r, k, o, i, y) = (format!("#rep{}r", id), format!("#rep{}k", id), format!("#rep{}o", id), format!("#rep{}i", id), format!("#rep{}y", id));
+        let push = |what: Expr| Stmt::Assign { target: o.clone(), index: None, value: call("push", vec![var(&o), what]), span: sp };
+        let each = if is_str { vec![push(var(&r))] } else { vec![Stmt::For { var: y.clone(), iter: var(&r), body: vec![push(var(&y))], span: sp }] };
+        let result = if is_str { call("join", vec![var(&o), ex(ExprKind::Str(String::new()))]) } else { var(&o) };
+        let body = vec![
+            Stmt::Let { name: o.clone(), mutable: true, ty: None, value: ex(ExprKind::List(vec![])), span: sp },
+            Stmt::For { var: i, iter: call("range", vec![var(&k)]), body: each, span: sp },
+            Stmt::Expr(result),
+        ];
+        let inner = ex(ExprKind::Match(Box::new(self.expr(n)), vec![Arm { pattern: Pattern::Bind(k), body, span: sp }]));
+        ex(ExprKind::Match(Box::new(self.expr(x)), vec![Arm { pattern: Pattern::Bind(r), body: vec![Stmt::Expr(inner)], span: sp }]))
     }
 
     fn adt(&self, e: &Expr) -> String {

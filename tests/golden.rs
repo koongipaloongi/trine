@@ -1553,3 +1553,59 @@ fn tasks_run_in_parallel_in_program_order_and_race_free() {
         assert!(!ok && err.contains(msg), "{}: {}", src, err);
     }
 }
+
+/// M1's done criterion: the first-hour programs in docs/TOUR.md run as shown, with no
+/// workarounds, on the interpreter, the ownership VM and native code (debug build: bounds
+/// re-checked, no leaks). Each doc block must be the file in docs/tour/ verbatim.
+#[test]
+fn tour_programs_run_everywhere() {
+    use std::io::Write;
+    let doc = std::fs::read_to_string(root().join("docs/TOUR.md")).unwrap();
+    let block = |s: &str, kind: &str| -> (String, usize) {
+        let open = format!("```{}\n", kind);
+        let i = s.find(&open).unwrap_or_else(|| panic!("no {} block", kind)) + open.len();
+        let j = s[i..].find("\n```").unwrap() + i;
+        (s[i..j].to_string(), j + 4)
+    };
+    let dir = std::env::temp_dir().join(format!("trine-tour-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut seen = Vec::new();
+    let mut rest = doc.as_str();
+    while let Some(i) = rest.find("<!-- tour: ") {
+        rest = &rest[i + 11..];
+        let name = rest[..rest.find(" -->").unwrap()].to_string();
+        let (src, k) = block(rest, "trine");
+        let (want, k2) = block(&rest[k..], "output");
+        rest = &rest[k + k2..];
+        let path = root().join("docs/tour").join(&name);
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(file.trim_end(), src, "docs/TOUR.md's copy of {} differs from the file", name);
+        let flags: Vec<String> = file.lines().find_map(|l| l.strip_prefix("# run with: ")).map_or(vec![], |f| f.split_whitespace().map(String::from).collect());
+        let input = file.lines().find_map(|l| l.strip_prefix("# input: ")).map_or(String::new(), |s| s.replace("\\n", "\n"));
+        let want = format!("{}\n", want);
+        let run = |cmd: &mut Command, what: &str| {
+            let mut child = cmd.current_dir(root()).env("TRINE_NO_CACHE", "1").env("TRINE_LEAKCHECK", "1").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{} ({}): {}", name, what, stderr);
+            assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{} ({})", name, what);
+            stderr
+        };
+        for engine in ["--interp", "--vm"] {
+            run(Command::new(env!("CARGO_BIN_EXE_trine")).arg("run").arg(&path).arg(engine).args(&flags), engine);
+        }
+        if has_cc() {
+            let exe = dir.join(format!("{}{}", name.trim_end_matches(".tr"), std::env::consts::EXE_SUFFIX));
+            let (ok, _, stderr) = trine(&["build", path.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--debug"]);
+            assert!(ok, "{}: build failed\n{}", name, stderr);
+            let stderr = run(Command::new(&exe).args(&flags), "native");
+            assert!(stderr.contains("trine: 0 live objects"), "{} leaked: {}", name, stderr);
+        }
+        seen.push(name);
+    }
+    let mut files: Vec<String> = std::fs::read_dir(root().join("docs/tour")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".tr")).collect();
+    files.sort();
+    assert_eq!(seen, files, "docs/TOUR.md must show every program in docs/tour/, in order");
+    let _ = std::fs::remove_dir_all(&dir);
+}

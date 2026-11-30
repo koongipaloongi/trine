@@ -199,6 +199,29 @@ impl Gen {
                 if self.rng.chance(4) {
                     return format!("stext({}, {}, {})", self.expr(Ty::Int, d - 1), self.expr(Ty::Int, d - 1), self.lit_int());
                 }
+                if self.rng.chance(5) {
+                    return match self.rng.below(6) {
+                        0 => format!("esum(enumerate({}))", self.expr(Ty::List, d - 1)),
+                        1 => format!("esum(zip({}, {}))", self.expr(Ty::List, d - 1), self.expr(Ty::List, d - 1)),
+                        2 => format!("floor(float({}) / {}e{})", self.expr(Ty::Int, d - 1), self.rng.range(1, 9), self.rng.range(-1, 2)),
+                        3 => format!("round(float({}) * 0.5)", self.expr(Ty::Int, d - 1)),
+                        4 => format!("ceil(float({}) / -2.5)", self.expr(Ty::Int, d - 1)),
+                        _ => format!("pow({} % 7, abs({}) % 5)", self.expr(Ty::Int, d - 1), self.expr(Ty::Int, d - 1)),
+                    };
+                }
+                if self.rng.chance(5) {
+                    // folds over lists (M1): `sum(xs)`, `min(xs)` and `max(xs)` of an empty list
+                    // are errors, which every engine must report alike
+                    let xs = self.expr(Ty::List, d - 1);
+                    return match self.rng.below(6) {
+                        0 => format!("sum({}, {})", xs, self.lit_int()),
+                        1 => format!("sum(push({}, {}))", xs, self.expr(Ty::Int, d - 1)),
+                        2 => format!("min(push({}, {}))", xs, self.expr(Ty::Int, d - 1)),
+                        3 => format!("max({})", xs),
+                        4 => format!("len(\"ab\" * len({}))", xs),
+                        _ => format!("len([c for c in str({}) if c != \"-\"])", self.expr(Ty::Int, d - 1)),
+                    };
+                }
                 if self.rng.chance(4) {
                     // the order is the whole result: a weighted sum sees any difference
                     return format!("osum(sort_by({}, skey))", self.expr(Ty::List, d - 1));
@@ -440,6 +463,25 @@ impl Gen {
                             format!("{}[{}:]", self.expr(Ty::List, d - 1), self.rng.range(0, 3))
                         }
                     }
+                    3 if self.rng.chance(35) => match self.rng.below(4) {
+                        // comprehensions (M1): the element and the condition see the loop variable
+                        0 | 1 => {
+                            let x = self.fresh();
+                            let src = self.expr(Ty::List, d - 1);
+                            self.scopes.push(vec![Var { name: x.clone(), ty: Ty::Int, mutable: false }]);
+                            let e = self.expr(Ty::Int, d - 1);
+                            let cond = if self.rng.chance(50) { format!(" if {}", self.expr(Ty::Bool, 1)) } else { String::new() };
+                            self.scopes.pop();
+                            if self.rng.chance(25) {
+                                let y = self.fresh();
+                                format!("[{x} + {y} for {x} in {src}{cond} for {y} in range({})]", self.rng.range(0, 3))
+                            } else {
+                                format!("[{e} for {x} in {src}{cond}]")
+                            }
+                        }
+                        2 => format!("({} * {})", self.expr(Ty::List, d - 1), self.rng.range(-1, 3)),
+                        _ => format!("range({}, {}, {})", self.rng.range(-3, 3), self.rng.range(-3, 6), [-2, -1, 1, 2, 3][self.rng.below(5) as usize]),
+                    },
                     3 => format!("range({}, {})", self.rng.range(-1, 2), self.rng.range(0, 5)),
                     _ => format!("range({})", self.rng.range(0, 4)),
                 }
@@ -598,10 +640,36 @@ impl Gen {
             2 => {
                 let ty = if self.rng.chance(50) { Ty::Int } else { Ty::List };
                 let vs = self.assignable(ty);
-                if let Some(v) = vs.get(self.rng.below(vs.len().max(1) as u64) as usize) {
+                if let Some(v) = vs.get(self.rng.below(vs.len().max(1) as u64) as usize).cloned() {
                     let e = self.expr(ty, 3);
-                    self.line(depth, &format!("{} = {}", v.name, e));
+                    let ints = self.assignable(Ty::Int);
+                    if ty == Ty::Int && ints.len() >= 2 && self.rng.chance(15) {
+                        // `(a, b) = (b, a + b)`: the right side first, then both
+                        let (a, b) = (&ints[0].name, &ints[1].name);
+                        self.line(depth, &format!("({a}, {b}) = ({b}, {e})"));
+                    } else if self.rng.chance(30) {
+                        let op = if ty == Ty::List { "+=" } else { ["+=", "-=", "*=", "%="][self.rng.below(4) as usize] };
+                        let e = if op == "%=" { format!("{}", self.rng.range(1, 9)) } else { e };
+                        self.line(depth, &format!("{} {} {}", v.name, op, e));
+                    } else {
+                        self.line(depth, &format!("{} = {}", v.name, e));
+                    }
                 }
+            }
+            3 if self.rng.chance(20) => {
+                // a list of lists updated through two indexes (a take, in place when unique)
+                let g = self.fresh();
+                let (a, b) = (self.expr(Ty::List, 2), self.expr(Ty::List, 2));
+                self.line(depth, &format!("var {} = [{}, {}]", g, a, b));
+                let (r, c) = (self.rng.range(0, 2), self.rng.range(0, 3));
+                let e = self.expr(Ty::Int, 2);
+                let op = if self.rng.chance(50) { "=" } else { "+=" };
+                if self.rng.chance(80) {
+                    self.line(depth, &format!("if len({g}[{r}]) > {c}: {g}[{r}][{c}] {op} {e}"));
+                } else {
+                    self.line(depth, &format!("{g}[{r}][{c}] {op} {e}"));
+                }
+                self.line(depth, &format!("print({})", g));
             }
             3 => {
                 let vs = self.assignable(Ty::List);
@@ -632,6 +700,23 @@ impl Gen {
                     }
                     _ => self.expr(Ty::Bool, 2),
                 };
+                if self.rng.chance(20) {
+                    let x = self.expr(Ty::Int, 2);
+                    match self.rng.below(3) {
+                        0 => self.line(depth, &format!("print({}, {}, \"s\")", e, x)),
+                        1 => {
+                            let (w, k) = (self.rng.range(0, 9), self.rng.range(0, 3));
+                            let al = ["", "<", ">", "^"][self.rng.below(4) as usize];
+                            self.line(depth, &format!("print(f\"[{{({x}):{al}{w}}}|{{float({x}) / 4.0:{al}{w}.{k}}}|{{str({x}):{al}{w}}}]\")"));
+                        }
+                        _ => {
+                            let c = self.fresh();
+                            self.line(depth, &format!("for {c} in str({x}) + \"é\":"));
+                            self.line(depth + 1, &format!("print({c})"));
+                        }
+                    }
+                    return;
+                }
                 self.line(depth, &format!("print({})", e));
             }
             5 => {
@@ -867,6 +952,8 @@ impl Gen {
         g.out.push_str("fn sshow(x: Int, a: Int):\n  let s = upper(replace(f\"x{x}\u{e9}{a}-\", \"1\", \"ab\")) + lower(\"Q\u{d6}z\")\n  let n = len(s)\n  let lo = abs(a) % (n + 1)\n  s[lo:] + \"|\" + s[:lo]\n\n");
         g.out.push_str("fn stext(x: Int, a: Int, b: Int):\n  let s = sshow(x, b)\n  let n = len(s)\n  let lo = abs(a) % (n + 1)\n  let hi = lo + abs(b) % (n - lo + 1)\n  len(s[lo:hi]) * 100 + sfind(s, str(abs(b) % 10)) + sfind(s[lo:], \"|\")\n\n");
         g.out.push_str("fn lsl(xs: List[Int], a: Int, b: Int):\n  let n = len(xs)\n  let lo = abs(a) % (n + 1)\n  xs[lo:lo + abs(b) % (n - lo + 1)]\n\n");
+        // enumerate/zip and math (M1)
+        g.out.push_str("fn esum(ps: List[(Int, Int)]) -> Int:\n  var t = 0\n  for (i, x) in ps:\n    t = t * 5 % 1000003 + i * 3 + x\n  t\n\n");
         // sorting (M1): stable, by element or by a key (a tuple key orders by several things)
         g.out.push_str("fn skey(x: Int) -> (Int, Int):\n  (abs(x) % 3, -x)\n\n");
         g.out.push_str("fn osum(xs: List[Int]) -> Int:\n  var t = 0\n  for x in xs:\n    t = t * 7 % 1000003 + x\n  t\n\n");

@@ -75,9 +75,22 @@ fn lex_number(cs: List[Str], start: Int, ln: Int) -> Result[Lexed, Str]:
     is_float = true
     text = text + "."
     i = i + 1
-    while i < n and is_digit(cs[i]):
-      text = text + cs[i]
+    while i < n and (is_digit(cs[i]) or cs[i] == "_"):
+      if cs[i] != "_":
+        text = text + cs[i]
       i = i + 1
+  # an exponent: 1e9, 2.5e-3, 6.02E+23
+  if i < n and (cs[i] == "e" or cs[i] == "E"):
+    var d = i + 1
+    if d < n and (cs[d] == "+" or cs[d] == "-"):
+      d = d + 1
+    if d < n and is_digit(cs[d]):
+      is_float = true
+      text = text + "e" + join(cs[i + 1:d], "")
+      i = d
+      while i < n and is_digit(cs[i]):
+        text = text + cs[i]
+        i = i + 1
   let p = pos(ln, start + 1)
   if is_float:
     match parse_float(text):
@@ -125,6 +138,43 @@ fn lex_string(cs: List[Str], start: Int, ln: Int) -> Result[Lexed, Str]:
       i = i + 1
   Ok(Lexed(pos(ln, start + 1) + " Str " + esc(s), i, 0))
 
+# An f-string format `[<>^][width][.decimals]` (non-empty) from `from` to the end:
+# (align, width, decimals), as text; "" / "-" when absent.
+fn format_spec(cs: List[Str], from: Int) -> Option[(Str, Str, Str)]:
+  let n = len(cs)
+  var i = from
+  var al = ""
+  if i < n and (cs[i] == "<" or cs[i] == ">" or cs[i] == "^"):
+    al = cs[i]
+    i = i + 1
+  var w = ""
+  while i < n and is_digit(cs[i]):
+    w = w + cs[i]
+    i = i + 1
+  var d = "-"
+  if i < n and cs[i] == ".":
+    if i + 1 >= n or not all_digits(cs, i + 1):
+      return None
+    match parse_int(join_range(cs, i + 1, n)):
+      Some(v) =>
+        if v > 4294967295: return None
+        d = str(v)
+      None => return None
+    i = n
+  if i != n or (al == "" and w == "" and d == "-"):
+    return None
+  if al != "" and w == "":
+    return None
+  match parse_int(if w == "": "0" else: w):
+    Some(v) =>
+      if v > 4294967295: return None
+    None => return None
+  if w != "":
+    match parse_int(w):
+      Some(v) => w = str(v)
+      None => return None
+  Some((al, w, d))
+
 fn all_digits(cs: List[Str], from: Int) -> Bool:
   var ok = from < len(cs)
   for k in range(from, len(cs)):
@@ -166,24 +216,25 @@ fn lex_fpart(cs: List[Str], i: Int, ln: Int) -> Result[Lexed, Str]:
   if j >= n:
     return Err(pos(ln, i + 1) + " unclosed `{` in an f-string")
   let inner = slice(cs, start, j)
-  # an optional `:.N` at the end: the last ":." followed only by digits
+  # an optional format at the end: `:[<>^][width][.decimals]` after the last ":"
   var k = -1
-  for t in range(len(inner) - 1):
-    if inner[t] == ":" and inner[t + 1] == ".":
+  for t in range(len(inner)):
+    if inner[t] == ":":
       k = t
   var src = join_range(inner, 0, len(inner))
   var dec = "-"
-  if k >= 0 and all_digits(inner, k + 2):
-    src = join_range(inner, 0, k)
-    match parse_int(join_range(inner, k + 2, len(inner))):
-      Some(v) =>
-        if v <= 4294967295:
-          dec = str(v)
+  var spec = "-"
+  if k >= 0:
+    match format_spec(inner, k + 1):
+      Some((al, w, d)) =>
+        src = join_range(inner, 0, k)
+        dec = d
+        spec = if w == "": "-" else: al + w
       None =>
         dec = "-"
   if trim(src) == "":
     return Err(pos(ln, i + 1) + " empty `{}` in an f-string")
-  Ok(Lexed("Expr(" + esc(src) + " " + pos(ln, start + 1) + " " + dec + ")", j + 1, 0))
+  Ok(Lexed("Expr(" + esc(src) + " " + pos(ln, start + 1) + " " + dec + " " + spec + ")", j + 1, 0))
 
 fn slice(cs: List[Str], a: Int, b: Int) -> List[Str]:
   var o = []

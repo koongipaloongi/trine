@@ -19,9 +19,11 @@ allowed in indentation. Lines end at `\n` (a `\r` before it is dropped).
 
 ```
 int      = digit (digit | '_')*                  -- '_' separators ignored; must fit in 64 bits
-float    = digit (digit | '_')* '.' digit+       -- no exponent form; `1.` is Int then '.'
+float    = digit (digit | '_')* ('.' digit (digit | '_')*)? exp?   -- needs '.' or exp; `1.` is Int then '.'
+exp      = ('e' | 'E') ('+' | '-')? digit+          -- 1e9, 2.5e-3 (always a Float)
 string   = '"' (char | escape)* '"'               -- escape: \n \t \" \\ ; no newline inside
-fstring  = 'f"' (char | escape | '{{' | '}}' | '{' expr (':.' digit+)? '}')* '"'
+fstring  = 'f"' (char | escape | '{{' | '}}' | '{' expr (':' spec)? '}')* '"'
+spec     = ('<' | '>' | '^')? digit* ('.' digit+)?   -- align, width, decimals: {x:>8.2}
 ident    = (letter | '_') (letter | digit | '_')*
 ```
 
@@ -29,7 +31,8 @@ Keywords: `fn let var if elif else while for in return break continue match type
 where true false and or not`, and `_`. Contextual words (identifiers except in these positions): `import`,
 `as`, `pub`, `const`, `extern`, `yields`, `yield`, `with`.
 
-Operators and punctuation: `( ) [ ] { } , : -> => = == != < <= > >= + - * / % | . ?`.
+Operators and punctuation: `( ) [ ] { } , : -> => = == != < <= > >= + - * / % | . ?`, and the
+updates `+= -= *= /= %=`.
 
 ### 1.3 Layout
 
@@ -79,9 +82,10 @@ block     = expr | target '=' expr                 -- on the same line
           | NEWLINE INDENT stmt+ DEDENT
 stmt      = ('let' | 'var') ident (':' type)? '=' expr NEWLINE
           | ('let' | 'var') tuplepat '=' expr NEWLINE   -- destructuring (§3.10)
-          | target '=' expr NEWLINE               -- target: ident | ident '[' expr ']'
+          | target '=' expr NEWLINE               -- target: ident ('[' expr ']')* | tuple of targets
+          | target ('+=' | '-=' | '*=' | '/=' | '%=') expr NEWLINE   -- `t += e` is `t = t + e`
           | 'while' expr ':' block
-          | 'for' (ident | tuplepat) 'in' expr ':' block
+          | 'for' (ident | '_' | tuplepat) 'in' expr ':' block
           | 'return' expr? NEWLINE
           | 'break' NEWLINE                        -- only inside a loop (§4)
           | 'continue' NEWLINE
@@ -107,7 +111,9 @@ primary   = int | float | string | fstring | 'true' | 'false' | ident
           | '(' ')' | '(' expr ')'
           | '(' expr (',' expr)+ ','? ')'          -- a tuple
           | '[' (expr (',' expr)*)? ']'
+          | '[' expr comp+ ']'                     -- list comprehension
           | '{' (expr ':' expr (',' expr ':' expr)*)? '}'
+          | '{' expr ':' expr comp+ '}'            -- map comprehension
           | 'fn' params '=>' expr                  -- lambda
           | 'if' expr ':' block ('elif' expr ':' block)* ('else' ':' block)?
           | 'match' expr ':' NEWLINE INDENT (pattern '=>' (expr | block) NEWLINE?)+ DEDENT
@@ -115,6 +121,7 @@ pattern   = '_' | '-'? int | string | 'true' | 'false' | ident
           | Name ('(' pattern (',' pattern)* (',' ident ':' pattern)* ')')?
           | '(' pattern (',' pattern)+ ')'          -- a tuple
 tuplepat  = '(' tp (',' tp)+ ')'    tp = ident | '_' | tuplepat
+comp      = 'for' (ident | '_' | tuplepat) 'in' expr | 'if' expr
 ```
 
 An identifier starting with an uppercase letter in a pattern is a constructor; lowercase binds.
@@ -122,8 +129,17 @@ An identifier starting with an uppercase letter in a pattern is a constructor; l
 bounded (resource limits of the parser; the error says so).
 
 Desugarings (done by the parser, so later stages never see them): f-strings become `+` of
-`str(...)` / `format_float(x, N)`; `const` becomes a literal; `extern fn` becomes a function
-whose body calls `#extern`; `yield e` becomes `#yield(e)`; trait methods get dispatchers.
+`str(...)` / `format_float(x, N)` (padded by `#pad` for a width); `const` becomes a literal;
+`extern fn` becomes a function whose body calls `#extern`; `yield e` becomes `#yield(e)`; trait
+methods get dispatchers. A comprehension `[e for x in xs if c]` becomes a loop that pushes onto
+a hidden list (clauses nest left to right, as in Python), inside a block expression, so `?` and
+`return` in `e` act on the enclosing function; `{k: v for ...}` assigns `m[k] = v` instead.
+`t op= e` becomes `t = t op e` (the target, indexes included, is read, then written).
+`g[i][j] = v` evaluates `v`, then the indexes left to right, then takes row `g[i]` out,
+assigns into it and puts it back (in place when `g` is unique). `print(a, b, ...)` prints the
+parts' `str` joined by spaces (`print()` prints an empty line). `sum(xs)`, `sum(xs, start)`,
+`min(xs)` and `max(xs)` become loops at the call site: `sum(xs)` and `min`/`max` start from
+the first element (an empty list is an error: `sum(xs, 0.0)` gives a start value).
 
 ## 3. Static semantics
 
@@ -144,7 +160,9 @@ together (strongly connected components of the call graph).
 
 ### 3.3 Operators
 
-`+` is defined on Int, Float and Str; `- * / %` on Int and Float (both sides the same type);
+`+` is defined on Int, Float, Str and List (concatenation); `- * / %` on Int and Float (both
+sides the same type); `s * n` and `xs * n` (a Str or List known to be one where the `*` is
+checked, times an Int) repeat it `n` times (`"-" * 20`, `[0] * n`; `n <= 0` gives an empty one);
 comparisons `< <= > >=` on Int, Float, Str; `== !=` on any type except functions and
 capabilities (structural); `in` tests membership in List, Map (keys), Set, and Str (substring);
 `and or not` on Bool. `x?` on `Option`/`Result` returns early from the enclosing function with
@@ -242,7 +260,9 @@ appear there (other patterns could fail to match: use `match`). The parser rewri
   proves unnecessary, never changing behavior).
 - `print(x)` writes `str(x)` and a newline. Strings are sequences of Unicode characters:
   `len(s)` counts characters, `s[i]` is a one-character string.
-- Maps and sets iterate in insertion order. `for` over a Map yields its keys.
+- Maps and sets iterate in insertion order. `for` over a Map yields its keys, over a Str its
+  characters.
+- There are no negative indexes: `xs[-1]` is out of bounds (the message says so).
 - `break` leaves the innermost `while` or `for` around it; `continue` goes on to its next round
   (the next test of a `while`, the next element of a `for`). Both must be inside a loop of the
   same function: a lambda's body is a function of its own. Like `return`, they produce no
@@ -256,8 +276,15 @@ appear there (other patterns could fail to match: use `match`). The parser rewri
 ## 5. Built-in functions
 
 Output and conversion: `print str float int format_float`. Numbers: `abs min max sqrt sum`
-(`sum(n, zero, f)` adds `f(i)` for i in 0..n). Lists: `len push range grid par_map sort sort_by
-reverse`: `sort(xs)` orders the elements ascending; `sort_by(xs, key)` orders them by `key(x)`,
+(`min(a, b)`, `max(a, b)`; `sum(n, zero, f)` adds `f(i)` for i in 0..n; over a list,
+`sum(xs)`, `sum(xs, start)`, `min(xs)`, `max(xs)`, §2.3). Math on Float: `floor ceil round`
+(to Int), `pow exp log log2 log10 sin cos tan asin acos atan atan2 hypot`; `pow(a, b)` on Ints
+is exact (an overflow is an error; a negative exponent is an error). Constants `PI TAU E` are
+Floats (a program's own definition of the name wins). Lists: `len push range grid par_map sort
+sort_by reverse enumerate zip`: `range(n)`, `range(a, b)`, `range(a, b, step)` (a step of 0 is
+an error); `enumerate(xs)` is `[(0, x0), (1, x1), ...]` and `zip(xs, ys)` pairs elements up to
+the shorter length (both are library functions written in Trine, added when a program uses
+them and doesn't define them itself); `sort(xs)` orders the elements ascending; `sort_by(xs, key)` orders them by `key(x)`,
 calling `key` once per element, left to right (a tuple key sorts by several things:
 `sort_by(people, fn((name, age)) => (-age, name))`). Both are stable (equal elements keep their
 order) and need comparable elements or keys (a NaN is an error, as for `<`). `reverse(xs)` is

@@ -22,8 +22,10 @@ narrower integer storage (27b).
    P6 WebAssembly: WASI binaries + browser playground (compiler built to wasm, running the VM) ·
    P7 CI matrix on real machines (tests, 6-tier conformance, fuzz, sanitizers per target) ·
    P8 prebuilt binaries + installers (shell, PowerShell, Homebrew, winget).
-1. **M1 Language gaps:** `break`/`continue`, tuples + destructuring, string slicing +
-   find/replace/lower/upper, list slicing + sort/sorted(key:)/reverse, enumerate/zip, math module.
+1. **M1 Language gaps (done 2026-11-30):** `break`/`continue`, tuples + destructuring, string
+   slicing + find/replace/lower/upper, list slicing + sort/sort_by/reverse, enumerate/zip, math,
+   comprehensions, `+=`, nested index assignment, repetition, list folds; docs/TOUR.md's 16
+   first-hour programs are tested on every engine.
 2. **M2 Stdlib + I/O** (with M5): JSON, file append/streams, stdin lines, processes and network
    (TCP, HTTP client) as capabilities, time formatting.
 3. **M5 Performance:** bench/v1 in the regression gate, field access into flat lists (wide

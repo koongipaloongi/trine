@@ -1,0 +1,15 @@
+fn fizzbuzz(n):
+  if n % 15 == 0: "FizzBuzz"
+  elif n % 3 == 0: "Fizz"
+  elif n % 5 == 0: "Buzz"
+  else: str(n)
+
+fn main():
+  var line = []
+  for i in range(1, 16):
+    line = push(line, fizzbuzz(i))
+  print(join(line, " "))
+  var total = 0
+  for i in range(1, 101):
+    if i % 3 == 0 or i % 5 == 0: total += i
+  print(f"sum of multiples of 3 or 5 up to 100: {total}")

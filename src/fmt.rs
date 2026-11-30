@@ -97,8 +97,18 @@ fn split(line: &str) -> (Vec<R>, Option<(usize, String)>) {
             }
             if i + 1 < cs.len() && cs[i] == '.' && cs[i + 1].is_ascii_digit() {
                 i += 1;
-                while i < cs.len() && cs[i].is_ascii_digit() {
+                while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '_') {
                     i += 1;
+                }
+            }
+            // an exponent (as the lexer reads it)
+            if i < cs.len() && (cs[i] == 'e' || cs[i] == 'E') {
+                let d = if i + 1 < cs.len() && (cs[i + 1] == '+' || cs[i + 1] == '-') { i + 2 } else { i + 1 };
+                if d < cs.len() && cs[d].is_ascii_digit() {
+                    i = d;
+                    while i < cs.len() && cs[i].is_ascii_digit() {
+                        i += 1;
+                    }
                 }
             }
             out.push(R::Lit(cs[start..i].iter().collect()));
@@ -113,7 +123,7 @@ fn split(line: &str) -> (Vec<R>, Option<(usize, String)>) {
             continue;
         }
         let two: String = cs[i..(i + 2).min(cs.len())].iter().collect();
-        if ["->", "=>", "==", "!=", "<=", ">="].contains(&two.as_str()) {
+        if ["->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%="].contains(&two.as_str()) {
             out.push(R::Op(two));
             i += 2;
             continue;

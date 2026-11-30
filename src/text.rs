@@ -103,9 +103,19 @@ pub fn slice(s: &str, lo: i64, hi: i64) -> Option<&str> {
 
 /// The message for a slice out of bounds (the same in every engine).
 pub fn slice_error(lo: i64, hi: Option<i64>, what: &str, len: i64) -> String {
+    let neg = neg_hint(lo.min(hi.unwrap_or(0)));
     match hi {
-        Some(h) => format!("slice [{}:{}] is out of bounds for a {} of length {}", lo, h, what, len),
-        None => format!("slice [{}:] is out of bounds for a {} of length {}", lo, what, len),
+        Some(h) => format!("slice [{}:{}] is out of bounds for a {} of length {}{}", lo, h, what, len, neg),
+        None => format!("slice [{}:] is out of bounds for a {} of length {}{}", lo, what, len, neg),
+    }
+}
+
+/// Added to an out-of-bounds message for a negative index (the same in every engine).
+pub fn neg_hint(i: i64) -> &'static str {
+    if i < 0 {
+        " (Trine has no negative indexes: the last one is len - 1)"
+    } else {
+        ""
     }
 }
 

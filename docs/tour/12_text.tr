@@ -1,0 +1,17 @@
+fn capitalize(w: Str) -> Str:
+  if w == "": w else: upper(w[:1]) + w[1:]
+
+fn is_palindrome(s: Str) -> Bool:
+  let cs = [c for c in chars(lower(s)) if c != " "]
+  cs == reverse(cs)
+
+fn main():
+  let title = "the art of computer programming"
+  print(join([capitalize(w) for w in split(title, " ")], " "))
+  for s in ["Never odd or even", "trine"]:
+    print(f"{s:<20}|{is_palindrome(s)}")
+  let csv = "name,age\nann,31\nbo,27"
+  for (i, line) in enumerate(split(csv, "\n")[1:]):
+    let fields = split(line, ",")
+    print(f"{i + 1}. {fields[0]:>5} is {fields[1]}")
+  print(replace("a-b-c", "-", "+"), len("héllo"), "ell" in "hello")

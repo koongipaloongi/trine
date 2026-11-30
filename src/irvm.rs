@@ -604,7 +604,7 @@ impl<'a> Vm<'a> {
                                 if !*checked {
                                     return Err(bug(format!("verifier bug: index {} proven in bounds but list has length {}", i, xs.len())));
                                 }
-                                return Err(rt(*sp, format!("index {} is out of bounds for a list of length {}", i, xs.len())));
+                                return Err(rt(*sp, format!("index {} is out of bounds for a list of length {}{}", i, xs.len(), crate::text::neg_hint(i))));
                             }
                             let v = xs[i as usize].clone();
                             if !*borrow {
@@ -620,7 +620,7 @@ impl<'a> Vm<'a> {
                                 bump(|s| s.allocations += 1);
                                 Value::Str(c.to_string().into())
                             }
-                            None => return Err(rt(*sp, format!("index {} is out of bounds for a string of length {}", i, s.chars().count()))),
+                            None => return Err(rt(*sp, format!("index {} is out of bounds for a string of length {}{}", i, s.chars().count(), crate::text::neg_hint(i)))),
                         },
                         other => return Err(rt(*sp, format!("can't index into {}", other.repr()))),
                     };
@@ -658,7 +658,7 @@ impl<'a> Vm<'a> {
                                 if !*checked {
                                     return Err(bug(format!("verifier bug: index {} proven in bounds but list has length {}", i, rc.len())));
                                 }
-                                return Err(rt(*sp, format!("index {} is out of bounds for a list of length {}", i, rc.len())));
+                                return Err(rt(*sp, format!("index {} is out of bounds for a list of length {}{}", i, rc.len(), crate::text::neg_hint(i))));
                             }
                             if Rc::get_mut(rc).is_some() {
                                 bump(|s| s.in_place += 1);

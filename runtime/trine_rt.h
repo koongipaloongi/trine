@@ -493,7 +493,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -595,8 +595,9 @@ PUSH_TYPED(rt_push_i, int64_t, ST_INT, LI, mk_int)
 PUSH_TYPED(rt_push_f, double, ST_FLOAT, LF, mk_float)
 PUSH_TYPED(rt_push_b, int, ST_BOOL, LB, mk_bool)
 
+#define NEG_HINT(i) ((i) < 0 ? " (Trine has no negative indexes: the last one is len - 1)" : "")
 static void bounds_fail(int64_t i, int64_t len, int line, int col) {
-    rt_errorf(line, col, "index %lld is out of bounds for a list of length %lld", (long long)i, (long long)len);
+    rt_errorf(line, col, "index %lld is out of bounds for a list of length %lld%s", (long long)i, (long long)len, NEG_HINT(i));
 }
 #ifdef TRINE_VERIFY_BOUNDS
 #define VERIFY_ERASED(checked, i, len, line, col) \
@@ -661,7 +662,7 @@ static V rt_index_slow(V base, int64_t i, int checked, int line, int col) {
     if (IS_OBJ(base, K_STR)) {
         Str *s = AS_STR(base);
         if (i < 0 || i >= s->nchars)
-            rt_errorf(line, col, "index %lld is out of bounds for a string of length %lld", (long long)i, (long long)s->nchars);
+            rt_errorf(line, col, "index %lld is out of bounds for a string of length %lld%s", (long long)i, (long long)s->nchars, NEG_HINT(i));
         int64_t off = utf8_offset(s, i);
         return rt_char_str(s->data + off, utf8_len_at(s, off)); /* interned: immortal */
     }
@@ -1582,6 +1583,42 @@ static V rt_reverse(V xs, int line, int col) {
     return mk_obj(l);
 }
 
+/* ---- M1 math (mirrors interp.rs) ---- */
+static int64_t float_to_int(double w, double f, int line, int col) {
+    if (!isfinite(w) || w >= 9.2e18 || w <= -9.2e18) {
+        Buf b = {0}; fmt_repr(&b, mk_float(f)); /* as Trine writes it: 1e30 */
+        rt_errorf(line, col, "can't convert %s to Int", b.p);
+    }
+    return (int64_t)w;
+}
+static V rt_math(int id, V *a, int n, int line, int col) {
+    if (id <= 70 && n == 1 && a[0].tag == T_FLOAT) {      /* floor, ceil, round (halves to even) */
+        double f = a[0].u.f;
+        return mk_int(float_to_int(id == 68 ? floor(f) : id == 69 ? ceil(f) : nearbyint(f), f, line, col));
+    }
+    if (id == 71 && n == 2) {                              /* pow */
+        if (a[0].tag == T_FLOAT && a[1].tag == T_FLOAT) return mk_float(pow(a[0].u.f, a[1].u.f));
+        if (a[0].tag == T_INT && a[1].tag == T_INT) {
+            int64_t x = a[0].u.i, y = a[1].u.i, r = 1;
+            if (y < 0) rt_errorf(line, col, "pow: a negative exponent needs Floats");
+            if (x == 0) return mk_int(y == 0);
+            if (x == 1) return mk_int(1);
+            if (x == -1) return mk_int(y % 2 == 0 ? 1 : -1);
+            for (int64_t k = 0; k < y; k++) if (__builtin_mul_overflow(r, x, &r)) rt_errorf(line, col, "integer overflow");
+            return mk_int(r);
+        }
+    }
+    if (id >= 72 && id <= 81 && n == 1 && a[0].tag == T_FLOAT) {
+        double x = a[0].u.f;
+        static double (*const fs[])(double) = {exp, log, log2, log10, sin, cos, tan, asin, acos, atan};
+        return mk_float(fs[id - 72](x));
+    }
+    if (id == 82 && n == 2 && a[0].tag == T_FLOAT && a[1].tag == T_FLOAT) return mk_float(atan2(a[0].u.f, a[1].u.f));
+    if (id == 83 && n == 2 && a[0].tag == T_FLOAT && a[1].tag == T_FLOAT) return mk_float(hypot(a[0].u.f, a[1].u.f));
+    rt_errorf(line, col, "bad arguments");
+    return UNIT;
+}
+
 /* ---- M1 strings and slices (mirrors src/text.rs) ---- */
 /* the byte offset of character ci (ci may be the length) */
 static int64_t str_off(Str *s, int64_t ci) {
@@ -1591,8 +1628,8 @@ static int64_t str_off(Str *s, int64_t ci) {
     return b;
 }
 static void slice_fail(int64_t lo, const int64_t *hi, const char *what, int64_t len, int line, int col) {
-    if (hi) rt_errorf(line, col, "slice [%lld:%lld] is out of bounds for a %s of length %lld", (long long)lo, (long long)*hi, what, (long long)len);
-    rt_errorf(line, col, "slice [%lld:] is out of bounds for a %s of length %lld", (long long)lo, what, (long long)len);
+    if (hi) rt_errorf(line, col, "slice [%lld:%lld] is out of bounds for a %s of length %lld%s", (long long)lo, (long long)*hi, what, (long long)len, NEG_HINT(lo < *hi ? lo : *hi));
+    rt_errorf(line, col, "slice [%lld:] is out of bounds for a %s of length %lld%s", (long long)lo, what, (long long)len, NEG_HINT(lo));
 }
 static V rt_slice(V x, int64_t lo, int64_t hi, int has_hi, int line, int col) {
     if (IS_OBJ(x, K_STR)) {
@@ -1673,6 +1710,22 @@ static V rt_str_builtin(int id, V *a, int n, int line, int col) {
 static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id >= 59 && id <= 64) return rt_str_builtin(id, a, n, line, col);
     if (id == 65 && n == 1) return rt_sort(a[0], line, col);
+    if (id >= 68 && id <= 83) return rt_math(id, a, n, line, col);
+    if (id == 84 && n == 3 && a[1].tag == T_INT && a[2].tag == T_INT) {            /* #pad: f-string widths */
+        V t = IS_OBJ(a[0], K_STR) ? cpy(a[0]) : rt_str(a[0]);
+        Str *s = AS_STR(t);
+        int64_t w = a[1].u.i, code = a[2].u.i, fill = w - s->nchars;
+        if (fill <= 0) return t;
+        int right = code == 2 || (code == 0 && (a[0].tag == T_INT || a[0].tag == T_FLOAT));
+        int64_t l = code == 3 ? fill / 2 : right ? fill : 0, r = fill - l;
+        Buf b = {0};
+        for (int64_t k = 0; k < l; k++) buf_put(&b, " ", 1);
+        buf_put(&b, s->data, s->len);
+        for (int64_t k = 0; k < r; k++) buf_put(&b, " ", 1);
+        V out = s->ascii ? str_v_ascii(b.p, b.n) : str_v(b.p, b.n);
+        free(b.p); drop(t);
+        return out;
+    }
     if (id == 67 && n == 1) return rt_reverse(a[0], line, col);
     if ((id == 55 || id == 56) && n >= 2) rt_effect_barrier();
     if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && !AS_CAP(a[0])->sys && !AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
@@ -1680,6 +1733,7 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id >= 31 && id <= 40) return rt_cap_builtin(id, a, n, line, col);
     if (id >= 41 && id <= 46) return rt_text_builtin(id, a, n, line, col);
     if (id == 47 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "not implemented: %s", AS_STR(a[0])->data);
+    if (id == 85 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "%s", AS_STR(a[0])->data);
     if (id == 50 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* now */
         return mk_float(rt_now());
     }
@@ -1759,18 +1813,23 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     case 1: if (n == 1) return rt_len(a[0], line, col); break;
     case 2: if (n == 2) { dup(a[0]); dup(a[1]); return rt_push(a[0], a[1], line, col); } break;
     case 3: if (n == 1 && a[0].tag == T_INT) return rt_range2(0, a[0].u.i);
-            if (n == 2 && a[0].tag == T_INT && a[1].tag == T_INT) return rt_range2(a[0].u.i, a[1].u.i); break;
+            if (n == 2 && a[0].tag == T_INT && a[1].tag == T_INT) return rt_range2(a[0].u.i, a[1].u.i);
+            if (n == 3 && a[0].tag == T_INT && a[1].tag == T_INT && a[2].tag == T_INT) {
+                int64_t i = a[0].u.i, z = a[1].u.i, st = a[2].u.i;
+                if (st == 0) rt_errorf(line, col, "range: the step can't be 0");
+                List *l = list_new(0);
+                l->st = ST_INT;
+                V r = mk_obj(l);
+                while (st > 0 ? i < z : i > z) { r = rt_push(r, mk_int(i), line, col); if (__builtin_add_overflow(i, st, &i)) break; }
+                return r;
+            }
+            break;
     case 4: if (n == 1) return rt_str(a[0]); break;
     case 5: if (n == 1 && a[0].tag == T_FLOAT) return mk_float(sqrt(a[0].u.f)); break;
     case 6: if (n == 1 && a[0].tag == T_INT) return mk_float((double)a[0].u.i); break;
     case 7: if (n == 1 && a[0].tag == T_FLOAT) {
                 double f = a[0].u.f;
-                if (!isfinite(f) || f >= 9.2e18 || f <= -9.2e18) {
-                    Buf b = {0}; if (isnan(f)) buf_s(&b, "NaN"); else if (isinf(f)) buf_s(&b, f < 0 ? "-inf" : "inf");
-                    else { char t[64]; snprintf(t, sizeof t, "%.0f", f); buf_s(&b, t); }
-                    rt_errorf(line, col, "can't convert %s to Int", b.p);
-                }
-                return mk_int((int64_t)trunc(f));
+                return mk_int(float_to_int(trunc(f), f, line, col));
             } break;
     case 8: if (n == 1 && a[0].tag == T_INT) { if (a[0].u.i == INT64_MIN) rt_error(line, col, "integer overflow"); return mk_int(a[0].u.i < 0 ? -a[0].u.i : a[0].u.i); }
             if (n == 1 && a[0].tag == T_FLOAT) return mk_float(fabs(a[0].u.f)); break;

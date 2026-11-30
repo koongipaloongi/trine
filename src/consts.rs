@@ -54,6 +54,11 @@ fn walk(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);
 }
 
+/// Every expression in a block, innermost first (as `walk` does).
+pub fn walk_block(b: &mut Block, f: &mut dyn FnMut(&mut Expr)) {
+    block(b, f)
+}
+
 fn block(b: &mut Block, f: &mut dyn FnMut(&mut Expr)) {
     for s in b {
         match s {

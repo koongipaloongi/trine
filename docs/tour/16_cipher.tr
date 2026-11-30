@@ -1,0 +1,20 @@
+fn shift(c: Str, k: Int) -> Str:
+  let code = ord(c)
+  if code >= ord("a") and code <= ord("z"):
+    chr((code - ord("a") + k) % 26 + ord("a"))
+  elif code >= ord("A") and code <= ord("Z"):
+    chr((code - ord("A") + k) % 26 + ord("A"))
+  else:
+    c
+
+fn caesar(text: Str, k: Int) -> Str:
+  join([shift(c, k) for c in text], "")
+
+fn main():
+  let secret = caesar("Hello, World!", 3)
+  print(secret)
+  print(caesar(secret, 23))
+  var vowels = 0
+  for c in lower("Programming Language"):
+    if c in "aeiou": vowels += 1
+  print(f"{vowels} vowels")

@@ -46,8 +46,13 @@ fn main():
   element by element), `reverse(xs)`, `xs + ys`.
 - Tuples: `let p = (1, "a")`, `let (n, s) = p`, `for (k, v) in pairs:`, `match p: (0, y) => ...`;
   the type is written `(Int, Str)`. They compare with `==` and work as map keys.
-- Loops: `for x in xs`, `for i in range(n)`, `for i in range(a, b)`, `while cond`. `break`
-  leaves the innermost loop, `continue` skips to its next round (also in loops over generators).
+- Loops: `for x in xs`, `for i in range(n)`, `range(a, b)`, `range(a, b, step)`, `for _ in`,
+  `for c in s` (characters), `for (i, x) in enumerate(xs)`, `for (a, b) in zip(xs, ys)`,
+  `while cond`. `break` leaves the innermost loop, `continue` skips to its next round.
+- Comprehensions: `[x * x for x in xs if x > 0]`, `[(i, j) for i in a for j in b]`,
+  `{w: len(w) for w in words}`.
+- Updates: `x += 1` (also `-= *= /= %=`), `g[r][c] = v`, `(a, b) = (b, a + b)`. No negative
+  indexes: the last element is `xs[len(xs) - 1]`.
 - Generators: `fn evens(n) yields Int:` with `yield i`; the type is `(Int) -> Gen[Int]`, consumed
   lazily by `for x in evens(10)` (compiled to a plain loop when it can be). A function that just
   loops over its parameter takes any iterable: `total : (a) -> Int where a: Iter[Int]` accepts a
@@ -126,8 +131,10 @@ patterns. Only names marked `pub` (`pub fn`, `pub type`, `pub trait`) are visibl
 
 ## Built-in functions
 
-- **Output:** `print(x)`, `str(x)`
-- **Numbers:** `abs`, `min`, `max`, `sqrt`, `float`, `int`, `format_float(x, digits)`,
+- **Output:** `print(x)`, `print(a, b)` (joined by spaces), `str(x)`
+- **Numbers:** `abs`, `min(a, b)`, `max`, `sqrt`, `float`, `int`, `floor`/`ceil`/`round` (to
+  Int), `pow`, `exp`, `log`, `sin`... `hypot`, `PI`, `TAU`, `E`, `format_float(x, digits)`;
+  `sum(xs)`, `min(xs)`, `max(xs)` (a non-empty list), `sum(xs, 0.0)` (any list),
   `sum(n, zero, fn(i) => term)` (adds `term` for i in 0..n-1)
 - **Lists:** `len`, `push`, `range(n)` / `range(a, b)`, `grid(rows, cols, fn(r, c) => v)`,
   `par_map(f, xs)` (= `[f(x) for x in xs]`; native builds run pure number-crunching `f` on all cores)
@@ -141,7 +148,9 @@ patterns. Only names marked `pub` (`pub fn`, `pub type`, `pub trait`) are visibl
 - **Strings:** `len` (characters), `chars`, `join(xs, sep)`, `split(s, sep)`, `trim`,
   `starts_with`, `ends_with`; `s[i]` is a one-character string; `ord(c)` / `chr(n)` convert a
   character to and from its code point
+- **Repetition:** `"-" * 20`, `[0] * n`
 - **f-strings:** `f"x = {x}, avg = {total / n:.2}"` (any expression; `:.N` = Float decimals;
+  `{x:>8}` / `{x:<8}` / `{x:^8}` = width and alignment, `{x:>8.2}` both;
   `{{` `}}` are braces; write `{(e)}` if `e` itself starts with `{`)
 - **Parsing:** `parse_int(s) -> Option[Int]`, `parse_float(s) -> Option[Float]`
 - **Maps and sets:** `m[k]` (an error if the key is missing), `get(m, k) -> Option`,

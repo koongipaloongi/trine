@@ -30,6 +30,12 @@ usually a bug, and the error says which bound and the length. The rules live in
 `src/text.rs` and `runtime/trine_rt.h`; natively, slicing a list copies its storage in one go
 (numbers and all-Float records stay flat).
 
+`for c in s` loops over the characters of `s` (the checker rewrites it to `for c in chars(s)`
+once it knows `s` is a Str), and `s * n` repeats a string (`"-" * 20`; built with pushes and
+one `join`, so it is linear in the result). f-strings take a width and an alignment:
+`{x:>8}`, `{x:<8}`, `{x:^8}`, with decimals `{x:>8.2}`; numbers align right by default, other
+values left, and a width never truncates.
+
 ## f-strings and characters (#49)
 
 `f"{name}: {qty} x {price:.2}"` is `name` + `": "` + `str(qty)` + ... with `format_float(price, 2)`

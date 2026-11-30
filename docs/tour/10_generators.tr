@@ -1,0 +1,17 @@
+fn countdown(n: Int) yields Int:
+  var i = n
+  while i > 0:
+    yield i
+    i = i - 1
+
+fn squares() yields Int:
+  var i = 1
+  while true:
+    yield i * i
+    i = i + 1
+
+fn main():
+  print([x for x in countdown(5)])
+  for s in squares():
+    if s > 50: break
+    print(s)

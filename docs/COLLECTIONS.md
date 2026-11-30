@@ -82,7 +82,7 @@ let s = add(set([1, 2]), 3)            # Set[Int]; union / intersection / differ
 - **Some generic code needs an annotation.** A function that loops over a parameter *and*
   indexes it with the loop variable (`for k in m: m[k]`) can't tell a Map from a `List[Int]`
   without one (`m: Map[Int, Int]`), and then defaults to the list reading.
-- **No map comprehensions or `items()` yet** (there are no tuples). Use `for k in m:` with `m[k]`.
+- **No `items()` yet.** Use `for k in m:` with `m[k]`, or build pairs with a comprehension: `[(k, m[k]) for k in m]`; `{k: v for ...}` builds a map.
 - **One unexplained test failure.** `bet3_schedules_never_change_results` failed once during a
   full test run and could not be reproduced: 4 reruns, plus 360 schedule trials under heavy
   parallel load, all passed. Its reference run used the default `trine run`, which now goes

@@ -87,6 +87,7 @@ pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
 
 /// Complete a (merged) program: the prelude, named fields and arguments, trait dispatchers.
 pub fn finish(mut prog: Program) -> PResult<Program> {
+    add_library(&mut prog)?;
     let mut tuples = tuple_types(&prog);
     tuples.append(&mut prog.items);
     prog.items = tuples;
@@ -764,6 +765,13 @@ impl Parser {
                 let value = self.expr()?;
                 return Ok(vec![assignment(e, value, span, aspan)?]);
             }
+            if let Some(op) = self.compound_op() {
+                let aspan = self.span();
+                self.advance();
+                self.advance();
+                let value = self.expr()?;
+                return Ok(vec![compound(e, op, value, span, aspan)?]);
+            }
             Ok(vec![Stmt::Expr(e)])
         }
     }
@@ -798,6 +806,89 @@ impl Parser {
             }
         }
         Ok(stmts)
+    }
+
+    /// `[e for x in xs if c for y in ys ...]` (after `e`): a loop that pushes onto a hidden
+    /// list, as a block expression (`match (): _ => ...`), so `?` and `return` inside `e` act
+    /// on the enclosing function, as in a written-out loop. `{k: v for ...}` (item `Err((k, v))`)
+    /// builds a Map.
+    fn comprehension(&mut self, item: Result<Expr, (Expr, Expr)>, span: Span) -> PResult<Expr> {
+        let close = if item.is_ok() { Tok::RBracket } else { Tok::RBrace };
+        enum Clause {
+            For(String, Option<Pattern>, Expr, Span),
+            If(Expr, Span),
+        }
+        let mut clauses = Vec::new();
+        while !self.at(&close) {
+            let sp = self.span();
+            if self.at(&Tok::For) {
+                self.advance();
+                let pat = if self.at(&Tok::LParen) { Some(self.pattern()?) } else { None };
+                let var = match &pat {
+                    Some(_) => self.hidden_var(),
+                    None if self.at(&Tok::Underscore) => {
+                        self.advance();
+                        self.hidden_var()
+                    }
+                    None => self.ident("loop variable")?,
+                };
+                self.expect(Tok::In, "`in`")?;
+                let iter = self.expr()?;
+                clauses.push(Clause::For(var, pat, iter, sp));
+            } else if self.at(&Tok::If) {
+                self.advance();
+                clauses.push(Clause::If(self.expr()?, sp));
+            } else {
+                let what = if item.is_ok() { "']' in a list" } else { "'}' in a map" };
+                return Err(self.err(format!("expected `for`, `if` or {} comprehension, found {}", what, describe(self.peek()))));
+            }
+        }
+        self.advance();
+        let acc = self.hidden_var();
+        let var = |n: &str, sp: Span| Expr { kind: ExprKind::Var(n.to_string()), span: sp };
+        let (step, empty) = match item {
+            Ok(item) => {
+                let isp = item.span;
+                let push = Expr { kind: ExprKind::Call(Box::new(var("push", isp)), vec![var(&acc, isp), item]), span: isp };
+                (Stmt::Assign { target: acc.clone(), index: None, value: push, span: isp }, ExprKind::List(vec![]))
+            }
+            Err((k, v)) => {
+                let ksp = k.span;
+                (Stmt::Assign { target: acc.clone(), index: Some(k), value: v, span: ksp }, ExprKind::Map(vec![]))
+            }
+        };
+        let mut body = vec![step];
+        for c in clauses.into_iter().rev() {
+            body = vec![match c {
+                Clause::For(v, pat, iter, sp) => {
+                    if let Some(p) = pat {
+                        body = vec![destructure(&p, &v, false, sp, body)?];
+                    }
+                    Stmt::For { var: v, iter, body, span: sp }
+                }
+                Clause::If(cond, sp) => Stmt::Expr(Expr { kind: ExprKind::If(vec![(cond, body)], None), span: sp }),
+            }];
+        }
+        let block = vec![
+            Stmt::Let { name: acc.clone(), mutable: true, ty: None, value: Expr { kind: empty, span }, span },
+            body.pop().expect("one statement"),
+            Stmt::Expr(var(&acc, span)),
+        ];
+        let unit = Expr { kind: ExprKind::Unit, span };
+        Ok(Expr { kind: ExprKind::Match(Box::new(unit), vec![Arm { pattern: Pattern::Wildcard, body: block, span }]), span })
+    }
+
+    /// `+=`, `-=`, `*=`, `/=`, `%=` (an operator token followed by `=`)
+    fn compound_op(&self) -> Option<BinOp> {
+        let op = match self.peek() {
+            Tok::Plus => BinOp::Add,
+            Tok::Minus => BinOp::Sub,
+            Tok::Star => BinOp::Mul,
+            Tok::Slash => BinOp::Div,
+            Tok::Percent => BinOp::Mod,
+            _ => return None,
+        };
+        matches!(self.peek_at(1), Tok::Assign).then_some(op)
     }
 
     fn hidden_var(&mut self) -> String {
@@ -847,6 +938,11 @@ impl Parser {
                 let pat = if self.at(&Tok::LParen) { Some(self.pattern()?) } else { None };
                 let var = match &pat {
                     Some(_) => self.hidden_var(),
+                    // `for _ in range(n):` repeats without naming the element
+                    None if self.at(&Tok::Underscore) => {
+                        self.advance();
+                        self.hidden_var()
+                    }
                     None => self.ident("loop variable")?,
                 };
                 self.expect(Tok::In, "`in`")?;
@@ -887,19 +983,20 @@ impl Parser {
             }
             _ => {
                 let e = self.expr()?;
+                if let Some(op) = self.compound_op() {
+                    let aspan = self.span();
+                    self.advance();
+                    self.advance();
+                    let value = self.expr()?;
+                    self.end_stmt()?;
+                    return compound(e, op, value, span, aspan);
+                }
                 if self.at(&Tok::Assign) {
                     let aspan = self.span();
                     self.advance();
                     let value = self.expr()?;
                     self.end_stmt()?;
-                    return match e.kind {
-                        ExprKind::Var(name) => Ok(Stmt::Assign { target: name, index: None, value, span }),
-                        ExprKind::Index(base, idx) => match base.kind {
-                            ExprKind::Var(name) => Ok(Stmt::Assign { target: name, index: Some(*idx), value, span }),
-                            _ => Err(Error::new(aspan, "can only assign to `name` or `name[index]`").kind("syntax error")),
-                        },
-                        _ => Err(Error::new(aspan, "can only assign to `name` or `name[index]`").kind("syntax error")),
-                    };
+                    return assignment(e, value, span, aspan);
                 }
                 self.end_stmt()?;
                 Ok(Stmt::Expr(e))
@@ -1005,6 +1102,10 @@ impl Parser {
                 Tok::Minus => BinOp::Sub,
                 _ => return Ok(l),
             };
+            if matches!(self.peek_at(1), Tok::Assign) {
+                // `x += 1`: the statement's operator, not this expression's
+                return Ok(l);
+            }
             self.chain(&mut n)?;
             let sp = self.advance().span;
             let r = self.mul_expr()?;
@@ -1025,6 +1126,10 @@ impl Parser {
                 Tok::Percent => BinOp::Mod,
                 _ => return Ok(l),
             };
+            if matches!(self.peek_at(1), Tok::Assign) {
+                // `x += 1`: the statement's operator, not this expression's
+                return Ok(l);
+            }
             self.chain(&mut n)?;
             let sp = self.advance().span;
             let r = self.unary_expr()?;
@@ -1142,14 +1247,15 @@ impl Parser {
         false
     }
 
-    /// `f"a{x}b{y:.2}"` becomes `"a" + str(x) + "b" + format_float(y, 2)`.
+    /// `f"a{x}b{y:.2}"` becomes `"a" + str(x) + "b" + format_float(y, 2)`; a width pads:
+    /// `{n:>6}` is `#pad(n, 6, 2)` (align: 0 numbers right and the rest left, 1 `<`, 2 `>`, 3 `^`).
     fn fstring(&mut self, parts: Vec<crate::lexer::FPart>, span: Span) -> PResult<Expr> {
         use crate::lexer::FPart;
         let mut acc: Option<Expr> = None;
         for p in parts {
             let piece = match p {
                 FPart::Lit(t) => Expr { kind: ExprKind::Str(t), span },
-                FPart::Expr { src, line, col, decimals } => {
+                FPart::Expr { src, line, col, decimals, width, align } => {
                     let mut toks = crate::lexer::lex(&src).map_err(|e| Error::new(Span { line, col: col + e.span.col - 1 }, e.msg))?;
                     for t in &mut toks {
                         t.span = Span { line, col: col + t.span.col.saturating_sub(1) };
@@ -1161,9 +1267,24 @@ impl Parser {
                     }
                     let esp = e.span;
                     let call = |name: &str, args: Vec<Expr>| Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var(name.into()), span: esp }), args), span: esp };
-                    match decimals {
-                        Some(n) => call("format_float", vec![e, Expr { kind: ExprKind::Int(n as i64), span: esp }]),
+                    let int = |v: i64| Expr { kind: ExprKind::Int(v), span: esp };
+                    let text = match decimals {
+                        Some(n) => call("format_float", vec![e, int(n as i64)]),
+                        None if width.is_some() => e,
                         None => call("str", vec![e]),
+                    };
+                    match width {
+                        Some(w) => {
+                            let code = match align {
+                                Some('<') => 1,
+                                Some('>') => 2,
+                                Some('^') => 3,
+                                _ if decimals.is_some() => 2, // a formatted number
+                                _ => 0,
+                            };
+                            call("#pad", vec![text, int(w as i64), int(code)])
+                        }
+                        None => text,
                     }
                 }
             };
@@ -1238,6 +1359,9 @@ impl Parser {
                     let k = self.expr()?;
                     self.expect(Tok::Colon, "':' between a key and its value (`{key: value}`)")?;
                     let v = self.expr()?;
+                    if pairs.is_empty() && self.at(&Tok::For) {
+                        return self.comprehension(Err((k, v)), span);
+                    }
                     pairs.push((k, v));
                     if !self.at(&Tok::RBrace) {
                         self.expect(Tok::Comma, "',' or '}'")?;
@@ -1251,6 +1375,10 @@ impl Parser {
                 let mut items = Vec::new();
                 while !self.at(&Tok::RBracket) {
                     items.push(self.expr()?);
+                    if items.len() == 1 && self.at(&Tok::For) {
+                        let e = items.pop().expect("just pushed");
+                        return self.comprehension(Ok(e), span);
+                    }
                     if !self.at(&Tok::RBracket) {
                         self.expect(Tok::Comma, "',' or ']'")?;
                     }
@@ -1310,12 +1438,8 @@ impl Parser {
                     let aspan = self.span();
                     let pattern = self.pattern()?;
                     self.expect(Tok::FatArrow, "'=>' after pattern")?;
-                    let body = if self.at(&Tok::Newline) {
-                        self.block()?
-                    } else {
-                        let e = self.expr()?;
-                        vec![Stmt::Expr(e)]
-                    };
+                    // (on the same line: an expression, or `return x` / `break` / `x = v`)
+                    let body = self.block()?;
                     if self.at(&Tok::Newline) {
                         self.advance();
                     }
@@ -1521,15 +1645,211 @@ fn flat(pat: &Pattern, src: &str, mutable: bool, span: Span, rest: Vec<Stmt>) ->
     Stmt::Expr(Expr { kind: ExprKind::Match(Box::new(var(src)), vec![arm]), span })
 }
 
-/// `target = value` where target is `name` or `name[index]`.
+/// `target = value` where target is `name`, `name[index]`, or a tuple of targets:
+/// `(a, b) = (b, a + b)` evaluates the right side first, then assigns each part
+/// (`match value: (#a.0, #a.1) => a = #a.0; b = #a.1`).
 fn assignment(target: Expr, value: Expr, span: Span, aspan: Span) -> PResult<Stmt> {
-    let bad = || Err(Error::new(aspan, "can only assign to `name` or `name[index]`").kind("syntax error"));
+    assign_at(target, value, span, aspan, "#a")
+}
+
+/// `t op= v` is `t = t op v` (the target, with any indexes, is read and then written)
+fn compound(target: Expr, op: BinOp, value: Expr, span: Span, aspan: Span) -> PResult<Stmt> {
+    fn place(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(_) => true,
+            ExprKind::Index(b, _) => place(b),
+            _ => false,
+        }
+    }
+    if !place(&target) {
+        return Err(Error::new(aspan, "can only update `name` or `name[index]` with an operator like `+=`").kind("syntax error"));
+    }
+    let read = Expr { kind: ExprKind::Binary(op, Box::new(target.clone()), Box::new(value)), span: aspan };
+    assignment(target, read, span, aspan)
+}
+
+fn assign_at(target: Expr, value: Expr, span: Span, aspan: Span, path: &str) -> PResult<Stmt> {
+    let bad = || Err(Error::new(aspan, "can only assign to `name`, `name[index]` or a tuple of those").kind("syntax error"));
+    if let ExprKind::Call(f, parts) = &target.kind {
+        if let ExprKind::Var(c) = &f.kind {
+            if tuple_size(c).is_some() {
+                let names: Vec<String> = (0..parts.len()).map(|k| format!("{}.{}", path, k)).collect();
+                let mut body = Vec::new();
+                for (p, n) in parts.iter().zip(&names) {
+                    body.push(assign_at(p.clone(), Expr { kind: ExprKind::Var(n.clone()), span }, span, aspan, n)?);
+                }
+                body.push(Stmt::Expr(Expr { kind: ExprKind::Unit, span }));
+                let arm = Arm { pattern: Pattern::Ctor(c.clone(), names.into_iter().map(Pattern::Bind).collect(), span), body, span };
+                return Ok(Stmt::Expr(Expr { kind: ExprKind::Match(Box::new(value), vec![arm]), span }));
+            }
+        }
+    }
     match target.kind {
         ExprKind::Var(name) => Ok(Stmt::Assign { target: name, index: None, value, span }),
         ExprKind::Index(base, idx) => match base.kind {
             ExprKind::Var(name) => Ok(Stmt::Assign { target: name, index: Some(*idx), value, span }),
+            ExprKind::Index(..) => nested_assign(Expr { kind: ExprKind::Index(base, idx), span: target.span }, value, span, path).ok_or(()).or_else(|_| bad()),
             _ => bad(),
         },
         _ => bad(),
     }
+}
+
+/// `g[r][c] = v`: the value, then the indexes left to right, then the row is taken out
+/// (`var row = g[r]`: a take, so a unique row is updated in place), updated and put back.
+fn nested_assign(target: Expr, value: Expr, span: Span, path: &str) -> Option<Stmt> {
+    let mut idxs = Vec::new();
+    let mut t = target;
+    let root = loop {
+        match t.kind {
+            ExprKind::Index(b, i) => {
+                idxs.push(*i);
+                t = *b;
+            }
+            ExprKind::Var(n) => break n,
+            _ => return None,
+        }
+    };
+    idxs.reverse();
+    let ex = |k: ExprKind| Expr { kind: k, span };
+    let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+    let mut block = vec![Stmt::Let { name: format!("{}.v", path), mutable: false, ty: None, value, span }];
+    let names: Vec<String> = (0..idxs.len()).map(|k| format!("{}.i{}", path, k)).collect();
+    for (i, n) in idxs.into_iter().zip(&names) {
+        block.push(Stmt::Let { name: n.clone(), mutable: false, ty: None, value: i, span });
+    }
+    // containers: root, #a.r1, #a.r2, ...; the last index assigns the value
+    let conts: Vec<String> = std::iter::once(root).chain((1..names.len()).map(|k| format!("{}.r{}", path, k))).collect();
+    for k in 1..names.len() {
+        let read = ex(ExprKind::Index(Box::new(var(&conts[k - 1])), Box::new(var(&names[k - 1]))));
+        block.push(Stmt::Let { name: conts[k].clone(), mutable: true, ty: None, value: read, span });
+    }
+    let last = names.len() - 1;
+    block.push(Stmt::Assign { target: conts[last].clone(), index: Some(var(&names[last])), value: var(&format!("{}.v", path)), span });
+    for k in (1..names.len()).rev() {
+        block.push(Stmt::Assign { target: conts[k - 1].clone(), index: Some(var(&names[k - 1])), value: var(&conts[k]), span });
+    }
+    block.push(Stmt::Expr(ex(ExprKind::Unit)));
+    Some(Stmt::Expr(ex(ExprKind::Match(Box::new(ex(ExprKind::Unit)), vec![Arm { pattern: Pattern::Wildcard, body: block, span }]))))
+}
+
+/// Library functions written in Trine (M1), added to a program that uses them and doesn't
+/// define them itself. They run like the program's own code in every engine (steps included).
+const LIBRARY: &[(&str, &str)] = &[
+    (
+        "enumerate",
+        "fn enumerate(xs):\n  var out = []\n  var i = 0\n  for x in xs:\n    out = push(out, (i, x))\n    i = i + 1\n  out\n",
+    ),
+    ("zip", "fn zip(xs, ys):\n  var out = []\n  for i in range(min(len(xs), len(ys))):\n    out = push(out, (xs[i], ys[i]))\n  out\n"),
+];
+
+/// Built-in constants: `PI`, `TAU`, `E` (a program's own definition wins).
+const CONSTANTS: &[(&str, f64)] = &[("PI", std::f64::consts::PI), ("TAU", std::f64::consts::TAU), ("E", std::f64::consts::E)];
+
+/// The loop for `sum(xs)` (from the first element; an empty list stops with an error),
+/// `sum(xs, start)`, `min(xs)` or `max(xs)`, as a block expression
+fn list_fold(which: &str, mut args: Vec<Expr>, span: Span, fresh: &mut usize) -> ExprKind {
+    let mut name = || {
+        *fresh += 1;
+        format!("#f{}", *fresh - 1)
+    };
+    let (xs, acc, i) = (name(), name(), name());
+    let ex = |k: ExprKind| Expr { kind: k, span };
+    let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+    let call = |f: &str, a: Vec<Expr>| ex(ExprKind::Call(Box::new(var(f)), a));
+    let start = if args.len() == 2 { args.pop() } else { None };
+    let list = args.pop().expect("one argument");
+    let elem = ex(ExprKind::Index(Box::new(var(&xs)), Box::new(var(&i))));
+    let mut body = Vec::new();
+    let (init, from) = match start {
+        Some(s) => (s, ex(ExprKind::Int(0))),
+        None => {
+            let msg = match which {
+                "sum" => "sum of an empty list (give a start value: `sum(xs, 0)` or `sum(xs, 0.0)`)".to_string(),
+                w => format!("{} of an empty list", w),
+            };
+            let empty = ex(ExprKind::Binary(BinOp::Eq, Box::new(call("len", vec![var(&xs)])), Box::new(ex(ExprKind::Int(0)))));
+            body.push(Stmt::Expr(ex(ExprKind::If(vec![(empty, vec![Stmt::Expr(call("#fail", vec![ex(ExprKind::Str(msg))]))])], None))));
+            (ex(ExprKind::Index(Box::new(var(&xs)), Box::new(ex(ExprKind::Int(0))))), ex(ExprKind::Int(1)))
+        }
+    };
+    body.push(Stmt::Let { name: acc.clone(), mutable: true, ty: None, value: init, span });
+    let step = match which {
+        "sum" => Stmt::Assign { target: acc.clone(), index: None, value: ex(ExprKind::Binary(BinOp::Add, Box::new(var(&acc)), Box::new(elem))), span },
+        w => {
+            let op = if w == "min" { BinOp::Lt } else { BinOp::Gt };
+            let better = ex(ExprKind::Binary(op, Box::new(elem.clone()), Box::new(var(&acc))));
+            Stmt::Expr(ex(ExprKind::If(vec![(better, vec![Stmt::Assign { target: acc.clone(), index: None, value: elem, span }])], None)))
+        }
+    };
+    let range = call("range", vec![from, call("len", vec![var(&xs)])]);
+    body.push(Stmt::For { var: i, iter: range, body: vec![step], span });
+    body.push(Stmt::Expr(var(&acc)));
+    ExprKind::Match(Box::new(list), vec![Arm { pattern: Pattern::Bind(xs), body, span }])
+}
+
+fn add_library(prog: &mut Program) -> PResult<()> {
+    let defined = |prog: &Program, n: &str| prog.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name == n));
+    for (name, src) in LIBRARY {
+        if defined(prog, name) || !crate::types::mentions(prog, name) {
+            continue;
+        }
+        let raw = parse_raw(crate::lexer::lex(src)?)?;
+        for mut item in raw.prog.items {
+            if let Item::Fn(f) = &mut item {
+                // (line 0: not the program's own code, for docs, lint and the editor)
+                f.span = Span::default();
+            }
+            prog.items.push(item);
+        }
+    }
+    // `sum(xs)`, `sum(xs, start)`, `min(xs)`, `max(xs)` over a list: loops at the call site (so
+    // an empty list's error points at the call); the builtin forms (`sum(n, zero, f)`,
+    // `min(a, b)`) keep their arity
+    let mut fresh = 0;
+    let own: Vec<&str> = ["sum", "min", "max"].into_iter().filter(|n| defined(prog, n)).collect();
+    for item in prog.items.iter_mut() {
+        if let Item::Fn(f) = item {
+            crate::consts::walk_block(&mut f.body, &mut |e: &mut Expr| {
+                let ExprKind::Call(callee, args) = &mut e.kind else { return };
+                let ExprKind::Var(name) = &callee.kind else { return };
+                // `print(a, b, c)`: the parts' text joined by spaces; `print()`: an empty line
+                if name == "print" && args.len() != 1 {
+                    let sp = e.span;
+                    let ex = |k: ExprKind| Expr { kind: k, span: sp };
+                    let text = std::mem::take(args)
+                        .into_iter()
+                        .map(|a| {
+                            let asp = a.span;
+                            Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var("str".into()), span: asp }), vec![a]), span: asp }
+                        })
+                        .reduce(|x, y| ex(ExprKind::Binary(BinOp::Add, Box::new(ex(ExprKind::Binary(BinOp::Add, Box::new(x), Box::new(ex(ExprKind::Str(" ".into())))))), Box::new(y))))
+                        .unwrap_or_else(|| ex(ExprKind::Str(String::new())));
+                    *args = vec![text];
+                    return;
+                }
+                let which = match (name.as_str(), args.len()) {
+                    ("sum", 1) | ("sum", 2) | ("min", 1) | ("max", 1) if !own.contains(&name.as_str()) => name.clone(),
+                    _ => return,
+                };
+                let args = std::mem::take(args);
+                e.kind = list_fold(&which, args, e.span, &mut fresh);
+            });
+        }
+    }
+    for (name, v) in CONSTANTS {
+        if defined(prog, name) {
+            continue;
+        }
+        for item in prog.items.iter_mut() {
+            if let Item::Fn(f) = item {
+                crate::consts::walk_block(&mut f.body, &mut |e: &mut Expr| {
+                    if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+                        e.kind = ExprKind::Float(*v);
+                    }
+                });
+            }
+        }
+    }
+    Ok(())
 }

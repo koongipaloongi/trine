@@ -8,7 +8,9 @@ use crate::error::Error;
 #[derive(Clone, Debug, PartialEq)]
 pub enum FPart {
     Lit(String),
-    Expr { src: String, line: u32, col: u32, decimals: Option<u32> },
+    /// `{src:[align][width][.decimals]}`: align is `<`, `>` or `^` (Python's format spec, minus
+    /// fill and sign)
+    Expr { src: String, line: u32, col: u32, decimals: Option<u32>, width: Option<u32>, align: Option<char> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,8 +96,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
                     is_float = true;
                     i += 1;
-                    while i < chars.len() && chars[i].is_ascii_digit() {
+                    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
                         i += 1;
+                    }
+                }
+                // an exponent: 1e9, 2.5e-3, 6.02E+23
+                if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+                    let d = if i + 1 < chars.len() && (chars[i + 1] == '+' || chars[i + 1] == '-') { i + 2 } else { i + 1 };
+                    if d < chars.len() && chars[d].is_ascii_digit() {
+                        is_float = true;
+                        i = d;
+                        while i < chars.len() && chars[i].is_ascii_digit() {
+                            i += 1;
+                        }
                     }
                 }
                 let text: String = chars[start..i].iter().filter(|c| **c != '_').collect();
@@ -170,18 +183,22 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                             return Err(Error::new(Span { line: line_no, col: i as u32 + 1 }, "unclosed `{` in an f-string"));
                         }
                         let inner: String = chars[start..j].iter().collect();
-                        // an optional `:.N` at the end (outside brackets and strings)
-                        let (expr_src, decimals) = match inner.rfind(":.") {
-                            Some(k) if !inner[k + 2..].is_empty() && inner[k + 2..].chars().all(|c| c.is_ascii_digit()) => (inner[..k].to_string(), inner[k + 2..].parse().ok()),
-                            _ => (inner.clone(), None),
+                        // an optional format at the end: `:[<>^][width][.decimals]` after the last `:`
+                        let (expr_src, spec) = match inner.rfind(':') {
+                            Some(k) => match format_spec(&inner[k + 1..]) {
+                                Some(sp) => (inner[..k].to_string(), sp),
+                                None => (inner.clone(), (None, None, None)),
+                            },
+                            None => (inner.clone(), (None, None, None)),
                         };
+                        let (align, width, decimals) = spec;
                         if expr_src.trim().is_empty() {
                             return Err(Error::new(Span { line: line_no, col: i as u32 + 1 }, "empty `{}` in an f-string"));
                         }
                         if !lit.is_empty() {
                             parts.push(FPart::Lit(std::mem::take(&mut lit)));
                         }
-                        parts.push(FPart::Expr { src: expr_src, line: line_no, col: start as u32 + 1, decimals });
+                        parts.push(FPart::Expr { src: expr_src, line: line_no, col: start as u32 + 1, decimals, width, align });
                         i = j + 1;
                         continue;
                     }
@@ -343,7 +360,15 @@ pub fn dump(src: &str) -> String {
                             .iter()
                             .map(|p| match p {
                                 FPart::Lit(s) => format!("Lit({})", esc(s)),
-                                FPart::Expr { src, line, col, decimals } => format!("Expr({} {}:{} {})", esc(src), line, col, decimals.map_or("-".to_string(), |d| d.to_string())),
+                                FPart::Expr { src, line, col, decimals, width, align } => format!(
+                                    "Expr({} {}:{} {} {}{})",
+                                    esc(src),
+                                    line,
+                                    col,
+                                    decimals.map_or("-".to_string(), |d| d.to_string()),
+                                    align.map_or("".to_string(), |a| a.to_string()),
+                                    width.map_or("-".to_string(), |w| w.to_string())
+                                ),
                             })
                             .collect();
                         format!("FStr {}", ps.join(" "))
@@ -355,4 +380,39 @@ pub fn dump(src: &str) -> String {
             out
         }
     }
+}
+
+/// An f-string format `[<>^][width][.decimals]` (non-empty): (align, width, decimals).
+fn format_spec(s: &str) -> Option<(Option<char>, Option<u32>, Option<u32>)> {
+    let mut cs = s.chars().peekable();
+    let align = match cs.peek() {
+        Some(c @ ('<' | '>' | '^')) => {
+            let c = *c;
+            cs.next();
+            Some(c)
+        }
+        _ => None,
+    };
+    let mut w = String::new();
+    while let Some(c) = cs.peek().filter(|c| c.is_ascii_digit()) {
+        w.push(*c);
+        cs.next();
+    }
+    let mut d = None;
+    if cs.peek() == Some(&'.') {
+        cs.next();
+        let digits: String = cs.by_ref().collect();
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        d = Some(digits.parse().ok()?);
+    }
+    if cs.next().is_some() || (align.is_none() && w.is_empty() && d.is_none()) {
+        return None;
+    }
+    let width = if w.is_empty() { None } else { Some(w.parse().ok()?) };
+    if align.is_some() && width.is_none() {
+        return None;
+    }
+    Some((align, width, d))
 }

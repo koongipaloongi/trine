@@ -1,0 +1,22 @@
+60 requests, 130021 bytes
+from Mon 30 Nov 2026 12:00:28 to 17:06:09 UTC
+server errors: 11 (18.3%)
+by status:
+  2xx     32  #####################
+  4xx     11  #######
+  5xx     11  #######
+  3xx      6  ####
+top paths:
+     13  /api/items
+     11  /
+     10  /login
+      9  /api/items/42
+      6  /about
+per hour:
+  2026-11-30 12:00     12
+  2026-11-30 13:00     12
+  2026-11-30 14:00     11
+  2026-11-30 15:00     12
+  2026-11-30 16:00     11
+  2026-11-30 17:00      2
+1 malformed line(s), first at line 18

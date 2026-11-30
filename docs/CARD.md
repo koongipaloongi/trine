@@ -39,7 +39,8 @@ fn main():
 - `push(xs, x)` **returns** the new list: write `xs = push(xs, x)` (in place when `xs` is unique).
 - `if` and `match` are expressions: `let y = if x > 0: 1 else: 2`. The last expression of a
   function is its result (`return x` also works).
-- `match` must cover every case (or use `_`). No `null`: use `Option` (`Some(x)` / `None`).
+- `match` must cover every case (or use `_`). No `null`: use `Option` (`Some(x)` / `None`);
+  `opt ?? default` unwraps one (`get(m, k) ?? 0`).
 - Slices: `s[1:4]`, `xs[:3]`, `xs[2:]` (Lists and Strs; out of range is an error). Strings:
   `find(s, "x")` (an Option), `replace(s, a, b)`, `lower`, `upper` (ASCII), `trim`, `split`, `join`.
 - Sorting: `sort(xs)`, `sort_by(xs, fn((name, age)) => (-age, name))` (stable; tuples compare
@@ -168,7 +169,21 @@ function can only reach what it is passed, and its type says so. Run with grants
   `now(sys) -> Float` (seconds), `seed(sys) -> Int` (OS entropy)
 - **Random numbers (pure):** `s = random(s)` advances a generator state; `random_below(s, n)`
 - **Directories:** `dir(sys, "path") -> Result[Dir, Str]`, `read_file(d, name)`,
-  `write_file(d, name, text)`, `list_dir(d)`, `subdir(d, name)`, `readonly(d)`
+  `write_file(d, name, text)`, `append_file`, `read_lines(d, name)`, `list_dir(d)`,
+  `subdir(d, name)`, `readonly(d)`; big files: `for line in each_line(open_lines(d, name)?)`
+- **Input lines:** `for line in stdin_lines(sys)`
+- **Programs** (`--allow-run=git`): `run(sys, ["git", "status"]) -> Result[(status, out, err), Str]`,
+  `run_input(sys, cmd, input)`; no shell
+- **Network** (`--allow-net=host`): `http_get(sys, url) -> Result[Str, Str]` (body of a 2xx),
+  `http_post(sys, url, body, type)`, `http(sys, method, url, headers, body) -> Result[(status,
+  headers, body), Str]`; https:// via curl. TCP: `tcp_connect(sys, host, port)`, `tcp_send`,
+  `tcp_read_line`, `tcp_read_all`, `tcp_close`
+- **No permission needed:** `eprint(x)` (standard error), `exit(code)`
+- **Library (no import):** JSON: `parse_json(s) -> Result[Json, Str]`, `to_json`,
+  `to_json_pretty`, `json_get(j, k)`, `json_at(j, i)`, `json_str`/`json_num`/`json_int`/`json_bool`/
+  `json_list` (Options); `Json` = `JNull | JBool | JNum(Float) | JStr | JArr | JObj(Map)`.
+  Time (UTC): `format_time(t, "%Y-%m-%d %H:%M:%S")`, `parse_time(s, fmt) -> Option[Float]`,
+  `time_parts(t)`, `make_time(y, mo, d, h, mi, s)`, `weekday(t)` (docs/LIBRARY.md)
 
 All of these return `Result`/`Option`: failures are values. Limits for untrusted runs:
 `--max-steps=N` (calls + loop iterations, same count in every engine), `--max-time=S`,

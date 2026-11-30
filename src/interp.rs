@@ -103,6 +103,9 @@ thread_local! {
 
 /// The error message that stops the interpreter so the run can continue natively (see `tier_up`).
 pub const TIER_UP: &str = "\u{0}tier-up";
+/// The error message that ends the run with an exit status (`exit(code)`): this prefix, then the
+/// status (0 to 255).
+pub const EXIT: &str = "\u{0}exit:";
 
 /// Bytes of program output written so far.
 pub fn emitted() -> u64 {
@@ -980,6 +983,19 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
                 emit(&text);
                 Value::Unit
             }
+            ("eprint", [v]) => {
+                crate::sysio::c_effect(); // stderr isn't replayed: no tier-up after it
+                use std::io::Write;
+                std::io::stdout().flush().ok();
+                eprintln!("{}", v);
+                Value::Unit
+            }
+            ("exit", [Value::Int(code)]) => {
+                if !(0..=255).contains(code) {
+                    return Err(rt(sp, format!("exit status {} is out of range (0 to 255)", code)));
+                }
+                return Err(Error::new(sp, format!("{}{}", EXIT, code)));
+            }
             ("str", [v]) => Value::Str(v.to_string().into()),
             ("#head", [v]) => Value::Str(match v {
                 Value::Int(_) => "#Int".into(),
@@ -1302,6 +1318,19 @@ fn builtin_name(n: &str) -> &'static str {
         "reverse" => "reverse",
         "#pad" => "#pad",
         "#fail" => "#fail",
+        "append_file" => "append_file",
+        "open_lines" => "open_lines",
+        "next_line" => "next_line",
+        "run" => "run",
+        "run_input" => "run_input",
+        "tcp_connect" => "tcp_connect",
+        "tcp_send" => "tcp_send",
+        "tcp_read_line" => "tcp_read_line",
+        "tcp_read_all" => "tcp_read_all",
+        "tcp_close" => "tcp_close",
+        "http" => "http",
+        "eprint" => "eprint",
+        "exit" => "exit",
         "floor" => "floor",
         "ceil" => "ceil",
         "round" => "round",

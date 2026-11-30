@@ -1,0 +1,34 @@
+# M2's operations, deterministically: run in a scratch directory with
+#   --allow-write=. --allow-run=sh,tr --allow-net=localhost -- TCP_PORT
+# and two lines on standard input.
+
+fn main(sys):
+  let d = dir(sys, ".")?
+  # files: write, append, read back, line by line
+  write_file(d, "notes.txt", "first\r\nsecond\n")?
+  append_file(d, "notes.txt", "third")?
+  print(read_lines(d, "notes.txt"))
+  let r = open_lines(d, "notes.txt")?
+  print(next_line(r), r)
+  print([line for line in each_line(r)], next_line(r))
+  print(open_lines(d, "missing.txt"), open_lines(d, "../x"), append_file(readonly(d), "notes.txt", "x"))
+  # standard input
+  print([upper(line) for line in stdin_lines(sys)])
+  # programs
+  print(run(sys, ["sh", "-c", "printf 'out'; printf 'err' >&2; exit 7"]))
+  print(run_input(sys, ["tr", "a-z", "A-Z"], "loud\n"))
+  print(run(sys, ["ls"]), run(sys, []))
+  # TCP
+  let port = match parse_int(args(sys)[0]):
+    Some(p) => p
+    None => 0
+  let c = tcp_connect(sys, "localhost", port)?
+  print(tcp_read_line(c))
+  tcp_send(c, "ping\nbye\n")?
+  print(tcp_read_line(c), tcp_read_all(c))
+  tcp_close(c)
+  print(tcp_read_line(c), tcp_connect(sys, "localhost", 0), tcp_connect(sys, "example.com", 80))
+  # HTTP argument checks (nothing is sent)
+  print(http(sys, "GET", "localhost/x", {}, ""), http(sys, "get", "http://localhost/", {}, ""))
+  eprint("done")
+  Ok(())

@@ -1609,3 +1609,85 @@ fn tour_programs_run_everywhere() {
     assert_eq!(seen, files, "docs/TOUR.md must show every program in docs/tour/, in order");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// M2's done criterion: a CLI tool, a log analyzer and an HTTP fetcher (examples/tools/), plus
+/// every M2 operation (tests/m2/io_ops.tr), with grants, standard input, a local HTTP server and
+/// a TCP echo service (tools/test_server.py), on the interpreter, the VM and a native debug build.
+/// Outputs are in tests/m2/*.out, with the servers' ports written as HTTP_PORT / TCP_PORT.
+#[test]
+fn m2_tools_and_io_work_everywhere() {
+    use std::io::Write;
+    if cfg!(windows) || Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipping: needs python3 (the test server) and a POSIX shell");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("trine-m2-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let ports = tmp.join("ports");
+    let mut server = Command::new("python3").arg(root().join("tools/test_server.py")).arg(&ports).spawn().unwrap();
+    let mut waited = 0;
+    while !ports.exists() && waited < 100 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        waited += 1;
+    }
+    let text = std::fs::read_to_string(&ports).expect("the test server didn't start");
+    let mut it = text.split_whitespace();
+    let (hp, tp) = (it.next().unwrap().to_string(), it.next().unwrap().to_string());
+    let log = std::fs::read_to_string(root().join("examples/tools/access.log")).unwrap();
+    // (name, program, trine flags and program arguments, standard input, exit status)
+    let cases: Vec<(&str, &str, String, &str, i32)> = vec![
+        ("todo_add1", "examples/tools/todo.tr", "--allow-write=notes -- --dir=notes add buy milk".into(), "", 0),
+        ("todo_add2", "examples/tools/todo.tr", "--allow-write=notes -- --dir=notes add write the tour".into(), "", 0),
+        ("todo_done", "examples/tools/todo.tr", "--allow-write=notes -- --dir=notes done 1".into(), "", 0),
+        ("todo_list", "examples/tools/todo.tr", "--allow-read=notes -- --dir=notes list".into(), "", 0),
+        ("todo_readonly", "examples/tools/todo.tr", "--allow-read=notes -- --dir=notes done 2".into(), "", 1),
+        ("todo_denied", "examples/tools/todo.tr", "-- list".into(), "", 1),
+        ("todo_usage", "examples/tools/todo.tr", "".into(), "", 2),
+        ("log_stdin", "examples/tools/log_analyzer.tr", "".into(), &log, 0),
+        ("log_json", "examples/tools/log_analyzer.tr", "--allow-read=. -- --file=access.log --json".into(), "", 0),
+        ("log_denied", "examples/tools/log_analyzer.tr", "-- --file=access.log".into(), "", 1),
+        ("fetch_field", "examples/tools/fetch.tr", format!("--allow-net=localhost -- http://localhost:{}/json --field=tags.1", hp), "", 0),
+        ("fetch_chunked", "examples/tools/fetch.tr", format!("--allow-net=localhost -- http://localhost:{}/chunked --headers", hp), "", 0),
+        ("fetch_post", "examples/tools/fetch.tr", format!("--allow-net=localhost -- http://localhost:{}/post --post={{\"a\":1}}", hp), "", 0),
+        ("fetch_missing", "examples/tools/fetch.tr", format!("--allow-net=localhost -- http://localhost:{}/missing", hp), "", 1),
+        ("io_ops", "tests/m2/io_ops.tr", format!("--allow-write=. --allow-run=sh,tr --allow-net=localhost -- {}", tp), "a\nb\n", 0),
+    ];
+    let run = |cmd: &mut Command, input: &str| -> (i32, String, String) {
+        let mut child = cmd.env("TRINE_NO_CACHE", "1").env("TRINE_LEAKCHECK", "1").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace(&format!(":{}", hp), ":HTTP_PORT").replace(&format!(":{}", tp), ":TCP_PORT");
+        (o.status.code().unwrap_or(-1), out, String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let mut exes: std::collections::HashMap<&str, PathBuf> = std::collections::HashMap::new();
+    for engine in ["--interp", "--vm", "native"] {
+        // a fresh scratch directory per engine: the to-do list starts empty
+        let work = tmp.join(engine.trim_start_matches('-'));
+        std::fs::create_dir_all(work.join("notes")).unwrap();
+        std::fs::write(work.join("access.log"), &log).unwrap();
+        for (name, prog, args, input, status) in &cases {
+            let path = root().join(prog);
+            let args: Vec<&str> = args.split_whitespace().collect();
+            let (code, out, err) = if engine == "native" {
+                let exe = exes.entry(prog).or_insert_with(|| {
+                    let exe = tmp.join(format!("{}{}", path.file_stem().unwrap().to_str().unwrap(), std::env::consts::EXE_SUFFIX));
+                    let (ok, _, e) = trine(&["build", path.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--debug"]);
+                    assert!(ok, "{}: build failed\n{}", prog, e);
+                    exe
+                });
+                run(Command::new(&*exe).args(&args).current_dir(&work), input)
+            } else {
+                run(Command::new(env!("CARGO_BIN_EXE_trine")).arg("run").arg(&path).arg(engine).args(&args).current_dir(&work), input)
+            };
+            let want = std::fs::read_to_string(root().join("tests/m2").join(format!("{}.out", name))).unwrap_or_else(|_| panic!("missing tests/m2/{}.out; got:\n{}", name, out));
+            assert_eq!(code, *status, "{} ({}): exit status\n{}", name, engine, err);
+            assert_eq!(out, want, "{} ({})", name, engine);
+            if engine == "native" && code == 0 {
+                assert!(err.contains("trine: 0 live objects"), "{} leaked: {}", name, err);
+            }
+        }
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -1,0 +1,260 @@
+# JSON (M2): parse_json, to_json, to_json_pretty and accessors. Part of Trine's library: added to a
+# program that uses one of these names and doesn't define any of them itself.
+
+type Json =
+  | JNull
+  | JBool(Bool)
+  | JNum(Float)
+  | JStr(Str)
+  | JArr(List[Json])
+  | JObj(Map[Str, Json])
+
+fn parse_json(text: Str) -> Result[Json, Str]:
+  let cs = chars(text)
+  match json_value(cs, json_ws(cs, 0), 0):
+    Ok((v, i)) =>
+      let j = json_ws(cs, i)
+      if j < len(cs): Err(json_where(cs, j, "unexpected text after the value")) else: Ok(v)
+    Err((msg, i)) => Err(json_where(cs, i, msg))
+
+fn json_where(cs: List[Str], at: Int, msg: Str) -> Str:
+  var line = 1
+  var col = 1
+  for i in range(min(at, len(cs))):
+    if cs[i] == "\n":
+      line += 1
+      col = 1
+    else:
+      col += 1
+  f"line {line}, column {col}: {msg}"
+
+fn json_ws(cs: List[Str], i: Int) -> Int:
+  var j = i
+  while j < len(cs) and (cs[j] == " " or cs[j] == "\n" or cs[j] == "\t" or cs[j] == "\r"):
+    j += 1
+  j
+
+fn json_word(cs: List[Str], i: Int, w: Str) -> Bool:
+  let n = len(w)
+  if i + n > len(cs): return false
+  for k in range(n):
+    if cs[i + k] != w[k]: return false
+  true
+
+fn json_value(cs: List[Str], i: Int, depth: Int) -> Result[(Json, Int), (Str, Int)]:
+  if depth > 500: return Err(("nested too deeply", i))
+  if i >= len(cs): return Err(("expected a value, found the end", i))
+  let c = cs[i]
+  if c == "{": return json_object(cs, json_ws(cs, i + 1), depth)
+  if c == "[": return json_array(cs, json_ws(cs, i + 1), depth)
+  if c == "\"":
+    match json_string(cs, i + 1):
+      Ok((s, j)) => return Ok((JStr(s), j))
+      Err(e) => return Err(e)
+  if json_word(cs, i, "true"): return Ok((JBool(true), i + 4))
+  if json_word(cs, i, "false"): return Ok((JBool(false), i + 5))
+  if json_word(cs, i, "null"): return Ok((JNull, i + 4))
+  if c == "-" or (c >= "0" and c <= "9"): return json_number(cs, i)
+  Err((f"unexpected '{c}'", i))
+
+fn json_digits(cs: List[Str], i: Int) -> Int:
+  var j = i
+  while j < len(cs) and cs[j] >= "0" and cs[j] <= "9":
+    j += 1
+  j
+
+fn json_number(cs: List[Str], i: Int) -> Result[(Json, Int), (Str, Int)]:
+  var j = i
+  if cs[j] == "-": j += 1
+  let int_end = json_digits(cs, j)
+  if int_end == j: return Err(("expected a digit", j))
+  if cs[j] == "0" and int_end > j + 1: return Err(("a number can't start with 0", j))
+  j = int_end
+  if j < len(cs) and cs[j] == ".":
+    let frac_end = json_digits(cs, j + 1)
+    if frac_end == j + 1: return Err(("expected a digit after '.'", j + 1))
+    j = frac_end
+  if j < len(cs) and (cs[j] == "e" or cs[j] == "E"):
+    j += 1
+    if j < len(cs) and (cs[j] == "+" or cs[j] == "-"): j += 1
+    let exp_end = json_digits(cs, j)
+    if exp_end == j: return Err(("expected a digit in the exponent", j))
+    j = exp_end
+  match parse_float(join(cs[i:j], "")):
+    Some(x) => Ok((JNum(x), j))
+    None => Err(("number out of range", i))
+
+fn json_hex(cs: List[Str], i: Int) -> Option[Int]:
+  if i + 4 > len(cs): return None
+  var n = 0
+  for k in range(4):
+    let c = lower(cs[i + k])
+    if len(c) != 1: return None
+    n = n * 16 + find("0123456789abcdef", c)?
+  Some(n)
+
+fn json_string(cs: List[Str], start: Int) -> Result[(Str, Int), (Str, Int)]:
+  var parts = []
+  var i = start
+  while true:
+    if i >= len(cs): return Err(("unterminated string", start - 1))
+    let c = cs[i]
+    if c == "\"": return Ok((join(parts, ""), i + 1))
+    if ord(c) < 32: return Err(("control character in a string (write it as an escape)", i))
+    if c != "\\":
+      parts = push(parts, c)
+      i += 1
+      continue
+    if i + 1 >= len(cs): return Err(("unterminated string", start - 1))
+    let e = cs[i + 1]
+    if e == "u":
+      match json_hex(cs, i + 2):
+        None => return Err(("expected 4 hex digits after \\u", i))
+        Some(code) =>
+          var cp = code
+          var next = i + 6
+          if code >= 55296 and code <= 56319:
+            # a surrogate pair: 😀
+            if json_word(cs, next, "\\u"):
+              match json_hex(cs, next + 2):
+                Some(low) =>
+                  if low >= 56320 and low <= 57343:
+                    cp = 65536 + (code - 55296) * 1024 + (low - 56320)
+                    next += 6
+                None => ()
+          if cp >= 55296 and cp <= 57343: cp = 65533
+          parts = push(parts, chr(cp))
+          i = next
+    else:
+      match find("\"\\/bfnrt", e):
+        Some(k) =>
+          parts = push(parts, ["\"", "\\", "/", chr(8), chr(12), "\n", "\r", "\t"][k])
+          i += 2
+        None => return Err((f"unknown escape \\{e}", i))
+  Err(("unterminated string", start - 1))
+
+fn json_array(cs: List[Str], start: Int, depth: Int) -> Result[(Json, Int), (Str, Int)]:
+  var items = []
+  var i = start
+  if i < len(cs) and cs[i] == "]": return Ok((JArr(items), i + 1))
+  while true:
+    match json_value(cs, i, depth + 1):
+      Err(e) => return Err(e)
+      Ok((v, j)) =>
+        items = push(items, v)
+        i = json_ws(cs, j)
+    if i < len(cs) and cs[i] == ",":
+      i = json_ws(cs, i + 1)
+    elif i < len(cs) and cs[i] == "]":
+      return Ok((JArr(items), i + 1))
+    else:
+      return Err(("expected ',' or ']'", i))
+  Err(("expected ']'", i))
+
+fn json_object(cs: List[Str], start: Int, depth: Int) -> Result[(Json, Int), (Str, Int)]:
+  var fields = {}
+  var i = start
+  if i < len(cs) and cs[i] == "}": return Ok((JObj(fields), i + 1))
+  while true:
+    if i >= len(cs) or cs[i] != "\"": return Err(("expected a field name in quotes", i))
+    match json_string(cs, i + 1):
+      Err(e) => return Err(e)
+      Ok((key, j)) =>
+        i = json_ws(cs, j)
+        if i >= len(cs) or cs[i] != ":": return Err(("expected ':'", i))
+        match json_value(cs, json_ws(cs, i + 1), depth + 1):
+          Err(e) => return Err(e)
+          Ok((v, k)) =>
+            fields[key] = v
+            i = json_ws(cs, k)
+    if i < len(cs) and cs[i] == ",":
+      i = json_ws(cs, i + 1)
+    elif i < len(cs) and cs[i] == "}":
+      return Ok((JObj(fields), i + 1))
+    else:
+      return Err(("expected ',' or '}'", i))
+  Err(("expected '}'", i))
+
+fn json_quote(s: Str) -> Str:
+  var parts = ["\""]
+  for c in s:
+    if c == "\"":
+      parts = push(parts, "\\\"")
+    elif c == "\\":
+      parts = push(parts, "\\\\")
+    elif c == "\n":
+      parts = push(parts, "\\n")
+    elif c == "\r":
+      parts = push(parts, "\\r")
+    elif c == "\t":
+      parts = push(parts, "\\t")
+    elif ord(c) < 32:
+      let h = "0123456789abcdef"
+      parts = push(parts, "\\u00" + h[ord(c) / 16] + h[ord(c) % 16])
+    else:
+      parts = push(parts, c)
+  join(push(parts, "\""), "")
+
+fn json_number_text(x: Float) -> Str:
+  if x != x or x - x != 0.0: return "null"
+  if abs(x) < 9007199254740992.0 and float(floor(x)) == x: return str(floor(x))
+  str(x)
+
+fn json_write(j: Json, indent: Str, at: Str) -> Str:
+  let inner = at + indent
+  let nl = if indent == "": "" else: "\n"
+  let colon = if indent == "": ":" else: ": "
+  match j:
+    JNull => "null"
+    JBool(b) => if b: "true" else: "false"
+    JNum(x) => json_number_text(x)
+    JStr(s) => json_quote(s)
+    JArr(xs) =>
+      if len(xs) == 0: return "[]"
+      let items = [inner + json_write(x, indent, inner) for x in xs]
+      "[" + nl + join(items, "," + nl) + nl + at + "]"
+    JObj(m) =>
+      if len(m) == 0: return "{}"
+      let items = [inner + json_quote(k) + colon + json_write(m[k], indent, inner) for k in m]
+      "{" + nl + join(items, "," + nl) + nl + at + "}"
+
+fn to_json(j: Json) -> Str:
+  json_write(j, "", "")
+
+fn to_json_pretty(j: Json) -> Str:
+  json_write(j, "  ", "")
+
+fn json_get(j: Json, key: Str) -> Option[Json]:
+  match j:
+    JObj(m) => get(m, key)
+    _ => None
+
+fn json_at(j: Json, i: Int) -> Option[Json]:
+  match j:
+    JArr(xs) => if i >= 0 and i < len(xs): Some(xs[i]) else: None
+    _ => None
+
+fn json_str(j: Json) -> Option[Str]:
+  match j:
+    JStr(s) => Some(s)
+    _ => None
+
+fn json_num(j: Json) -> Option[Float]:
+  match j:
+    JNum(x) => Some(x)
+    _ => None
+
+fn json_int(j: Json) -> Option[Int]:
+  match j:
+    JNum(x) => if abs(x) < 9007199254740992.0 and float(floor(x)) == x: Some(floor(x)) else: None
+    _ => None
+
+fn json_bool(j: Json) -> Option[Bool]:
+  match j:
+    JBool(b) => Some(b)
+    _ => None
+
+fn json_list(j: Json) -> Option[List[Json]]:
+  match j:
+    JArr(xs) => Some(xs)
+    _ => None

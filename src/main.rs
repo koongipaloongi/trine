@@ -9,6 +9,7 @@ mod error;
 mod fuzz;
 mod graph;
 mod hash;
+mod hygiene;
 mod interp;
 mod ir;
 mod irvm;
@@ -36,7 +37,7 @@ mod mono;
 mod parser;
 mod types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -321,7 +322,8 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             let code = runcache::run_exe_skipping(&exe, 0, path).ok_or_else(|| format!("can't run {}", exe.display()))?;
             std::fs::remove_dir_all(exe.parent().unwrap()).ok();
             if code != 0 {
-                return Err(String::new());
+                // the program's own exit status (`exit(code)`, or 1 after an error it reported)
+                return Err(format!("{}{}", interp::EXIT, code));
             }
         }
         "run" if sysio::grants().max_mem.is_some() && args.iter().any(|a| a == "--interp" || a == "--vm") => {
@@ -589,22 +591,36 @@ fn fix_command(path: &str, apply: bool) -> Result<(), String> {
 /// arrives through parameters, so a function whose parameters can't hold a Sys, a Dir or a
 /// function can compute and print, and nothing else.
 fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
-    const OPS: &[&str] = &["args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "now", "seed"];
+    const OPS: &[&str] = &[
+        "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "now", "seed", "append_file", "open_lines", "next_line",
+        "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "read_lines", "each_line", "stdin_lines", "http_get", "http_post",
+    ];
     let types: HashMap<&str, &str> = checked.fn_types.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
-    let width = checked.authority.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+    // (the library's own functions, line 0, aren't listed: `[uses ...]` names the ones called)
+    let library: HashSet<&str> = prog.items.iter().filter_map(|it| match it {
+        ast::Item::Fn(f) if f.span.line == 0 => Some(f.name.as_str()),
+        _ => None,
+    }).collect();
+    let width = checked.authority.iter().filter(|(n, _)| !library.contains(n.as_str())).map(|(n, _)| n.len()).max().unwrap_or(0);
     let mut out = String::new();
     let (mut pure, mut total) = (0, 0);
     for (name, a) in &checked.authority {
+        if library.contains(name.as_str()) {
+            continue;
+        }
         total += 1;
         let mut what = Vec::new();
         if a.sys {
-            what.push("system (arguments, environment, input, opening granted directories)");
+            what.push("system (arguments, environment, input, granted directories, programs and hosts)");
         }
         if a.dir {
             what.push("files in directories it is given");
         }
         if a.py {
             what.push("a running Python script (outside Trine's checks)");
+        }
+        if a.net {
+            what.push("network connections it is given");
         }
         if a.callbacks {
             what.push("whatever the functions it is given can do");
@@ -885,6 +901,10 @@ fn main() -> ExitCode {
     match handle {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(msg)) => {
+            // `exit(code)` in the program (M2)
+            if let Some(code) = msg.strip_prefix(interp::EXIT) {
+                return ExitCode::from(code.parse::<u8>().unwrap_or(1));
+            }
             if !msg.is_empty() {
                 eprintln!("{}", msg);
             }

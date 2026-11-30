@@ -88,12 +88,17 @@ pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
 /// Complete a (merged) program: the prelude, named fields and arguments, trait dispatchers.
 pub fn finish(mut prog: Program) -> PResult<Program> {
     add_library(&mut prog)?;
+    // builtins that return triples (M2)
+    if ["run", "run_input", "http"].iter().any(|n| crate::types::mentions(&prog, n)) {
+        tuple_name(3);
+    }
     let mut tuples = tuple_types(&prog);
     tuples.append(&mut prog.items);
     prog.items = tuples;
     add_prelude(&mut prog);
     crate::records::resolve_names(&mut prog)?;
     add_dispatchers(&mut prog);
+    crate::hygiene::run(&mut prog);
     Ok(prog)
 }
 
@@ -755,6 +760,14 @@ impl Parser {
                     let value = if matches!(self.peek(), Tok::Newline | Tok::Dedent | Tok::Eof | Tok::Else | Tok::Elif) { None } else { Some(self.expr()?) };
                     return Ok(vec![Stmt::Return { value, span }]);
                 }
+                // `Some(x) => yield x`
+                Tok::Ident(w) if w == "yield" && !matches!(self.peek_at(1), Tok::Assign | Tok::Newline | Tok::Dot | Tok::LBracket | Tok::Else | Tok::Elif) => {
+                    self.advance();
+                    let e = self.expr()?;
+                    let sp = e.span;
+                    let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var("#yield".into()), span }), vec![e]), span: sp };
+                    return Ok(vec![Stmt::Expr(call)]);
+                }
                 _ => {}
             }
             let e = self.expr()?;
@@ -849,7 +862,7 @@ impl Parser {
         let (step, empty) = match item {
             Ok(item) => {
                 let isp = item.span;
-                let push = Expr { kind: ExprKind::Call(Box::new(var("push", isp)), vec![var(&acc, isp), item]), span: isp };
+                let push = Expr { kind: ExprKind::Call(Box::new(var(&crate::hygiene::builtin_ref("push"), isp)), vec![var(&acc, isp), item]), span: isp };
                 (Stmt::Assign { target: acc.clone(), index: None, value: push, span: isp }, ExprKind::List(vec![]))
             }
             Err((k, v)) => {
@@ -1068,7 +1081,7 @@ impl Parser {
     }
 
     fn cmp_expr(&mut self) -> PResult<Expr> {
-        let l = self.add_expr()?;
+        let l = self.coalesce_expr()?;
         if self.after_block() {
             return Ok(l);
         }
@@ -1083,11 +1096,28 @@ impl Parser {
             _ => return Ok(l),
         };
         let sp = self.advance().span;
-        let r = self.add_expr()?;
+        let r = self.coalesce_expr()?;
         if matches!(self.peek(), Tok::EqEq | Tok::Ne | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::In) {
             return Err(self.err("comparisons can't be chained; use `and`"));
         }
         Ok(Self::bin(l, op, r, sp))
+    }
+
+    /// `opt ?? default` (M2): the value inside a `Some`, else `default` (evaluated only then).
+    /// Binds looser than `+` and tighter than comparisons, and groups to the right.
+    fn coalesce_expr(&mut self) -> PResult<Expr> {
+        let l = self.add_expr()?;
+        if !self.at(&Tok::Coalesce) || self.after_block() {
+            return Ok(l);
+        }
+        let sp = self.advance().span;
+        let r = self.coalesce_expr()?;
+        let v = self.hidden_var();
+        let span = l.span;
+        let arm = |pattern: Pattern, e: Expr| Arm { pattern, body: vec![Stmt::Expr(e)], span: sp };
+        let some = arm(Pattern::Ctor("Some".into(), vec![Pattern::Bind(v.clone())], sp), Expr { kind: ExprKind::Var(v), span: sp });
+        let none = arm(Pattern::Ctor("None".into(), vec![], sp), r);
+        Ok(Expr { kind: ExprKind::Match(Box::new(l), vec![some, none]), span })
     }
 
     fn add_expr(&mut self) -> PResult<Expr> {
@@ -1271,7 +1301,7 @@ impl Parser {
                     let text = match decimals {
                         Some(n) => call("format_float", vec![e, int(n as i64)]),
                         None if width.is_some() => e,
-                        None => call("str", vec![e]),
+                        None => call("#b.str", vec![e]),
                     };
                     match width {
                         Some(w) => {
@@ -1480,8 +1510,12 @@ impl Parser {
         let span = self.span();
         match self.peek().clone() {
             Tok::LParen => {
-                // `(p, q, ...)`: a tuple; `(p)` is just p
+                // `(p, q, ...)`: a tuple; `(p)` is just p; `()` is the unit value (matches it)
                 self.advance();
+                if self.at(&Tok::RParen) {
+                    self.advance();
+                    return Ok(Pattern::Wildcard);
+                }
                 let mut subs = vec![self.pattern()?];
                 let mut tuple = false;
                 while self.at(&Tok::Comma) {
@@ -1735,13 +1769,32 @@ fn nested_assign(target: Expr, value: Expr, span: Span, path: &str) -> Option<St
 
 /// Library functions written in Trine (M1), added to a program that uses them and doesn't
 /// define them itself. They run like the program's own code in every engine (steps included).
+/// Trine's library, written in Trine: each group is added, whole, to a program that uses one of
+/// its names and doesn't define it (a program's own `enumerate` wins). Spans inside a group are
+/// numbered as a module named after it, so a message in library code shows where.
 const LIBRARY: &[(&str, &str)] = &[
-    (
-        "enumerate",
-        "fn enumerate(xs):\n  var out = []\n  var i = 0\n  for x in xs:\n    out = push(out, (i, x))\n    i = i + 1\n  out\n",
-    ),
-    ("zip", "fn zip(xs, ys):\n  var out = []\n  for i in range(min(len(xs), len(ys))):\n    out = push(out, (xs[i], ys[i]))\n  out\n"),
+    ("enumerate.tr", "fn enumerate(xs):\n  var out = []\n  var i = 0\n  for x in xs:\n    out = push(out, (i, x))\n    i = i + 1\n  out\n"),
+    ("zip.tr", "fn zip(xs, ys):\n  var out = []\n  for i in range(min(len(xs), len(ys))):\n    out = push(out, (xs[i], ys[i]))\n  out\n"),
+    ("json.tr", include_str!("std/json.tr")),
+    ("time.tr", include_str!("std/time.tr")),
+    ("io.tr", include_str!("std/io.tr")),
 ];
+
+/// The names a library group defines (functions, types, constructors)
+fn group_names(p: &Program) -> Vec<String> {
+    let mut out = Vec::new();
+    for it in &p.items {
+        match it {
+            Item::Fn(f) => out.push(f.name.clone()),
+            Item::Type(t) => {
+                out.push(t.name.clone());
+                out.extend(t.variants.iter().map(|v| v.name.clone()));
+            }
+            _ => {}
+        }
+    }
+    out
+}
 
 /// Built-in constants: `PI`, `TAU`, `E` (a program's own definition wins).
 const CONSTANTS: &[(&str, f64)] = &[("PI", std::f64::consts::PI), ("TAU", std::f64::consts::TAU), ("E", std::f64::consts::E)];
@@ -1768,7 +1821,7 @@ fn list_fold(which: &str, mut args: Vec<Expr>, span: Span, fresh: &mut usize) ->
                 "sum" => "sum of an empty list (give a start value: `sum(xs, 0)` or `sum(xs, 0.0)`)".to_string(),
                 w => format!("{} of an empty list", w),
             };
-            let empty = ex(ExprKind::Binary(BinOp::Eq, Box::new(call("len", vec![var(&xs)])), Box::new(ex(ExprKind::Int(0)))));
+            let empty = ex(ExprKind::Binary(BinOp::Eq, Box::new(call("#b.len", vec![var(&xs)])), Box::new(ex(ExprKind::Int(0)))));
             body.push(Stmt::Expr(ex(ExprKind::If(vec![(empty, vec![Stmt::Expr(call("#fail", vec![ex(ExprKind::Str(msg))]))])], None))));
             (ex(ExprKind::Index(Box::new(var(&xs)), Box::new(ex(ExprKind::Int(0))))), ex(ExprKind::Int(1)))
         }
@@ -1782,25 +1835,69 @@ fn list_fold(which: &str, mut args: Vec<Expr>, span: Span, fresh: &mut usize) ->
             Stmt::Expr(ex(ExprKind::If(vec![(better, vec![Stmt::Assign { target: acc.clone(), index: None, value: elem, span }])], None)))
         }
     };
-    let range = call("range", vec![from, call("len", vec![var(&xs)])]);
+    let range = call("#b.range", vec![from, call("#b.len", vec![var(&xs)])]);
     body.push(Stmt::For { var: i, iter: range, body: vec![step], span });
     body.push(Stmt::Expr(var(&acc)));
     ExprKind::Match(Box::new(list), vec![Arm { pattern: Pattern::Bind(xs), body, span }])
 }
 
 fn add_library(prog: &mut Program) -> PResult<()> {
-    let defined = |prog: &Program, n: &str| prog.items.iter().any(|i| matches!(i, Item::Fn(f) if f.name == n));
-    for (name, src) in LIBRARY {
-        if defined(prog, name) || !crate::types::mentions(prog, name) {
-            continue;
-        }
-        let raw = parse_raw(crate::lexer::lex(src)?)?;
-        for mut item in raw.prog.items {
-            if let Item::Fn(f) = &mut item {
-                // (line 0: not the program's own code, for docs, lint and the editor)
-                f.span = Span::default();
+    let defined = |prog: &Program, n: &str| {
+        prog.items.iter().any(|i| match i {
+            Item::Fn(f) => f.name == n,
+            Item::Type(t) => t.name == n || t.variants.iter().any(|v| v.name == n),
+            _ => false,
+        })
+    };
+    let mut added = vec![false; LIBRARY.len()];
+    loop {
+        let mut changed = false;
+        for (g, (file, src)) in LIBRARY.iter().enumerate() {
+            if added[g] {
+                continue;
             }
-            prog.items.push(item);
+            let mut toks = crate::lexer::lex(src)?;
+            let k = crate::modules::register_library(&format!("<library>/{}", file), src);
+            for t in &mut toks {
+                t.span.line += k * crate::modules::LINE_BASE;
+            }
+            let raw = parse_raw(toks)?;
+            let names = group_names(&raw.prog);
+            let used = names.iter().any(|n| !defined(prog, n) && crate::types::mentions(prog, n));
+            if !used {
+                continue;
+            }
+            if let Some(n) = names.iter().find(|n| defined(prog, n)) {
+                let at = prog.items.iter().find_map(|i| match i {
+                    Item::Fn(f) if &f.name == n => Some(f.span),
+                    Item::Type(t) if &t.name == n || t.variants.iter().any(|v| &v.name == n) => Some(t.span),
+                    _ => None,
+                });
+                let public: Vec<&String> = names.iter().filter(|m| !m.contains('_') || !m.starts_with(file.trim_end_matches(".tr"))).take(4).collect();
+                return Err(Error::new(
+                    at.unwrap_or_default(),
+                    format!(
+                        "`{}` is also defined by Trine's library ({}: {}, ...), which this program uses: rename yours",
+                        n,
+                        file,
+                        public.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                    ),
+                ));
+            }
+            for mut item in raw.prog.items {
+                match &mut item {
+                    // (line 0: not the program's own code, for docs, lint and the editor)
+                    Item::Fn(f) => f.span = Span::default(),
+                    Item::Type(t) => t.span = Span::default(),
+                    _ => {}
+                }
+                prog.items.push(item);
+            }
+            added[g] = true;
+            changed = true;
+        }
+        if !changed {
+            break;
         }
     }
     // `sum(xs)`, `sum(xs, start)`, `min(xs)`, `max(xs)` over a list: loops at the call site (so
@@ -1821,7 +1918,7 @@ fn add_library(prog: &mut Program) -> PResult<()> {
                         .into_iter()
                         .map(|a| {
                             let asp = a.span;
-                            Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var("str".into()), span: asp }), vec![a]), span: asp }
+                            Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var("#b.str".into()), span: asp }), vec![a]), span: asp }
                         })
                         .reduce(|x, y| ex(ExprKind::Binary(BinOp::Add, Box::new(ex(ExprKind::Binary(BinOp::Add, Box::new(x), Box::new(ex(ExprKind::Str(" ".into())))))), Box::new(y))))
                         .unwrap_or_else(|| ex(ExprKind::Str(String::new())));

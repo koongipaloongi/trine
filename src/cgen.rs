@@ -19,7 +19,7 @@ pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
 /// The operating-system layer the runtime includes (M0 P1).
 pub const PLATFORM: &str = include_str!("../runtime/rt_platform.h");
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit"];
 
 fn c_string(bytes: &[u8]) -> String {
     // octal escapes for every byte: safe against hex-digit runs and trigraphs
@@ -958,7 +958,7 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
     let _ = writeln!(c, "    trine_path = {};", c_string(path.as_bytes()));
     c.push_str("    trine_ctor_names = ctor_names_;\n    trine_fn_names = fn_names_;\n");
     c.push_str("    trine_rec_n = rec_n_; trine_rec_ctor = rec_ctor_;\n");
-    for (var, name) in [("ok", "Ok"), ("err", "Err"), ("some", "Some"), ("none", "None")] {
+    for (var, name) in [("ok", "Ok"), ("err", "Err"), ("some", "Some"), ("none", "None"), ("t3", "#T3")] {
         if let Some(i) = ctor_names.iter().position(|n| n == name) {
             let _ = writeln!(c, "    trine_ctor_{} = {};", var, i);
         }

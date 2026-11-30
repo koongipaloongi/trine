@@ -93,10 +93,11 @@ pub fn missing() -> String {
     }
 }
 
-/// Link flags for the target (the C library's math and threads live in libc on Windows and macOS).
+/// Link flags for the target (the C library's math and threads live in libc on Windows and macOS;
+/// sockets are in ws2_32 on Windows).
 pub fn link_flags() -> &'static [&'static str] {
     if cfg!(windows) {
-        &[]
+        &["-lws2_32"]
     } else if cfg!(target_os = "macos") {
         &["-lm"]
     } else {
@@ -182,7 +183,8 @@ pub fn compiler() -> Result<Command, String> {
 pub fn target_link_flags() -> &'static [&'static str] {
     match target() {
         None => link_flags(),
-        Some(t) if is_wasm(&t) || t.contains("windows") => &[],
+        Some(t) if is_wasm(&t) => &[],
+        Some(t) if t.contains("windows") => &["-lws2_32"],
         Some(t) if t.contains("macos") => &["-lm"],
         Some(_) => &["-lm", "-lpthread"],
     }

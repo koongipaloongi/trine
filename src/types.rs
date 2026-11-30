@@ -110,6 +110,8 @@ pub struct Authority {
     pub dir: bool,
     /// a running Python script (37a): code outside Trine's checks
     pub py: bool,
+    /// an open network connection (M2)
+    pub net: bool,
     /// a function value in a parameter: whatever authority the caller's closure holds
     pub callbacks: bool,
 }
@@ -121,6 +123,8 @@ impl Checker {
             "Sys" => a.sys = true,
             "Dir" => a.dir = true,
             "Py" => a.py = true,
+            "Lines" => a.dir = true,
+            "Conn" => a.net = true,
             "Fn" => a.callbacks = true,
             _ => {}
         }
@@ -213,7 +217,7 @@ pub fn addr<T>(x: &T) -> usize {
     x as *const T as usize
 }
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit"];
 
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
@@ -540,6 +544,23 @@ impl Checker {
             "subdir" => func(vec![con("Dir"), con("Str")], res_t(con("Dir"))),
             "readonly" => func(vec![con("Dir")], con("Dir")),
             "python" => func(vec![con("Dir"), con("Str")], res_t(con("Py"))),
+            // M2: files, processes, network
+            "append_file" => func(vec![con("Dir"), con("Str"), con("Str")], res_t(con("Unit"))),
+            "open_lines" => func(vec![con("Dir"), con("Str")], res_t(con("Lines"))),
+            "next_line" => func(vec![con("Lines")], Type::Con("Option".into(), Rc::new(vec![con("Str")]))),
+            "run" => func(vec![con("Sys"), list(con("Str"))], res_t(Type::Con("#T3".into(), Rc::new(vec![con("Int"), con("Str"), con("Str")])))),
+            "run_input" => func(vec![con("Sys"), list(con("Str")), con("Str")], res_t(Type::Con("#T3".into(), Rc::new(vec![con("Int"), con("Str"), con("Str")])))),
+            "tcp_connect" => func(vec![con("Sys"), con("Str"), con("Int")], res_t(con("Conn"))),
+            "tcp_send" => func(vec![con("Conn"), con("Str")], res_t(con("Unit"))),
+            "tcp_read_line" => func(vec![con("Conn")], res_t(Type::Con("Option".into(), Rc::new(vec![con("Str")])))),
+            "tcp_read_all" => func(vec![con("Conn")], res_t(con("Str"))),
+            "tcp_close" => func(vec![con("Conn")], con("Unit")),
+            "http" => func(
+                vec![con("Sys"), con("Str"), con("Str"), map_t(con("Str"), con("Str")), con("Str")],
+                res_t(Type::Con("#T3".into(), Rc::new(vec![con("Int"), map_t(con("Str"), con("Str")), con("Str")]))),
+            ),
+            "eprint" => func(vec![a.clone()], con("Unit")),
+            "exit" => func(vec![con("Int")], a),
             // scoped tasks (28b)
             "spawn" => func(vec![func(vec![], a.clone())], Type::Con("Task".into(), Rc::new(vec![a]))),
             "wait" => func(vec![Type::Con("Task".into(), Rc::new(vec![a.clone()]))], a),
@@ -639,7 +660,7 @@ impl Checker {
             }
             TypeExpr::Named(n, args) => {
                 let arity = match n.as_str() {
-                    "Int" | "Float" | "Bool" | "Str" | "Unit" | "Sys" | "Dir" | "Py" => 0,
+                    "Int" | "Float" | "Bool" | "Str" | "Unit" | "Sys" | "Dir" | "Py" | "Lines" | "Conn" => 0,
                     "List" | "Set" | "Gen" | "Task" => 1,
                     "Map" => 2,
                     _ if args.is_empty() && tvars.contains_key(n) => return Ok(tvars[n].clone()), // `Self`, impl params
@@ -1844,7 +1865,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
         };
         let expected = info.methods.clone();
         let TypeExpr::Named(head, targs) = &imp.ty else { unreachable!() };
-        if head == "Sys" || head == "Dir" || head == "Py" {
+        if matches!(head.as_str(), "Sys" | "Dir" | "Py" | "Lines" | "Conn") {
             return Err(terr(imp.span, format!("`{}` is a capability and can't implement traits: what it can do is fixed by the language", head)));
         }
         let mut pnames = Vec::new();
@@ -2074,7 +2095,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
         for (sp, v, t) in &c.spawn_caps {
             let mut a = Authority::default();
             c.authority_of(t, &mut a, &mut vec![]);
-            let what = if a.sys || a.dir || a.py { Some("a capability") } else if a.callbacks { Some("a function value") } else { None };
+            let what = if a.sys || a.dir || a.py || a.net { Some("a capability") } else if a.callbacks { Some("a function value") } else { None };
             if let Some(w) = what {
                 return Err(terr(*sp, format!("a task can't use `{}`, which holds {}: tasks run alongside the rest of the program, so they get data, not authority", v, w)));
             }
@@ -2089,7 +2110,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
             if n == "List" {
                 info.list_exprs.insert(*a);
             }
-            if matches!(n.as_str(), "Str" | "List" | "Map" | "Set" | "Sys" | "Dir" | "Py") || c.adts.contains_key(&n) {
+            if matches!(n.as_str(), "Str" | "List" | "Map" | "Set" | "Sys" | "Dir" | "Py" | "Lines" | "Conn") || c.adts.contains_key(&n) {
                 info.heap_exprs.insert(*a);
             }
         }
@@ -2201,11 +2222,18 @@ pub fn mentions(prog: &Program, n: &str) -> bool {
             ExprKind::Unary(_, a) | ExprKind::Try(a) | ExprKind::Field(a, _) => e(a, n),
             ExprKind::Call(f, xs) => e(f, n) || xs.iter().any(|y| e(y, n)),
             ExprKind::If(br, els) => br.iter().any(|(c, b)| e(c, n) || bl(b, n)) || els.as_ref().map_or(false, |b| bl(b, n)),
-            ExprKind::Match(s, arms) => e(s, n) || arms.iter().any(|a| bl(&a.body, n)),
+            ExprKind::Match(s, arms) => e(s, n) || arms.iter().any(|a| pat(&a.pattern, n) || bl(&a.body, n)),
             ExprKind::Lambda(_, b) => e(b, n),
             ExprKind::Map(ps) => ps.iter().any(|(k, v)| e(k, n) || e(v, n)),
             ExprKind::With(a, fs) => e(a, n) || fs.iter().any(|(_, y)| e(y, n)),
             ExprKind::CallNamed(f, xs) => e(f, n) || xs.iter().any(|(_, y)| e(y, n)),
+            _ => false,
+        }
+    }
+    fn pat(p: &Pattern, n: &str) -> bool {
+        match p {
+            Pattern::Ctor(c, ps, _) => c == n || ps.iter().any(|q| pat(q, n)),
+            Pattern::CtorNamed(c, ps, _) => c == n || ps.iter().any(|(_, q)| pat(q, n)),
             _ => false,
         }
     }

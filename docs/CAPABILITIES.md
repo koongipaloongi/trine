@@ -29,7 +29,8 @@ read a function's reach straight off its signature:
 |-----------------------------|----------------------------------------------------------------|
 | `(Str) -> Int`              | compute and print, nothing else                                |
 | `(Dir) -> Result[Str, Str]` | read and write files inside that directory (if it's writable) |
-| `(Sys) -> Unit`             | arguments, environment, stdin, opening granted directories    |
+| `(Sys) -> Unit`             | arguments, environment, stdin, granted directories, programs and hosts |
+| `(Conn) -> Str`             | talk over a connection it is given, nothing else              |
 | `((Str) -> Str) -> Str`     | whatever the function it's given can do                        |
 
 This holds because:
@@ -71,6 +72,17 @@ from elsewhere: you review the signature, not the body.
 | `seed(sys)`               | `(Sys) -> Int`                      | 64 random bits from the OS, to seed the generator |
 | `random(state)`           | `(Int) -> Int`                      | the next generator state (SplitMix64); **pure**: no capability, same sequence in every engine |
 | `random_below(state, n)`  | `(Int, Int) -> Int`                 | the state as a number in 0..n-1 |
+| `append_file(d, name, s)` | `(Dir, Str, Str) -> Result[Unit, Str]` | adds to the end; creates the file |
+| `open_lines(d, name)`     | `(Dir, Str) -> Result[Lines, Str]`  | a file to read a line at a time (for large files) |
+| `next_line(r)`            | `(Lines) -> Option[Str]`            | the next line without its `\n`/`\r\n` (invalid UTF-8 replaced); `None` at the end, which closes the file |
+| `run(sys, cmd)`           | `(Sys, List[Str]) -> Result[(Int, Str, Str), Str]` | runs `cmd[0]` (found on the PATH; no shell) with the rest as arguments and empty input; (exit status, output, error output). A signal gives 128 + its number |
+| `run_input(sys, cmd, s)`  | `(Sys, List[Str], Str) -> Result[(Int, Str, Str), Str]` | the same, with `s` as its standard input |
+| `tcp_connect(sys, h, p)`  | `(Sys, Str, Int) -> Result[Conn, Str]` | a TCP connection to host `h`, port `p`; reads and writes give up after 60 seconds |
+| `tcp_send(c, s)`          | `(Conn, Str) -> Result[Unit, Str]`  | sends `s` (UTF-8) |
+| `tcp_read_line(c)`        | `(Conn) -> Result[Option[Str], Str]` | the next line (without `\n`/`\r\n`; invalid UTF-8 replaced); `None` when the other side has closed |
+| `tcp_read_all(c)`         | `(Conn) -> Result[Str, Str]`        | everything until the other side closes |
+| `tcp_close(c)`            | `(Conn) -> Unit`                    | closes now (a connection also closes when no longer used) |
+| `http(sys, m, url, hs, b)` | `(Sys, Str, Str, Map[Str, Str], Str) -> Result[(Int, Map[Str, Str], Str), Str]` | an HTTP request: method (`GET`, `POST`, ...), URL, headers, body; gives the status, the headers (names in lower case; repeated ones joined with `, `) and the body (UTF-8, invalid bytes replaced). Any status is `Ok`: a 404 is an answer, not a failure |
 
 The clock and the OS entropy need `Sys` because they make a program nondeterministic (and so
 stop `trine run` from switching to native code mid-run, like input does). The generator itself
@@ -80,6 +92,31 @@ with a constant for reproducible runs, or with `seed(sys)`.
 Failures are values (`Err`), not crashes: the messages say what to grant
 (`no permission to read $HOME (run with --allow-env=HOME)`).
 
+Library functions built on these (docs/LIBRARY.md): `read_lines(d, name)`,
+`each_line(r)` and `stdin_lines(sys)` (generators: `for line in stdin_lines(sys)`),
+`http_get(sys, url)` and `http_post(sys, url, body, content_type)` (the body of a 2xx
+response, an `Err` otherwise). `eprint(x)` (standard error) and `exit(code)` need no
+capability: they can't reach anything a program couldn't already affect by printing or
+stopping.
+
+### HTTP
+
+`http://` is spoken directly (HTTP/1.1, one request per connection, chunked bodies decoded);
+`https://` goes through the system's `curl` (on Windows 10+, macOS and most Linux systems),
+which also honours the usual proxy settings. Either way the host must be granted, and a URL
+can't smuggle in a second request: methods are upper-case letters, header names and values
+can't contain line breaks, and URLs can't contain spaces or control characters. Redirects
+are not followed (the next host may not be granted): a 301/302 comes back with its
+`location` header.
+
+### Processes
+
+`run` starts the program itself (`execvp` / `CreateProcess`), never a shell, so arguments are
+passed as they are: `run(sys, ["git", "log", "--oneline", user_text])` can't be turned into a
+second command. The program inherits the environment and the current directory. It is
+outside Trine's checks once started (it can do whatever the user can), which is why each
+program must be granted by name.
+
 ## Grants
 
 ```
@@ -87,8 +124,15 @@ Failures are values (`Err`), not crashes: the messages say what to grant
 --allow-write=DIR     read and write files under DIR
 --allow-env           read any environment variable
 --allow-env=A,B       read only $A and $B
+--allow-run=git,ls    run these programs (matched by the name as the program gives it)
+--allow-run           run any program
+--allow-net=H,H:P     connect to these hosts (any port, or port P)
+--allow-net           connect to any host
 -- ARGS...            program arguments (after `--`, nothing is a grant)
 ```
+
+Not available in WebAssembly builds: processes and the network (the operations give an `Err`
+saying so).
 
 Grants work identically in all three engines and through the run cache (`trine run` passes
 them to cached native builds).
@@ -127,6 +171,6 @@ interpreter for the rest of that run. The next run uses the cached native build 
 
 - Capability-scoped *packages* (#47): an imported module gets only the capabilities its
   importer passes. Needs modules (#18).
-- Network and processes, as further capabilities of `Sys` (the clock and randomness are done).
+- Narrower network grants (a URL prefix rather than a host) and a TCP listener.
 - Effect handlers (#20) can then intercept capability operations, e.g. to fake a file system
   in tests.

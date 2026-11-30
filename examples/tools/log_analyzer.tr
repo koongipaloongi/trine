@@ -1,0 +1,108 @@
+# A log analyzer (M2): web server access logs (the Common Log Format) from standard input or a
+# file, summarized as text or JSON.
+#
+#   trine run examples/tools/log_analyzer.tr < access.log
+#   trine run examples/tools/log_analyzer.tr --allow-read=logs -- --dir=logs --file=access.log --json
+#
+# 127.0.0.1 - - [30/Nov/2026:12:20:00 +0000] "GET /index.html HTTP/1.1" 200 1043
+
+type Hit = Hit(time: Float, method: Str, path: Str, status: Int, bytes: Int)
+
+fn parse_line(line: Str) -> Option[Hit]:
+  let open = find(line, "[")?
+  let close = find(line, "]")?
+  let time = parse_time(line[open + 1:close], "%d/%b/%Y:%H:%M:%S %z")?
+  let rest = trim(line[close + 1:])
+  if not starts_with(rest, "\""): return None
+  let quote = find(rest[1:], "\"")? + 1
+  let request = split(rest[1:quote], " ")
+  if len(request) < 2: return None
+  let fields = split(trim(rest[quote + 1:]), " ")
+  if len(fields) != 2: return None
+  let status = parse_int(fields[0])?
+  let bytes = if fields[1] == "-": 0 else: parse_int(fields[1])?
+  Some(Hit(time: time, method: request[0], path: request[1], status: status, bytes: bytes))
+
+type Report = Report(hits: List[Hit], bad: List[Int])
+
+fn analyze(lines) -> Report:
+  var hits = []
+  var bad = []
+  var n = 0
+  for line in lines:
+    n += 1
+    if trim(line) == "": continue
+    match parse_line(line):
+      Some(h) => hits = push(hits, h)
+      None => bad = push(bad, n)
+  Report(hits: hits, bad: bad)
+
+fn count_by(keys: List[Str]) -> List[(Str, Int)]:
+  var counts = {}
+  for k in keys:
+    counts[k] = if k in counts: counts[k] + 1 else: 1
+  sort_by([(k, counts[k]) for k in counts], fn((k, n)) => (-n, k))
+
+fn summary(r: Report) -> Json:
+  let hits = r.hits
+  let total_bytes = sum([h.bytes for h in hits], 0)
+  let errors = len([h for h in hits if h.status >= 500])
+  var fields = {"requests": JNum(float(len(hits))), "bytes": JNum(float(total_bytes)), "server_errors": JNum(float(errors))}
+  if len(hits) > 0:
+    let times = [h.time for h in hits]
+    fields["first"] = JStr(format_time(min(times), "%FT%TZ"))
+    fields["last"] = JStr(format_time(max(times), "%FT%TZ"))
+  fields["status"] = JObj({k: JNum(float(n)) for (k, n) in count_by([f"{h.status / 100}xx" for h in hits])})
+  fields["top_paths"] = JArr([JArr([JStr(p), JNum(float(n))]) for (p, n) in count_by([h.path for h in hits])[:5]])
+  fields["per_hour"] = JObj({k: JNum(float(n)) for (k, n) in sort_by(count_by([format_time(h.time, "%Y-%m-%d %H:00") for h in hits]), fn((k, n)) => k)})
+  fields["malformed_lines"] = JArr([JNum(float(n)) for n in r.bad])
+  JObj(fields)
+
+fn show(r: Report):
+  let hits = r.hits
+  print(f"{len(hits)} requests, {sum([h.bytes for h in hits], 0)} bytes")
+  if len(hits) == 0: return
+  let times = [h.time for h in hits]
+  print(f"from {format_time(min(times), "%a %d %b %Y %H:%M:%S")} to {format_time(max(times), "%H:%M:%S")} UTC")
+  let errors = len([h for h in hits if h.status >= 500])
+  print(f"server errors: {errors} ({100.0 * float(errors) / float(len(hits)):.1}%)")
+  print("by status:")
+  for (k, n) in count_by([f"{h.status / 100}xx" for h in hits]):
+    print(f"  {k}  {n:>5}  {"#" * (40 * n / len(hits))}")
+  print("top paths:")
+  for (p, n) in count_by([h.path for h in hits])[:5]:
+    print(f"  {n:>5}  {p}")
+  print("per hour:")
+  for (k, n) in sort_by(count_by([format_time(h.time, "%Y-%m-%d %H:00") for h in hits]), fn((k, n)) => k):
+    print(f"  {k}  {n:>5}")
+  if len(r.bad) > 0:
+    print(f"{len(r.bad)} malformed line(s), first at line {r.bad[0]}")
+
+fn main(sys):
+  var json = false
+  var dir_name = "."
+  var file = ""
+  for a in args(sys):
+    if a == "--json":
+      json = true
+    elif starts_with(a, "--dir="):
+      dir_name = a[6:]
+    elif starts_with(a, "--file="):
+      file = a[7:]
+    else:
+      eprint(f"unknown argument '{a}'\nusage: log_analyzer [--json] [--dir=DIR --file=NAME] (or the log on standard input)")
+      exit(2)
+  let report = if file == "":
+    analyze(stdin_lines(sys))
+  else:
+    match dir(sys, dir_name):
+      Err(e) =>
+        eprint(f"log_analyzer: {e}")
+        exit(1)
+      Ok(d) =>
+        match open_lines(d, file):
+          Err(e) =>
+            eprint(f"log_analyzer: {e}")
+            exit(1)
+          Ok(r) => analyze(each_line(r))
+  if json: print(to_json_pretty(summary(report))) else: show(report)

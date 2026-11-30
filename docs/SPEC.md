@@ -21,7 +21,7 @@ allowed in indentation. Lines end at `\n` (a `\r` before it is dropped).
 int      = digit (digit | '_')*                  -- '_' separators ignored; must fit in 64 bits
 float    = digit (digit | '_')* ('.' digit (digit | '_')*)? exp?   -- needs '.' or exp; `1.` is Int then '.'
 exp      = ('e' | 'E') ('+' | '-')? digit+          -- 1e9, 2.5e-3 (always a Float)
-string   = '"' (char | escape)* '"'               -- escape: \n \t \" \\ ; no newline inside
+string   = '"' (char | escape)* '"'               -- escape: \n \t \r \" \\ ; no newline inside
 fstring  = 'f"' (char | escape | '{{' | '}}' | '{' expr (':' spec)? '}')* '"'
 spec     = ('<' | '>' | '^')? digit* ('.' digit+)?   -- align, width, decimals: {x:>8.2}
 ident    = (letter | '_') (letter | digit | '_')*
@@ -100,7 +100,8 @@ expr      = or
 or        = and ('or' and)*
 and       = not ('and' not)*
 not       = 'not' not | cmp
-cmp       = add (('==' | '!=' | '<' | '<=' | '>' | '>=' | 'in') add)?   -- no chaining
+cmp       = coalesce (('==' | '!=' | '<' | '<=' | '>' | '>=' | 'in') coalesce)?   -- no chaining
+coalesce  = add ('??' coalesce)?                   -- `opt ?? default`, grouped to the right
 add       = mul (('+' | '-') mul)*
 mul       = unary (('*' | '/' | '%') unary)*
 unary     = '-' unary | postfix
@@ -117,7 +118,7 @@ primary   = int | float | string | fstring | 'true' | 'false' | ident
           | 'fn' params '=>' expr                  -- lambda
           | 'if' expr ':' block ('elif' expr ':' block)* ('else' ':' block)?
           | 'match' expr ':' NEWLINE INDENT (pattern '=>' (expr | block) NEWLINE?)+ DEDENT
-pattern   = '_' | '-'? int | string | 'true' | 'false' | ident
+pattern   = '_' | '-'? int | string | 'true' | 'false' | ident | '(' ')'
           | Name ('(' pattern (',' pattern)* (',' ident ':' pattern)* ')')?
           | '(' pattern (',' pattern)+ ')'          -- a tuple
 tuplepat  = '(' tp (',' tp)+ ')'    tp = ident | '_' | tuplepat
@@ -134,6 +135,8 @@ Desugarings (done by the parser, so later stages never see them): f-strings beco
 methods get dispatchers. A comprehension `[e for x in xs if c]` becomes a loop that pushes onto
 a hidden list (clauses nest left to right, as in Python), inside a block expression, so `?` and
 `return` in `e` act on the enclosing function; `{k: v for ...}` assigns `m[k] = v` instead.
+`opt ?? d` becomes `match opt: Some(v) => v; None => d` (`d` is evaluated only for `None`; `opt`
+must be an Option). The pattern `()` matches the unit value.
 `t op= e` becomes `t = t op e` (the target, indexes included, is read, then written).
 `g[i][j] = v` evaluates `v`, then the indexes left to right, then takes row `g[i]` out,
 assigns into it and puts it back (in place when `g` is unique). `print(a, b, ...)` prints the
@@ -189,12 +192,17 @@ value (in place when not shared). Records are single-variant types with named fi
 ### 3.6 Capabilities
 
 `main(sys)` receives the only `Sys`; no expression can create one. Outside-world operations
-take a capability: `args env read_line read_all now seed dir` take `Sys`; `read_file write_file
-list_dir subdir readonly python` take a `Dir`; `py_call` takes a `Py`. A function whose
-parameters' types can't contain a capability or a function can't affect the outside world;
-`trine caps` reports this per function and per module. Grants (`--allow-read`, `--allow-write`,
-`--allow-env`, `--allow-python`, `--allow-c`) decide at run time which capabilities can be
-obtained.
+take a capability: `args env read_line read_all now seed dir run run_input tcp_connect http`
+take `Sys`; `read_file write_file append_file list_dir subdir readonly open_lines python` take
+a `Dir`; `next_line` takes the `Lines` that `open_lines` gives; `tcp_send tcp_read_line
+tcp_read_all tcp_close` take the `Conn` that `tcp_connect` gives; `py_call` takes a `Py`.
+`Sys Dir Lines Conn Py` are the capability types: they can't be compared, hashed or given
+trait impls. A function whose parameters' types can't contain a capability or a function
+can't affect the outside world; `trine caps` reports this per function and per module.
+Grants (`--allow-read`, `--allow-write`, `--allow-env`, `--allow-run`, `--allow-net`,
+`--allow-python`, `--allow-c`) decide at run time which capabilities can be obtained and
+what they can reach (docs/CAPABILITIES.md). `print`, `eprint` (standard error) and `exit`
+need no capability.
 
 ### 3.7 Generators
 
@@ -296,6 +304,22 @@ and `upper` change the ASCII letters A-Z / a-z only (the same everywhere: no loc
 case tables).
 Collections: `get keys values remove add set union intersection difference`. Tasks: `spawn wait`
 (§3.8). Capabilities:
-`args env read_line read_all now seed dir read_file write_file list_dir subdir readonly
-python py_call` (§3.6). Randomness: `random random_below` (pure SplitMix64 on a seed).
+`args env read_line read_all now seed dir read_file write_file append_file list_dir subdir
+readonly open_lines next_line run run_input tcp_connect tcp_send tcp_read_line tcp_read_all
+tcp_close http python py_call` (§3.6; types and messages in docs/CAPABILITIES.md).
+`run(sys, [prog, args...])` and `run_input(sys, cmd, input)` give `(status, output, errors)`;
+`http(sys, method, url, headers, body)` gives `(status, headers, body)` with header names in
+lower case. Output: `eprint(x)` prints to standard error; `exit(code)` ends the program with
+status `code` (0 to 255). Randomness: `random random_below` (pure SplitMix64 on a seed).
 Placeholders: `todo(msg)` type-checks as anything and fails when run.
+
+### 5.1 The library
+
+Some functions are written in Trine and added to a program that uses one of their names
+(docs/LIBRARY.md): `enumerate`, `zip`; JSON (`Json`, `parse_json`, `to_json`, `to_json_pretty`,
+`json_get json_at json_str json_num json_int json_bool json_list`); time in UTC (`time_parts`,
+`make_time`, `weekday`, `format_time`, `parse_time`); files, input and HTTP (`read_lines`,
+`each_line`, `stdin_lines`, `http_get`, `http_post`). A group is added whole, so a program
+that uses a group and also defines one of its names is an error (rename yours); a program that
+defines every name it uses from a group keeps its own (its own `enumerate` wins). Messages in
+library code name its file, `<library>/json.tr`.

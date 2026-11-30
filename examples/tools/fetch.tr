@@ -1,0 +1,74 @@
+# An HTTP fetcher (M2): get a URL, show the status, and pretty-print JSON or pick a field.
+#
+#   trine run examples/tools/fetch.tr --allow-net=api.github.com -- https://api.github.com/zen
+#   trine run examples/tools/fetch.tr --allow-net=localhost -- http://localhost:8000/data.json --field=items.0.name
+#   trine run examples/tools/fetch.tr --allow-net=localhost -- http://localhost:8000/post --post='{"a": 1}'
+#
+# Only granted hosts can be reached; https:// goes through the system's curl.
+
+fn usage() -> Str:
+  "usage: fetch URL [--field=a.b.0] [--headers] [--post=BODY]"
+
+# follow a path like `items.0.name` into a JSON value
+fn pick(j: Json, path: Str) -> Option[Json]:
+  var at = j
+  for part in split(path, "."):
+    at = match parse_int(part):
+      Some(i) => json_at(at, i)?
+      None => json_get(at, part)?
+  Some(at)
+
+fn show(j: Json) -> Str:
+  match j:
+    JStr(s) => s
+    _ => to_json_pretty(j)
+
+fn main(sys):
+  var url = ""
+  var field = ""
+  var headers = false
+  var post = ""
+  var posting = false
+  for a in args(sys):
+    if starts_with(a, "--field="):
+      field = a[8:]
+    elif a == "--headers":
+      headers = true
+    elif starts_with(a, "--post="):
+      post = a[7:]
+      posting = true
+    elif starts_with(a, "--") or url != "":
+      eprint(usage())
+      exit(2)
+    else:
+      url = a
+  if url == "":
+    eprint(usage())
+    exit(2)
+  let method = if posting: "POST" else: "GET"
+  let sent = if posting: {"Content-Type": "application/json"} else: {}
+  let (status, got, body) = match http(sys, method, url, sent, post):
+    Ok(r) => r
+    Err(e) =>
+      eprint(f"fetch: {e}")
+      exit(1)
+  print(f"HTTP {status}, {len(body)} characters")
+  if headers:
+    for k in sort(keys(got)):
+      if k != "date" and k != "server": print(f"  {k}: {got[k]}")
+  let kind = match get(got, "content-type"):
+    Some(t) => t
+    None => ""
+  if find(kind, "json") == None:
+    print(body)
+  else:
+    match parse_json(body):
+      Err(e) => print(f"(not valid JSON: {e})\n{body}")
+      Ok(j) =>
+        if field == "":
+          print(to_json_pretty(j))
+        else:
+          match pick(j, field):
+            Some(v) => print(show(v))
+            None => print(f"(no field {field})")
+  if status >= 400: exit(1)

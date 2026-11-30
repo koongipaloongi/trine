@@ -47,8 +47,13 @@ typedef struct { Obj h; int64_t n, cap, live, ixcap; V *k, *v; uint64_t *hs; uin
 #define AS_MAP(x) ((Map *)(x).u.o)
 /* a capability (see "capability-gated I/O"): Sys, or a directory (`root` canonical, `shown` as written) */
 /* py: a running Python script (37a): its process and the pipes to and from its driver */
-typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from; } Cap;
+/* lines: a file read line by line (M2), through `rf`; conn: a TCP connection (M2), `sock`, with
+   bytes read ahead in rb[0..rbn) */
+typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from;
+                 int32_t lines, conn; FILE *rf; intptr_t sock; char *rb; int64_t rbn; } Cap;
+#define CAP_IS_DIR(c) (!(c)->sys && !(c)->py && !(c)->lines && !(c)->conn)
 static void py_close(Cap *c);
+static void cap_close_io(Cap *c);
 #define AS_CAP(x) ((Cap *)(x).u.o)
 static void map_free_parts(Map *m);
 static int map_eq(Map *a, Map *b, int line, int col);
@@ -247,7 +252,7 @@ static void free_obj(Obj *o) {
     case K_CTOR: { Ctor *c = (Ctor *)o; for (int i = 0; i < c->n; i++) drop(c->f[i]); break; }
     case K_CLOSURE: { Closure *c = (Closure *)o; if (!c->lent) for (int i = 0; i < c->n; i++) drop(c->env[i]); break; }
     case K_MAP: case K_SET: map_free_parts((Map *)o); break;
-    case K_CAP: if (((Cap *)o)->py) py_close((Cap *)o); free(((Cap *)o)->root); free(((Cap *)o)->shown); break;
+    case K_CAP: if (((Cap *)o)->py) py_close((Cap *)o); cap_close_io((Cap *)o); free(((Cap *)o)->root); free(((Cap *)o)->shown); break;
     case K_TASK: rt_task_release(o); break;
     default: break;
     }
@@ -493,7 +498,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -541,6 +546,8 @@ static void fmt_repr(Buf *b, V v) {
         Cap *c = AS_CAP(v);
         if (c->sys) { buf_s(b, "<sys>"); return; }
         if (c->py) { buf_s(b, "<python "); buf_s(b, c->shown); buf_s(b, ">"); return; }
+        if (c->lines) { buf_s(b, "<lines "); buf_s(b, c->shown); buf_s(b, ">"); return; }
+        if (c->conn) { buf_s(b, "<connection "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         buf_s(b, "<dir "); buf_s(b, c->shown); buf_s(b, c->write ? ">" : " (read-only)>"); return;
     }
     case K_MAP: case K_SET: {
@@ -1156,15 +1163,16 @@ static V rt_coll_own(int id, V c, V *a, int line, int col) {
    follows a link. Messages are identical to the interpreter's. */
 
 static Ctor *ctor_new(int ctor, int n);
-static int trine_ctor_ok = -1, trine_ctor_err = -1, trine_ctor_some = -1, trine_ctor_none = -1;
-static char **g_read, **g_write, **g_env, **g_args;
-static int g_nread, g_nwrite, g_nenv = -1 /* -1: none, 0: all */, g_nargs;
+static int trine_ctor_ok = -1, trine_ctor_err = -1, trine_ctor_some = -1, trine_ctor_none = -1, trine_ctor_t3 = -1;
+static char **g_read, **g_write, **g_env, **g_args, **g_net, **g_run;
+static int g_nread, g_nwrite, g_nenv = -1 /* -1: none, 0: all */, g_nargs, g_nnet = -1, g_nrun = -1;
 
 static Cap *cap_new(int sys, int write, const char *root, const char *shown) {
     Cap *c = rt_alloc(sizeof(Cap));
     c->h.rc = 1; c->h.kind = K_CAP; c->sys = sys; c->write = write;
     c->root = root ? strdup(root) : NULL; c->shown = shown ? strdup(shown) : NULL;
     c->py = 0; c->pid = 0; c->to = c->from = NULL;
+    c->lines = c->conn = 0; c->rf = NULL; c->sock = -1; c->rb = NULL; c->rbn = 0;
     return c;
 }
 static V cap_wrap(int ctor, V x) {
@@ -1272,6 +1280,7 @@ static void rt_need_c(const char *sym, int line, int col) {
 static void rt_parse_grants(int argc, char **argv) {
     g_read = calloc(argc + 1, sizeof(char *)); g_write = calloc(argc + 1, sizeof(char *));
     g_env = calloc(argc + 1, sizeof(char *)); g_args = calloc(argc + 1, sizeof(char *));
+    g_net = calloc(argc * 16 + 1, sizeof(char *)); g_run = calloc(argc * 16 + 1, sizeof(char *));
     for (int i = 1; i < argc; i++) {
         char *a = argv[i];
         if (!strcmp(a, "--")) { for (int j = i + 1; j < argc; j++) g_args[g_nargs++] = argv[j]; break; }
@@ -1295,15 +1304,28 @@ static void rt_parse_grants(int argc, char **argv) {
             char *names = strdup(a + 12);
             for (char *t = strtok(names, ","); t; t = strtok(NULL, ",")) g_env[g_nenv++] = t;
         }
+        else if (!strcmp(a, "--allow-net")) g_nnet = 0;
+        else if (!strcmp(a, "--allow-run")) g_nrun = 0;
+        else if (!strncmp(a, "--allow-net=", 12) || !strncmp(a, "--allow-run=", 12)) {
+            int net = a[8] == 'n';
+            int *cnt = net ? &g_nnet : &g_nrun; char **list = net ? g_net : g_run;
+            if (*cnt < 0) *cnt = 0;
+            char *names = strdup(a + 12);
+            for (char *t = strtok(names, ","); t && *cnt < argc * 16; t = strtok(NULL, ",")) {
+                if (net) for (char *q = t; *q; q++) if (*q >= 'A' && *q <= 'Z') *q = (char)(*q + 32);
+                list[(*cnt)++] = t;
+            }
+        }
         /* anything else is ignored (as the interpreter ignores its own flags) */
     }
 }
 
 /* ids 31..40: args env read_line read_all dir read_file write_file list_dir subdir readonly */
+static V rt_m2_builtin(int id, V *a, int n, int line, int col);
 static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
     rt_effect_barrier(); /* tasks spawned before an effect must have succeeded (28b) */
     int sys = n >= 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys;
-    int dir = n >= 1 && IS_OBJ(a[0], K_CAP) && !AS_CAP(a[0])->sys && !AS_CAP(a[0])->py;
+    int dir = n >= 1 && IS_OBJ(a[0], K_CAP) && CAP_IS_DIR(AS_CAP(a[0]));
     switch (id) {
     case 31: if (sys && n == 1) { List *l = list_new(0); for (int i = 0; i < g_nargs; i++) list_push_raw(l, str_v(g_args[i], (int64_t)strlen(g_args[i]))); return mk_obj(l); } break;
     case 32: if (sys && n == 2 && IS_OBJ(a[1], K_STR)) {
@@ -1512,6 +1534,401 @@ static V rt_py_call(Cap *c, Str *name, Str *args) {
     else r = cap_errf("the Python script has stopped");
     free(ln);
     return r;
+}
+
+/* ---------------- M2: files line by line, processes, TCP, HTTP (mirrors src/sysio.rs) ---------------- */
+static void cap_close_io(Cap *c) {
+    if (c->rf) { fclose(c->rf); c->rf = NULL; }
+    if (c->sock >= 0) { rt_sock_close(c->sock); c->sock = -1; }
+    free(c->rb); c->rb = NULL; c->rbn = 0;
+}
+static V t3_new(V a, V b, V c) {
+    if (trine_ctor_t3 < 0) { fflush(stdout); fprintf(stderr, "internal error: the triple constructor is missing\n"); exit(1); }
+    Ctor *t = ctor_new(trine_ctor_t3, 3); t->f[0] = a; t->f[1] = b; t->f[2] = c; return mk_obj(t);
+}
+/* a line without "\n" or "\r\n", invalid UTF-8 replaced */
+static V line_v(const char *p, int64_t k) {
+    if (k > 0 && p[k - 1] == '\n') { k--; if (k > 0 && p[k - 1] == '\r') k--; }
+    return str_lossy(p, k);
+}
+static int net_allowed(const char *host, int64_t port) {
+    if (g_nnet < 0) return 0;
+    if (g_nnet == 0) return 1;
+    char h[512], hp[600]; size_t i = 0;
+    for (; host[i] && i < sizeof h - 1; i++) h[i] = (host[i] >= 'A' && host[i] <= 'Z') ? (char)(host[i] + 32) : host[i];
+    h[i] = 0;
+    snprintf(hp, sizeof hp, "%s:%lld", h, (long long)port);
+    for (int k = 0; k < g_nnet; k++) if (!strcmp(g_net[k], h) || !strcmp(g_net[k], hp)) return 1;
+    return 0;
+}
+/* 0 and *err set (an Err value) on failure */
+static intptr_t tcp_open(const char *host, int64_t port, V *err) {
+    if (!net_allowed(host, port)) { *err = cap_errf("no permission to connect to %s:%lld (run with --allow-net=%s)", host, (long long)port, host); return -1; }
+    if (port < 1 || port > 65535) { *err = cap_errf("port %lld is out of range (1 to 65535)", (long long)port); return -1; }
+    int why = 0;
+    intptr_t s = rt_tcp_connect(host, (int)port, &why);
+    if (s < 0) {
+        if (why == 3) *err = cap_errf("the network isn't available in WebAssembly");
+        else if (why == 1) *err = cap_errf("can't find the host '%s'", host);
+        else *err = cap_errf("can't connect to %s:%lld", host, (long long)port);
+    }
+    return s;
+}
+/* read more from a connection into its buffer: bytes read (0 at the end, -1 on failure) */
+static int64_t conn_fill(Cap *c) {
+    char t[65536];
+    int64_t k = rt_sock_recv(c->sock, t, sizeof t);
+    if (k <= 0) return k;
+    c->rb = realloc(c->rb, c->rbn + k); if (!c->rb) rt_oom();
+    memcpy(c->rb + c->rbn, t, k); c->rbn += k;
+    return k;
+}
+static int run_allowed(const char *prog) {
+    if (g_nrun < 0) return 0;
+    if (g_nrun == 0) return 1;
+    for (int k = 0; k < g_nrun; k++) if (!strcmp(g_run[k], prog)) return 1;
+    return 0;
+}
+static V rt_run_v(List *cmd, Str *input) {
+    if (cmd->len == 0) return cap_errf("run needs a program to run");
+    char **argv = calloc(cmd->len + 1, sizeof(char *));
+    for (int64_t i = 0; i < cmd->len; i++) { V x = list_get(cmd, i); argv[i] = IS_OBJ(x, K_STR) ? AS_STR(x)->data : (char *)""; }
+    V r;
+    if (!run_allowed(argv[0])) r = cap_errf("no permission to run '%s' (run with --allow-run=%s)", argv[0], argv[0]);
+#if defined(__wasi__) || defined(TRINE_NO_PROCESSES)
+    else r = cap_errf("processes aren't available in WebAssembly");
+#else
+    else {
+        fflush(stdout);
+        rt_bytes out = {0}, er = {0}; int status = 0;
+        if (!rt_run(argv, input ? input->data : "", input ? input->len : 0, &out, &er, &status)) r = cap_errf("can't run '%s'", argv[0]);
+        else r = cap_ok(t3_new(mk_int(status), str_lossy(out.p ? out.p : "", out.n), str_lossy(er.p ? er.p : "", er.n)));
+        free(out.p); free(er.p);
+    }
+#endif
+    free(argv);
+    return r;
+}
+/* a parsed URL; 0 if it isn't http:// or https:// */
+static int parse_url(const char *url, int *tls, char *host, size_t hn, int64_t *port, rt_bytes *path) {
+    const char *r;
+    if (!strncmp(url, "http://", 7)) { *tls = 0; r = url + 7; }
+    else if (!strncmp(url, "https://", 8)) { *tls = 1; r = url + 8; }
+    else return 0;
+    size_t hl = strcspn(r, "/?#");
+    const char *pth = r + hl;
+    size_t pl = strcspn(pth, "#");
+    path->n = 0;
+    if (pl == 0) rt_bytes_put(path, "/", 1);
+    else { if (pth[0] == '?') rt_bytes_put(path, "/", 1); rt_bytes_put(path, pth, (int64_t)pl); }
+    if (hl == 0 || hl >= hn) return 0;
+    char hp[1024]; memcpy(hp, r, hl); hp[hl] = 0;
+    for (size_t i = 0; i < hl; i++) if (hp[i] == '@' || hp[i] == ' ' || hp[i] == '\t' || hp[i] == '\n' || hp[i] == '\r') return 0;
+    for (int64_t i = 0; i < path->n; i++) { unsigned char ch = (unsigned char)path->p[i]; if (ch <= ' ' || ch == 127) return 0; }
+    char *colon = strrchr(hp, ':');
+    if (colon && (!strchr(hp, ']') || colon > strchr(hp, ']'))) {
+        if (!colon[1]) return 0;
+        for (char *q = colon + 1; *q; q++) if (*q < '0' || *q > '9') return 0;
+        if (strlen(colon + 1) > 18) return 0;
+        *port = atoll(colon + 1); *colon = 0;
+    } else *port = *tls ? 443 : 80;
+    char *h = hp; size_t L = strlen(h);
+    if (L && h[0] == '[') { h++; L--; }
+    if (L && h[L - 1] == ']') h[--L] = 0;
+    if (!L) return 0;
+    snprintf(host, hn, "%s", h);
+    return 1;
+}
+static int ieq(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) { char x = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a, y = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b; if (x != y) return 0; }
+    return !*a && !*b;
+}
+/* the response's status, headers (a Map) and body, or 0 if it isn't HTTP */
+static int parse_response(const char *raw, int64_t n, int64_t *status, V *headers, V *body) {
+    const char *rest = raw; int64_t rn = n;
+    for (;;) {
+        int64_t end = -1;
+        for (int64_t i = 0; i + 3 < rn; i++) if (!memcmp(rest + i, "\r\n\r\n", 4)) { end = i; break; }
+        if (end < 0) return 0;
+        if (!utf8_valid(rest, end)) return 0;
+        const char *after = rest + end + 4; int64_t an = rn - end - 4;
+        const char *nl = memchr(rest, '\r', end + 1);
+        int64_t sl = nl ? nl - rest : end;
+        if (sl < 5 || memcmp(rest, "HTTP/", 5)) return 0;
+        const char *sp = memchr(rest, ' ', sl);
+        if (!sp) return 0;
+        const char *num = sp + 1; int64_t numl = 0;
+        while (num + numl < rest + sl && num[numl] != ' ') numl++;
+        if (numl == 0 || numl > 18) return 0;
+        int64_t st = 0;
+        for (int64_t i = 0; i < numl; i++) {
+            char ch = num[i];
+            if (i == 0 && (ch == '+' || ch == '-')) { if (numl == 1) return 0; continue; }
+            if (ch < '0' || ch > '9') return 0;
+            st = st * 10 + (ch - '0');
+        }
+        if (num[0] == '-') st = -st;
+        const char *reason = num + numl < rest + sl ? num + numl + 1 : rest + sl;
+        int64_t rl = rest + sl - reason;
+        char rbuf[64] = {0}; if (rl > 0 && rl < 63) memcpy(rbuf, reason, rl);
+        if (((st >= 100 && st < 200) || (st == 200 && ieq(rbuf, "connection established"))) && an >= 5 && !memcmp(after, "HTTP/", 5)) { rest = after; rn = an; continue; }
+        Map *m = map_new(K_MAP);
+        const char *ln = rest + sl;
+        int64_t clen = -1; int chunked = 0, bad = 0;
+        while (ln < rest + end) {
+            ln += 2; /* "\r\n" */
+            const char *e2 = ln; while (e2 < rest + end && *e2 != '\r') e2++;
+            const char *colon = memchr(ln, ':', e2 - ln);
+            if (!colon) { bad = 1; break; }
+            const char *ks = ln, *ke = colon; while (ks < ke && (*ks == ' ' || *ks == '\t')) ks++; while (ke > ks && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+            const char *vs = colon + 1, *ve = e2; while (vs < ve && (*vs == ' ' || *vs == '\t')) vs++; while (ve > vs && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+            char *k = malloc(ke - ks + 1); for (int64_t i = 0; i < ke - ks; i++) k[i] = (ks[i] >= 'A' && ks[i] <= 'Z') ? ks[i] + 32 : ks[i]; k[ke - ks] = 0;
+            V kv = str_v(k, ke - ks);
+            int64_t e = map_find(m, kv, rt_hash(kv));
+            if (e >= 0) {
+                Str *old = AS_STR(m->v[e]);
+                Buf b = {0}; buf_put(&b, old->data, old->len); buf_s(&b, ", "); buf_put(&b, vs, ve - vs);
+                V nv = str_v(b.p, b.n); free(b.p);
+                map_put(m, kv, nv);
+            } else map_put(m, kv, str_v(vs, ve - vs));
+            if (!strcmp(k, "content-length")) {
+                char t[32] = {0}; int64_t L = ve - vs; int okn = L > 0 && L < 20;
+                for (int64_t i = 0; okn && i < L; i++) if (vs[i] < '0' || vs[i] > '9') okn = 0;
+                if (okn) { memcpy(t, vs, L); clen = atoll(t); } else clen = -2;
+            }
+            if (!strcmp(k, "transfer-encoding")) {
+                for (const char *q = vs; q + 7 <= ve; q++) { char t[8]; for (int i = 0; i < 7; i++) t[i] = (q[i] >= 'A' && q[i] <= 'Z') ? q[i] + 32 : q[i]; t[7] = 0; if (!strcmp(t, "chunked")) chunked = 1; }
+            }
+            free(k);
+            ln = e2;
+        }
+        if (bad) { drop(mk_obj(m)); return 0; }
+        rt_bytes out = {0};
+        if (chunked) {
+            const char *b = after; int64_t bn = an;
+            for (;;) {
+                int64_t e = -1;
+                for (int64_t i = 0; i + 1 < bn; i++) if (b[i] == '\r' && b[i + 1] == '\n') { e = i; break; }
+                if (e < 0) { free(out.p); drop(mk_obj(m)); return 0; }
+                int64_t size = 0, digits = 0, i = 0;
+                while (i < e && (b[i] == ' ' || b[i] == '\t')) i++;
+                for (; i < e && b[i] != ';' && b[i] != ' ' && b[i] != '\t'; i++) {
+                    char ch = b[i]; int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+                    if (d < 0 || size > (INT64_MAX >> 4)) { free(out.p); drop(mk_obj(m)); return 0; }
+                    size = size * 16 + d; digits++;
+                }
+                while (i < e && (b[i] == ' ' || b[i] == '\t')) i++;
+                if (!digits || (i < e && b[i] != ';')) { free(out.p); drop(mk_obj(m)); return 0; }
+                b += e + 2; bn -= e + 2;
+                if (size == 0) break;
+                if (bn < size) { free(out.p); drop(mk_obj(m)); return 0; }
+                rt_bytes_put(&out, b, size);
+                b += size; bn -= size;
+                if (bn >= 2 && b[0] == '\r' && b[1] == '\n') { b += 2; bn -= 2; }
+            }
+        } else if (clen >= 0) rt_bytes_put(&out, after, clen < an ? clen : an);
+        else rt_bytes_put(&out, after, an);
+        *status = st; *headers = mk_obj(m); *body = str_lossy(out.p ? out.p : "", out.n);
+        free(out.p);
+        return 1;
+    }
+}
+static int has_header(Map *m, const char *name) {
+    for (int64_t e = 0; e < m->n; e++) if (m->alive[e] && IS_OBJ(m->k[e], K_STR) && ieq(AS_STR(m->k[e])->data, name)) return 1;
+    return 0;
+}
+static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
+    int tls; char host[512]; int64_t port; rt_bytes path = {0};
+    if (!parse_url(url->data, &tls, host, sizeof host, &port, &path) || (int64_t)strlen(url->data) != url->len) { free(path.p); return cap_errf("'%s' is not an http:// or https:// URL", url->data); }
+    V r = UNIT;
+    if (!net_allowed(host, port)) { free(path.p); return cap_errf("no permission to connect to %s:%lld (run with --allow-net=%s)", host, (long long)port, host); }
+    int okm = method->len > 0;
+    for (int64_t i = 0; i < method->len; i++) if (method->data[i] < 'A' || method->data[i] > 'Z') okm = 0;
+    if (!okm) { free(path.p); return cap_errf("'%s' is not an HTTP method (GET, POST, ...)", method->data); }
+    for (int64_t e = 0; e < hs->n; e++) {
+        if (!hs->alive[e]) continue;
+        Str *k = AS_STR(hs->k[e]), *v = AS_STR(hs->v[e]); int bad = k->len == 0;
+        for (int64_t i = 0; i < k->len; i++) { unsigned char ch = (unsigned char)k->data[i]; if (ch == ':' || ch <= ' ' || ch == 127) bad = 1; }
+        for (int64_t i = 0; i < v->len; i++) if (v->data[i] == '\r' || v->data[i] == '\n') bad = 1;
+        /* (Rust's char::is_whitespace also covers Unicode spaces; header names are ASCII in practice) */
+        if (bad) { free(path.p); return cap_errf("bad header '%s'", k->data); }
+    }
+    int send_len = body->len > 0 || !strcmp(method->data, "POST") || !strcmp(method->data, "PUT") || !strcmp(method->data, "PATCH");
+    rt_bytes raw = {0};
+    if (tls) {
+#if defined(__wasi__) || defined(TRINE_NO_PROCESSES)
+        free(path.p); return cap_errf("https:// needs curl (it isn't on the PATH)");
+#else
+        int64_t na = 10 + 2 * hs->n + 4;
+        char **argv = calloc(na + 1, sizeof(char *)); char **owned = calloc(hs->n + 1, sizeof(char *)); int k = 0, no = 0;
+        const char *fixed[] = {"curl", "-s", "-S", "-i", "--max-time", "60", "-X"};
+        for (int i = 0; i < 7; i++) argv[k++] = (char *)fixed[i];
+        argv[k++] = method->data;
+        for (int64_t e = 0; e < hs->n; e++) {
+            if (!hs->alive[e]) continue;
+            Str *hk = AS_STR(hs->k[e]), *hv = AS_STR(hs->v[e]);
+            char *h = malloc(hk->len + hv->len + 3); sprintf(h, "%s: %s", hk->data, hv->data);
+            argv[k++] = "-H"; argv[k++] = h; owned[no++] = h;
+        }
+        if (send_len) { argv[k++] = "--data-binary"; argv[k++] = "@-"; }
+        argv[k++] = "--"; argv[k++] = url->data;
+        rt_bytes er = {0}; int status = 0;
+        fflush(stdout);
+        int started = rt_run(argv, body->data, body->len, &raw, &er, &status);
+        for (int i = 0; i < no; i++) free(owned[i]);
+        free(owned); free(argv);
+        if (!started) { free(er.p); free(raw.p); free(path.p); return cap_errf("https:// needs curl (it isn't on the PATH)"); }
+        if (status != 0) {
+            /* curl's message, as the interpreter trims it */
+            V full = str_lossy(er.p ? er.p : "", er.n);
+            Str *fs = AS_STR(full);
+            const char *m = fs->data; int64_t L = fs->len;
+            while (L > 0 && (*m == ' ' || *m == '\n' || *m == '\r' || *m == '\t')) { m++; L--; }
+            while (L > 0 && (m[L - 1] == ' ' || m[L - 1] == '\n' || m[L - 1] == '\r' || m[L - 1] == '\t')) L--;
+            while (L >= 6 && !memcmp(m, "curl: ", 6)) { m += 6; L -= 6; }
+            const char *last = m; for (int64_t i = 0; i + 1 < L; i++) if (m[i] == ')' && m[i + 1] == ' ') last = m + i + 2;
+            r = cap_errf("can't fetch %s: %.*s", url->data, (int)(L - (last - m)), last);
+            drop(full); free(er.p); free(raw.p); free(path.p);
+            return r;
+        }
+        free(er.p);
+#endif
+    } else {
+        V e = UNIT;
+        intptr_t s = tcp_open(host, port, &e);
+        if (s < 0) { free(path.p); return e; }
+        Buf q = {0}; char t[700];
+        snprintf(t, sizeof t, "%s %s HTTP/1.1\r\n", method->data, path.p); buf_s(&q, t);
+        if (!has_header(hs, "host")) { if (port == 80) snprintf(t, sizeof t, "Host: %s\r\n", host); else snprintf(t, sizeof t, "Host: %s:%lld\r\n", host, (long long)port); buf_s(&q, t); }
+        if (!has_header(hs, "user-agent")) buf_s(&q, "User-Agent: trine\r\n");
+        if (!has_header(hs, "accept")) buf_s(&q, "Accept: */*\r\n");
+        for (int64_t e2 = 0; e2 < hs->n; e2++) {
+            if (!hs->alive[e2]) continue;
+            Str *hk = AS_STR(hs->k[e2]), *hv = AS_STR(hs->v[e2]);
+            if (ieq(hk->data, "connection") || ieq(hk->data, "content-length")) continue;
+            buf_put(&q, hk->data, hk->len); buf_s(&q, ": "); buf_put(&q, hv->data, hv->len); buf_s(&q, "\r\n");
+        }
+        buf_s(&q, "Connection: close\r\n");
+        if (send_len) { snprintf(t, sizeof t, "Content-Length: %lld\r\n", (long long)body->len); buf_s(&q, t); }
+        buf_s(&q, "\r\n");
+        buf_put(&q, body->data, body->len);
+        int sent = rt_sock_send(s, q.p, q.n); free(q.p);
+        if (!sent) { rt_sock_close(s); free(path.p); return cap_errf("can't send to %s:%lld", host, (long long)port); }
+        char b[65536]; int64_t k;
+        while ((k = rt_sock_recv(s, b, sizeof b)) > 0) rt_bytes_put(&raw, b, k);
+        rt_sock_close(s);
+        if (k < 0) { free(raw.p); free(path.p); return cap_errf("can't read from %s:%lld", host, (long long)port); }
+    }
+    free(path.p);
+    int64_t st; V hv, bv;
+    if (!parse_response(raw.p ? raw.p : "", raw.n, &st, &hv, &bv)) r = cap_errf("%s sent a response that isn't HTTP", host);
+    else r = cap_ok(t3_new(mk_int(st), hv, bv));
+    free(raw.p);
+    return r;
+}
+static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
+    if (id != 97 && id != 98) rt_effect_barrier();
+    Cap *c = n >= 1 && IS_OBJ(a[0], K_CAP) ? AS_CAP(a[0]) : NULL;
+    switch (id) {
+    case 86: if (c && CAP_IS_DIR(c) && n == 3 && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) {     /* append_file */
+                const char *name = AS_STR(a[1])->data; char p[PATH_MAX]; int ok;
+                if (!c->write) return cap_errf("can't write '%s': the directory is read-only", name);
+                V e = cap_resolve(c->root, name, 1, p, &ok);
+                if (!ok) return e;
+                if (is_dir(p)) return cap_errf("'%s' is a directory", name);
+                int fd = rt_open_nofollow(p, 2);
+                if (fd < 0) return cap_errf("can't write '%s'", name);
+                Str *s = AS_STR(a[2]); int64_t off = 0;
+                while (off < s->len) { ssize_t k = rt_fd_write(fd, s->data + off, (size_t)(s->len - off)); if (k <= 0) break; off += k; }
+                rt_fd_close(fd);
+                if (off < s->len) return cap_errf("can't write '%s'", name);
+                return cap_ok(UNIT);
+            } break;
+    case 87: if (c && CAP_IS_DIR(c) && n == 2 && IS_OBJ(a[1], K_STR)) {                             /* open_lines */
+                const char *name = AS_STR(a[1])->data; char p[PATH_MAX]; int ok;
+                V e = cap_resolve(c->root, name, 0, p, &ok);
+                if (!ok) return e;
+                if (is_dir(p)) return cap_errf("'%s' is a directory", name);
+                int fd = rt_open_nofollow(p, 0);
+                if (fd < 0) return cap_errf("can't read '%s'", name);
+#if defined(RT_WIN32)
+                FILE *f = _fdopen(fd, "rb");
+#else
+                FILE *f = fdopen(fd, "rb");
+#endif
+                if (!f) { rt_fd_close(fd); return cap_errf("can't read '%s'", name); }
+                Cap *l = cap_new(0, 0, NULL, name); l->lines = 1; l->rf = f;
+                return cap_ok(mk_obj(l));
+            } break;
+    case 88: if (c && c->lines && n == 1) {                                                         /* next_line */
+                if (!c->rf) return cap_none();
+                char *ln = NULL; size_t cap = 0;
+                ssize_t k = rt_getline(&ln, &cap, c->rf);
+                if (k <= 0) { free(ln); fclose(c->rf); c->rf = NULL; return cap_none(); }
+                V s = line_v(ln, k); free(ln);
+                return cap_some(s);
+            } break;
+    case 89: if (c && c->sys && n == 2 && IS_OBJ(a[1], K_LIST)) return rt_run_v(AS_LIST(a[1]), NULL); break;
+    case 90: if (c && c->sys && n == 3 && IS_OBJ(a[1], K_LIST) && IS_OBJ(a[2], K_STR)) return rt_run_v(AS_LIST(a[1]), AS_STR(a[2])); break;
+    case 91: if (c && c->sys && n == 3 && IS_OBJ(a[1], K_STR) && a[2].tag == T_INT) {               /* tcp_connect */
+                const char *host = AS_STR(a[1])->data; V e = UNIT;
+                intptr_t s = tcp_open(host, a[2].u.i, &e);
+                if (s < 0) return e;
+                char shown[600]; snprintf(shown, sizeof shown, "%s:%lld", host, (long long)a[2].u.i);
+                Cap *k = cap_new(0, 0, NULL, shown); k->conn = 1; k->sock = s;
+                return cap_ok(mk_obj(k));
+            } break;
+    case 92: if (c && c->conn && n == 2 && IS_OBJ(a[1], K_STR)) {                                   /* tcp_send */
+                if (c->sock < 0) return cap_errf("the connection to %s is closed", c->shown);
+                if (!rt_sock_send(c->sock, AS_STR(a[1])->data, AS_STR(a[1])->len)) return cap_errf("can't send to %s", c->shown);
+                return cap_ok(UNIT);
+            } break;
+    case 93: if (c && c->conn && n == 1) {                                                          /* tcp_read_line */
+                if (c->sock < 0) return cap_errf("the connection to %s is closed", c->shown);
+                int64_t from = 0;
+                for (;;) {
+                    char *nl = c->rbn > from ? memchr(c->rb + from, '\n', c->rbn - from) : NULL;
+                    if (nl) {
+                        int64_t k = nl - c->rb + 1;
+                        V s = line_v(c->rb, k);
+                        memmove(c->rb, c->rb + k, c->rbn - k); c->rbn -= k;
+                        return cap_ok(cap_some(s));
+                    }
+                    from = c->rbn;
+                    int64_t got = conn_fill(c);
+                    if (got < 0) return cap_errf("can't read from %s", c->shown);
+                    if (got == 0) {
+                        if (c->rbn == 0) return cap_ok(cap_none());
+                        V s = line_v(c->rb, c->rbn); c->rbn = 0;
+                        return cap_ok(cap_some(s));
+                    }
+                }
+            } break;
+    case 94: if (c && c->conn && n == 1) {                                                          /* tcp_read_all */
+                if (c->sock < 0) return cap_errf("the connection to %s is closed", c->shown);
+                int64_t got;
+                while ((got = conn_fill(c)) > 0) {}
+                if (got < 0) return cap_errf("can't read from %s", c->shown);
+                V s = str_lossy(c->rb ? c->rb : "", c->rbn); c->rbn = 0;
+                return cap_ok(s);
+            } break;
+    case 95: if (c && c->conn && n == 1) { if (c->sock >= 0) { rt_sock_close(c->sock); c->sock = -1; } c->rbn = 0; return UNIT; } break; /* tcp_close */
+    case 96: if (c && c->sys && n == 5 && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR) && IS_OBJ(a[3], K_MAP) && IS_OBJ(a[4], K_STR))
+                return rt_http(AS_STR(a[1]), AS_STR(a[2]), AS_MAP(a[3]), AS_STR(a[4]));
+             break;
+    case 97: if (n == 1) {                                                                         /* eprint */
+                Buf b = {0}; fmt_display(&b, a[0]); buf_s(&b, "\n");
+                fflush(stdout); fwrite(b.p, 1, b.n, stderr); fflush(stderr); free(b.p);
+                return UNIT;
+            } break;
+    case 98: if (n == 1 && a[0].tag == T_INT) {                                                    /* exit */
+                if (a[0].u.i < 0 || a[0].u.i > 255) rt_errorf(line, col, "exit status %lld is out of range (0 to 255)", (long long)a[0].u.i);
+                fflush(stdout); fflush(stderr);
+                exit((int)a[0].u.i);
+            } break;
+    }
+    rt_errorf(line, col, "bad arguments to `%s`", builtin_names[id]);
+    return UNIT;
 }
 
 static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col);
@@ -1728,7 +2145,8 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     }
     if (id == 67 && n == 1) return rt_reverse(a[0], line, col);
     if ((id == 55 || id == 56) && n >= 2) rt_effect_barrier();
-    if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && !AS_CAP(a[0])->sys && !AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
+    if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && CAP_IS_DIR(AS_CAP(a[0])) && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
+    if (id >= 86 && id <= 98) return rt_m2_builtin(id, a, n, line, col);
     if (id == 56 && n == 3 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) return rt_py_call(AS_CAP(a[0]), AS_STR(a[1]), AS_STR(a[2]));
     if (id >= 31 && id <= 40) return rt_cap_builtin(id, a, n, line, col);
     if (id >= 41 && id <= 46) return rt_text_builtin(id, a, n, line, col);

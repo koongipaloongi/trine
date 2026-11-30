@@ -523,14 +523,16 @@ Hello, World!
   last two characters.
 - **Converting text**: `parse_int(s)` and `parse_float(s)` return an Option (`None` if `s` isn't a
   number); `str(x)` and f-strings go the other way.
-- **No null, no exceptions**: `Option`, `Result` and `?` (section 8). A real bug (an index out of
+- **No null, no exceptions**: `Option`, `Result` and `?` (section 8); `opt ?? default`
+  unwraps an Option (`parse_int(s) ?? 0`). A real bug (an index out of
   bounds, a missing map key, division by zero) stops the program with a message pointing at the
   line.
 - **`sum(xs)`** of an empty list is an error (Trine can't tell whether you meant `0` or `0.0`):
   write `sum(xs, 0)` or `sum(xs, 0.0)` when the list may be empty. `min` and `max` of a list need
   at least one element.
 - **I/O needs permission**: `main(sys)` gets the system capability; files and directories need a
-  `--allow-read`/`--allow-write` flag (section 13).
+  `--allow-read`/`--allow-write` flag (section 13), programs `--allow-run`, hosts `--allow-net`.
+  JSON, dates and HTTP need no import ([LIBRARY.md](LIBRARY.md)).
 - Not in Trine (yet): classes with methods (use records, `match` and traits), keyword `*args`,
   `try`/`except`, `import` of Python modules (see [PYTHON.md](PYTHON.md) for calling Python).
 

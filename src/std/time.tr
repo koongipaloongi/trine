@@ -1,0 +1,217 @@
+# Time (M2): calendar dates, formatting and parsing for timestamps (seconds since 1970, as `now`
+# gives), in UTC. Part of Trine's library: pure functions, the same in every engine.
+
+fn time_div(a: Int, b: Int) -> Int:
+  if a >= 0: a / b else: -((-a + b - 1) / b)
+
+# days since 1970-01-01 for a date in the proleptic Gregorian calendar (H. Hinnant's algorithm)
+fn time_days(year: Int, month: Int, day: Int) -> Int:
+  let y = if month <= 2: year - 1 else: year
+  let era = time_div(y, 400)
+  let yoe = y - era * 400
+  let mp = (month + 9) % 12
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+
+fn time_civil(days: Int) -> (Int, Int, Int):
+  let z = days + 719468
+  let era = time_div(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10: mp + 3 else: mp - 9
+  let year = yoe + era * 400 + (if month <= 2: 1 else: 0)
+  (year, month, day)
+
+fn time_parts(t: Float) -> (Int, Int, Int, Int, Int, Int):
+  let secs = floor(t)
+  let days = time_div(secs, 86400)
+  let rest = secs - days * 86400
+  let (year, month, day) = time_civil(days)
+  (year, month, day, rest / 3600, rest % 3600 / 60, rest % 60)
+
+fn make_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Float:
+  float(time_days(year, month, day) * 86400 + hour * 3600 + minute * 60 + second)
+
+# 0 = Monday ... 6 = Sunday
+fn weekday(t: Float) -> Int:
+  (time_div(floor(t), 86400) % 7 + 10) % 7
+
+fn time_pad(n: Int, width: Int) -> Str:
+  let s = str(abs(n))
+  let z = "0" * (width - len(s))
+  if n < 0: "-" + z + s else: z + s
+
+# month 1..12 and weekday 0..6 (Monday) names, in full or their first three letters
+fn time_month(m: Int, long: Bool) -> Str:
+  let name = match m:
+    1 => "January"
+    2 => "February"
+    3 => "March"
+    4 => "April"
+    5 => "May"
+    6 => "June"
+    7 => "July"
+    8 => "August"
+    9 => "September"
+    10 => "October"
+    11 => "November"
+    _ => "December"
+  if long: name else: name[:3]
+
+fn time_day(w: Int, long: Bool) -> Str:
+  let name = match w:
+    0 => "Monday"
+    1 => "Tuesday"
+    2 => "Wednesday"
+    3 => "Thursday"
+    4 => "Friday"
+    5 => "Saturday"
+    _ => "Sunday"
+  if long: name else: name[:3]
+
+fn format_time(t: Float, fmt: Str) -> Str:
+  let (year, month, day, hour, minute, second) = time_parts(t)
+  let n = len(fmt)
+  var out = []
+  var i = 0
+  var start = 0
+  while i < n:
+    if fmt[i] != "%" or i + 1 >= n:
+      i += 1
+      continue
+    out = push(out, fmt[start:i])
+    let c = fmt[i + 1]
+    i += 2
+    start = i
+    let piece = match c:
+      "Y" => time_pad(year, 4)
+      "y" => time_pad(year % 100, 2)
+      "m" => time_pad(month, 2)
+      "d" => time_pad(day, 2)
+      "e" => f"{day:>2}"
+      "H" => time_pad(hour, 2)
+      "I" => time_pad((hour + 11) % 12 + 1, 2)
+      "p" => if hour < 12: "AM" else: "PM"
+      "M" => time_pad(minute, 2)
+      "S" => time_pad(second, 2)
+      "f" => time_pad(floor((t - float(floor(t))) * 1000000.0), 6)
+      "j" => time_pad(time_days(year, month, day) - time_days(year, 1, 1) + 1, 3)
+      "a" => time_day(weekday(t), false)
+      "A" => time_day(weekday(t), true)
+      "b" => time_month(month, false)
+      "B" => time_month(month, true)
+      "F" => f"{time_pad(year, 4)}-{time_pad(month, 2)}-{time_pad(day, 2)}"
+      "T" => f"{time_pad(hour, 2)}:{time_pad(minute, 2)}:{time_pad(second, 2)}"
+      "s" => str(floor(t))
+      "z" => "+0000"
+      "Z" => "UTC"
+      "%" => "%"
+      _ => "%" + c
+    out = push(out, piece)
+  join(push(out, fmt[start:]), "")
+
+# the number at cs[i..], up to `most` digits (at least one), and where it ends
+fn time_number(cs: List[Str], i: Int, most: Int) -> Option[(Int, Int)]:
+  var j = i
+  var n = 0
+  while j < len(cs) and j - i < most and cs[j] >= "0" and cs[j] <= "9":
+    n = n * 10 + ord(cs[j]) - 48
+    j += 1
+  if j == i: None else: Some((n, j))
+
+# a month (months: 1..12) or weekday (0..6) name at cs[i..], and where it ends
+fn time_name(text: Str, i: Int, months: Bool, long: Bool) -> Option[(Int, Int)]:
+  let (lo, hi) = if months: (1, 13) else: (0, 7)
+  for k in range(lo, hi):
+    let name = if months: time_month(k, long) else: time_day(k, long)
+    let n = len(name)
+    if i + n <= len(text) and lower(text[i:i + n]) == lower(name): return Some((k, i + n))
+  None
+
+fn parse_time(text: Str, fmt: Str) -> Option[Float]:
+  let cs = chars(text)
+  let fs = chars(replace(replace(fmt, "%F", "%Y-%m-%d"), "%T", "%H:%M:%S"))
+  var (year, month, day, hour, minute, second) = (1970, 1, 1, 0, 0, 0)
+  var frac = 0.0
+  var offset = 0
+  var pm = -1
+  var i = 0
+  var k = 0
+  while k < len(fs):
+    if fs[k] != "%" or k + 1 >= len(fs):
+      if i >= len(cs) or cs[i] != fs[k]: return None
+      i += 1
+      k += 1
+      continue
+    let c = fs[k + 1]
+    k += 2
+    if c == "Y":
+      (year, i) = time_number(cs, i, 4)?
+    elif c == "y":
+      let (y, j) = time_number(cs, i, 2)?
+      (year, i) = (if y < 69: 2000 + y else: 1900 + y, j)
+    elif c == "m":
+      (month, i) = time_number(cs, i, 2)?
+    elif c == "d" or c == "e":
+      while i < len(cs) and cs[i] == " ":
+        i += 1
+      (day, i) = time_number(cs, i, 2)?
+    elif c == "H" or c == "I":
+      (hour, i) = time_number(cs, i, 2)?
+    elif c == "M":
+      (minute, i) = time_number(cs, i, 2)?
+    elif c == "S":
+      (second, i) = time_number(cs, i, 2)?
+    elif c == "f":
+      let (n, j) = time_number(cs, i, 9)?
+      frac = float(n) / pow(10.0, float(j - i))
+      i = j
+    elif c == "p":
+      if i + 2 > len(cs): return None
+      let ap = upper(text[i:i + 2])
+      if ap != "AM" and ap != "PM": return None
+      (pm, i) = (if ap == "PM": 1 else: 0, i + 2)
+    elif c == "b":
+      (month, i) = time_name(text, i, true, false)?
+    elif c == "B":
+      (month, i) = time_name(text, i, true, true)?
+    elif c == "a":
+      let (_, j) = time_name(text, i, false, false)?
+      i = j
+    elif c == "A":
+      let (_, j) = time_name(text, i, false, true)?
+      i = j
+    elif c == "z":
+      if i < len(cs) and cs[i] == "Z":
+        i += 1
+      else:
+        if i >= len(cs) or (cs[i] != "+" and cs[i] != "-"): return None
+        let sign = if cs[i] == "-": -1 else: 1
+        let (hh, j) = time_number(cs, i + 1, 2)?
+        let j2 = if j < len(cs) and cs[j] == ":": j + 1 else: j
+        let (mm, j3) = time_number(cs, j2, 2)?
+        offset = sign * (hh * 3600 + mm * 60)
+        i = j3
+    elif c == "Z":
+      if i + 3 > len(cs) or text[i:i + 3] != "UTC": return None
+      i += 3
+    elif c == "s":
+      let neg = i < len(cs) and cs[i] == "-"
+      let (n, j) = time_number(cs, if neg: i + 1 else: i, 18)?
+      return if j == len(cs) and k >= len(fs): Some(float(if neg: -n else: n)) else: None
+    elif c == "%":
+      if i >= len(cs) or cs[i] != "%": return None
+      i += 1
+    else:
+      return None
+  if i != len(cs): return None
+  if pm == 1 and hour < 12: hour += 12
+  if pm == 0 and hour == 12: hour = 0
+  if month < 1 or month > 12 or day < 1 or hour > 23 or minute > 59 or second > 60: return None
+  let (y2, m2, d2) = time_civil(time_days(year, month, day))
+  if (y2, m2, d2) != (year, month, day): return None
+  Some(make_time(year, month, day, hour, minute, second) - float(offset) + frac)

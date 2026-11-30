@@ -222,6 +222,21 @@ impl Gen {
                         _ => format!("len([c for c in str({}) if c != \"-\"])", self.expr(Ty::Int, d - 1)),
                     };
                 }
+                if self.rng.chance(2) {
+                    // M2: `??`, and the library (JSON and time, written in Trine: every engine
+                    // runs the same code, which the comparison then exercises)
+                    let e = self.expr(Ty::Int, d - 1);
+                    return match self.rng.below(5) {
+                        0 => format!("(parse_int(str({}) + \"0\") ?? 7)", e),
+                        1 => format!("(find(str({}), \"1\") ?? -1)", e),
+                        2 => {
+                            let xs = self.expr(Ty::List, d - 1);
+                            format!("len(str(parse_json(to_json(JArr([JNum(float(x) / 4.0) for x in {}])))))", xs)
+                        }
+                        3 => format!("len(format_time(float({}) * 997.25, \"%F %T %j %a %b %f\"))", e),
+                        _ => format!("(json_int(json_get(json_at(JArr([JObj({{\"k\": JNum(float({}))}})]), 0) ?? JNull, \"k\") ?? JNull) ?? 0)", e),
+                    };
+                }
                 if self.rng.chance(4) {
                     // the order is the whole result: a weighted sum sees any difference
                     return format!("osum(sort_by({}, skey))", self.expr(Ty::List, d - 1));

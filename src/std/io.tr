@@ -1,0 +1,31 @@
+# Files, input and HTTP (M2): conveniences over the built-in operations. Part of Trine's library.
+
+# all the lines of a file, without their line endings (a last empty line isn't one)
+fn read_lines(d: Dir, name: Str) -> Result[List[Str], Str]:
+  let text = read_file(d, name)?
+  if text == "": return Ok([])
+  let body = if ends_with(text, "\n"): text[:len(text) - 1] else: text
+  Ok([if ends_with(l, "\r"): l[:len(l) - 1] else: l for l in split(body, "\n")])
+
+# the rest of a file's lines, one at a time (`for line in each_line(r)`)
+fn each_line(r: Lines) yields Str:
+  while true:
+    match next_line(r):
+      Some(line) => yield line
+      None => break
+
+# standard input's lines, one at a time
+fn stdin_lines(sys: Sys) yields Str:
+  while true:
+    match read_line(sys):
+      Some(line) => yield line
+      None => break
+
+# the body of a successful (2xx) response; any other status is an error
+fn http_get(sys: Sys, url: Str) -> Result[Str, Str]:
+  let (status, _, body) = http(sys, "GET", url, {}, "")?
+  if status >= 200 and status < 300: Ok(body) else: Err(f"HTTP {status} from {url}")
+
+fn http_post(sys: Sys, url: Str, body: Str, content_type: Str) -> Result[Str, Str]:
+  let (status, _, text) = http(sys, "POST", url, {"Content-Type": content_type}, body)?
+  if status >= 200 and status < 300: Ok(text) else: Err(f"HTTP {status} from {url}")

@@ -20,6 +20,10 @@ pub enum Cap {
     Dir { root: PathBuf, write: bool, shown: String },
     /// a running Python script (37a): `python(dir, "script.py")`, called with `py_call`
     Py(PyProc),
+    /// a file being read line by line (M2): `open_lines(dir, name)`, read with `next_line`
+    Lines { shown: String, r: std::cell::RefCell<Option<std::io::BufReader<std::fs::File>>> },
+    /// a TCP connection (M2): `tcp_connect(sys, host, port)`; closed when dropped or by `tcp_close`
+    Conn { shown: String, s: std::cell::RefCell<Option<(std::io::BufReader<std::net::TcpStream>, std::net::TcpStream)>> },
 }
 
 /// The Python bridge (37a). The script runs in its own `python3` process under a small driver
@@ -143,6 +147,10 @@ pub struct Grants {
     pub allow_c: bool,
     /// `--allow-python`: starting Python scripts (37a)
     pub allow_python: bool,
+    /// `--allow-net[=host,host:port]` (M2): None: no network; Some(empty): any host
+    pub net: Option<Vec<String>>,
+    /// `--allow-run[=prog,prog]` (M2): None: no processes; Some(empty): any program
+    pub run: Option<Vec<String>>,
     pub max_mem: Option<u64>,
     pub max_time: Option<f64>,
     pub max_output: Option<u64>,
@@ -181,6 +189,18 @@ pub fn parse_cli(args: &[String]) -> (Grants, Vec<String>) {
             g.allow_c = true;
         } else if a == "--allow-python" {
             g.allow_python = true;
+        } else if a == "--allow-net" {
+            g.net = Some(vec![]);
+        } else if let Some(hs) = a.strip_prefix("--allow-net=") {
+            let mut v = g.net.take().unwrap_or_default();
+            v.extend(hs.split(',').filter(|s| !s.is_empty()).map(|h| h.to_ascii_lowercase()));
+            g.net = Some(v);
+        } else if a == "--allow-run" {
+            g.run = Some(vec![]);
+        } else if let Some(ps) = a.strip_prefix("--allow-run=") {
+            let mut v = g.run.take().unwrap_or_default();
+            v.extend(ps.split(',').filter(|s| !s.is_empty()).map(String::from));
+            g.run = Some(v);
         } else if let Some(v) = a.strip_prefix("--max-steps=") {
             g.max_steps = v.replace('_', "").parse().ok();
         } else if let Some(v) = a.strip_prefix("--max-mem=") {
@@ -215,6 +235,13 @@ pub fn to_cli(g: &Grants) -> Vec<String> {
     }
     if g.allow_python {
         v.push("--allow-python".into());
+    }
+    for (flag, list) in [("--allow-net", &g.net), ("--allow-run", &g.run)] {
+        match list {
+            Some(n) if n.is_empty() => v.push(flag.into()),
+            Some(n) => v.push(format!("{}={}", flag, n.join(","))),
+            None => {}
+        }
     }
     if let Some(n) = g.max_steps {
         v.push(format!("--max-steps={}", n));
@@ -502,38 +529,478 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             let Cap::Dir { root, shown, .. } = &*c else { return None };
             Value::Cap(Rc::new(Cap::Dir { root: root.clone(), write: false, shown: shown.clone() }))
         }
+        ("append_file", [d, Value::Str(name), Value::Str(text)]) => {
+            let c = cap(d)?;
+            let Cap::Dir { root, write, .. } = &*c else { return None };
+            effect();
+            if !write {
+                return Some(err(format!("can't write '{}': the directory is read-only", name)));
+            }
+            match resolve(root, name, true) {
+                Err(m) => err(m),
+                Ok(p) if p.is_dir() => err(format!("'{}' is a directory", name)),
+                Ok(p) => {
+                    use std::io::Write;
+                    match open_nofollow(&p, APPEND).and_then(|mut f| f.write_all(text.as_bytes())) {
+                        Ok(()) => ok(Value::Unit),
+                        Err(_) => err(format!("can't write '{}'", name)),
+                    }
+                }
+            }
+        }
+        ("open_lines", [d, Value::Str(name)]) => {
+            let c = cap(d)?;
+            let Cap::Dir { root, .. } = &*c else { return None };
+            effect();
+            match resolve(root, name, false) {
+                Err(m) => err(m),
+                Ok(p) if p.is_dir() => err(format!("'{}' is a directory", name)),
+                Ok(p) => match open_nofollow(&p, READ) {
+                    Err(_) => err(format!("can't read '{}'", name)),
+                    Ok(f) => ok(Value::Cap(Rc::new(Cap::Lines { shown: name.to_string(), r: std::cell::RefCell::new(Some(std::io::BufReader::new(f))) }))),
+                },
+            }
+        }
+        ("next_line", [d]) => {
+            let c = cap(d)?;
+            let Cap::Lines { r, .. } = &*c else { return None };
+            effect();
+            use std::io::BufRead;
+            let mut raw = Vec::new();
+            let mut g = r.borrow_mut();
+            let got = match g.as_mut() {
+                Some(rd) => rd.read_until(b'\n', &mut raw).unwrap_or(0),
+                None => 0,
+            };
+            if got == 0 {
+                *g = None; // at the end: the file is closed
+                none()
+            } else {
+                some(s(&strip_eol(&raw)))
+            }
+        }
+        ("run", [Value::Cap(c), Value::List(cmd)]) if matches!(**c, Cap::Sys) => {
+            effect();
+            run_process(cmd, None)
+        }
+        ("run_input", [Value::Cap(c), Value::List(cmd), Value::Str(input)]) if matches!(**c, Cap::Sys) => {
+            effect();
+            run_process(cmd, Some(input))
+        }
+        ("tcp_connect", [Value::Cap(c), Value::Str(host), Value::Int(port)]) if matches!(**c, Cap::Sys) => {
+            effect();
+            match tcp_open(host, *port) {
+                Err(m) => err(m),
+                Ok(st) => match st.try_clone() {
+                    Err(_) => err(format!("can't connect to {}:{}", host, port)),
+                    Ok(w) => ok(Value::Cap(Rc::new(Cap::Conn { shown: format!("{}:{}", host, port), s: std::cell::RefCell::new(Some((std::io::BufReader::new(st), w))) }))),
+                },
+            }
+        }
+        ("tcp_send", [d, Value::Str(text)]) => {
+            let c = cap(d)?;
+            let Cap::Conn { shown, s: st } = &*c else { return None };
+            effect();
+            use std::io::Write;
+            match st.borrow_mut().as_mut() {
+                None => err(format!("the connection to {} is closed", shown)),
+                Some((_, w)) => match w.write_all(text.as_bytes()).and_then(|_| w.flush()) {
+                    Ok(()) => ok(Value::Unit),
+                    Err(_) => err(format!("can't send to {}", shown)),
+                },
+            }
+        }
+        ("tcp_read_line", [d]) => {
+            let c = cap(d)?;
+            let Cap::Conn { shown, s: st } = &*c else { return None };
+            effect();
+            use std::io::BufRead;
+            match st.borrow_mut().as_mut() {
+                None => err(format!("the connection to {} is closed", shown)),
+                Some((r, _)) => {
+                    let mut raw = Vec::new();
+                    match r.read_until(b'\n', &mut raw) {
+                        Err(_) => err(format!("can't read from {}", shown)),
+                        Ok(0) => ok(none()),
+                        Ok(_) => ok(some(s(&strip_eol(&raw)))),
+                    }
+                }
+            }
+        }
+        ("tcp_read_all", [d]) => {
+            let c = cap(d)?;
+            let Cap::Conn { shown, s: st } = &*c else { return None };
+            effect();
+            match st.borrow_mut().as_mut() {
+                None => err(format!("the connection to {} is closed", shown)),
+                Some((r, _)) => {
+                    let mut raw = Vec::new();
+                    match std::io::Read::read_to_end(r, &mut raw) {
+                        Err(_) => err(format!("can't read from {}", shown)),
+                        Ok(_) => ok(s(&lossy(&raw))),
+                    }
+                }
+            }
+        }
+        ("tcp_close", [d]) => {
+            let c = cap(d)?;
+            let Cap::Conn { s: st, .. } = &*c else { return None };
+            effect();
+            if let Some((_, w)) = st.borrow_mut().take() {
+                let _ = w.shutdown(std::net::Shutdown::Both);
+            }
+            Value::Unit
+        }
+        ("http", [Value::Cap(c), Value::Str(method), Value::Str(url), Value::Map(hs), Value::Str(body)]) if matches!(**c, Cap::Sys) => {
+            effect();
+            let mut headers = Vec::new();
+            for (k, v) in hs.iter() {
+                match (k, v) {
+                    (Value::Str(k), Value::Str(v)) => headers.push((k.to_string(), v.to_string())),
+                    _ => return None,
+                }
+            }
+            match http_request(method, url, &headers, body) {
+                Err(m) => err(m),
+                Ok((status, hdrs, text)) => {
+                    let m = crate::collections::map_from(hdrs.into_iter().map(|(k, v)| (s(&k), s(&v))).collect());
+                    ok(Value::Ctor("#T3".into(), Rc::new(vec![Value::Int(status), m, s(&text)])))
+                }
+            }
+        }
         _ => return None,
     })
+}
+
+fn none() -> Value {
+    Value::Ctor("None".into(), Rc::new(vec![]))
+}
+fn some(v: Value) -> Value {
+    Value::Ctor("Some".into(), Rc::new(vec![v]))
+}
+
+/// A line without its `\n` (or `\r\n`), invalid UTF-8 replaced (as `read_all` does)
+fn strip_eol(raw: &[u8]) -> String {
+    let mut b = raw;
+    if b.last() == Some(&b'\n') {
+        b = &b[..b.len() - 1];
+        if b.last() == Some(&b'\r') {
+            b = &b[..b.len() - 1];
+        }
+    }
+    lossy(b)
+}
+
+/// The network grant: `--allow-net` (any host) or a list of `host` / `host:port`
+pub fn net_allowed(host: &str, port: i64) -> Result<(), String> {
+    let h = host.to_ascii_lowercase();
+    let ok = match &grants().net {
+        None => false,
+        Some(hs) => hs.is_empty() || hs.iter().any(|g| *g == h || *g == format!("{}:{}", h, port)),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("no permission to connect to {}:{} (run with --allow-net={})", host, port, host))
+    }
+}
+
+/// Connect (60 seconds at most, for connecting and for each read or write)
+fn tcp_open(host: &str, port: i64) -> Result<std::net::TcpStream, String> {
+    net_allowed(host, port)?;
+    if !(1..=65535).contains(&port) {
+        return Err(format!("port {} is out of range (1 to 65535)", port));
+    }
+    if cfg!(target_os = "wasi") {
+        return Err("the network isn't available in WebAssembly".into());
+    }
+    use std::net::ToSocketAddrs;
+    let fail = || format!("can't connect to {}:{}", host, port);
+    let addrs = (host, port as u16).to_socket_addrs().map_err(|_| format!("can't find the host '{}'", host))?;
+    let t = std::time::Duration::from_secs(60);
+    for a in addrs {
+        if let Ok(st) = std::net::TcpStream::connect_timeout(&a, t) {
+            let _ = st.set_read_timeout(Some(t));
+            let _ = st.set_write_timeout(Some(t));
+            return Ok(st);
+        }
+    }
+    Err(fail())
+}
+
+/// `run(sys, [program, args...])`: the exit status, the output and the error output (invalid
+/// UTF-8 replaced). The program is found on the PATH; there is no shell.
+fn run_process(cmd: &[Value], input: Option<&str>) -> Value {
+    let parts: Vec<String> = cmd.iter().filter_map(|v| if let Value::Str(x) = v { Some(x.to_string()) } else { None }).collect();
+    let Some(prog) = parts.first() else { return err("run needs a program to run".into()) };
+    let allowed = match &grants().run {
+        None => false,
+        Some(ps) => ps.is_empty() || ps.iter().any(|p| p == prog),
+    };
+    if !allowed {
+        return err(format!("no permission to run '{}' (run with --allow-run={})", prog, prog));
+    }
+    if cfg!(target_os = "wasi") {
+        return err("processes aren't available in WebAssembly".into());
+    }
+    use std::process::{Command, Stdio};
+    let child = Command::new(prog)
+        .args(&parts[1..])
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(_) => return err(format!("can't run '{}'", prog)),
+    };
+    // feed the input on its own thread, so a child that writes a lot before reading can't block us
+    let feeder = input.and_then(|i| {
+        let mut stdin = child.stdin.take()?;
+        let i = i.to_string();
+        Some(std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, i.as_bytes());
+        }))
+    });
+    let out = child.wait_with_output();
+    if let Some(f) = feeder {
+        let _ = f.join();
+    }
+    match out {
+        Err(_) => err(format!("can't run '{}'", prog)),
+        Ok(o) => {
+            #[cfg(unix)]
+            let code = {
+                use std::os::unix::process::ExitStatusExt;
+                o.status.code().unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0))
+            };
+            #[cfg(not(unix))]
+            let code = o.status.code().unwrap_or(-1);
+            ok(Value::Ctor("#T3".into(), Rc::new(vec![Value::Int(code as i64), s(&lossy(&o.stdout)), s(&lossy(&o.stderr))])))
+        }
+    }
+}
+
+/// A parsed URL: (https?, host, port, path with query)
+fn parse_url(url: &str) -> Result<(bool, String, i64, String), String> {
+    let bad = || format!("'{}' is not an http:// or https:// URL", url);
+    let (tls, rest) = if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else {
+        return Err(bad());
+    };
+    let (hostport, path) = match rest.find(|c| c == '/' || c == '?' || c == '#') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let path = path.split('#').next().unwrap_or("");
+    let path = if path.starts_with('?') { format!("/{}", path) } else if path.is_empty() { "/".to_string() } else { path.to_string() };
+    if hostport.is_empty() || hostport.contains('@') || hostport.contains(|c: char| c.is_whitespace()) || path.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err(bad());
+    }
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) if !h.contains(']') || h.ends_with(']') => match p.parse::<i64>() {
+            Ok(n) if p.bytes().all(|b| b.is_ascii_digit()) => (h.to_string(), n),
+            _ => return Err(bad()),
+        },
+        _ => (hostport.to_string(), if tls { 443 } else { 80 }),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+    if host.is_empty() {
+        return Err(bad());
+    }
+    Ok((tls, host, port, path))
+}
+
+/// `http(sys, method, url, headers, body)`: (status, headers with lowercase names, body).
+/// http:// is spoken directly (HTTP/1.1, `Connection: close`); https:// goes through `curl`.
+/// Redirects are not followed (a redirect's host may not be granted): the status and the
+/// `location` header say where.
+pub fn http_request(method: &str, url: &str, headers: &[(String, String)], body: &str) -> Result<(i64, Vec<(String, String)>, String), String> {
+    let (tls, host, port, path) = parse_url(url)?;
+    net_allowed(&host, port)?;
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Err(format!("'{}' is not an HTTP method (GET, POST, ...)", method));
+    }
+    for (k, v) in headers {
+        if k.is_empty() || k.contains(|c: char| c == ':' || c.is_whitespace() || c.is_control()) || v.contains(|c: char| c == '\r' || c == '\n') {
+            return Err(format!("bad header '{}'", k));
+        }
+    }
+    let raw = if tls { curl(method, url, headers, body)? } else { http_plain(method, &host, port, &path, headers, body)? };
+    parse_response(&raw).ok_or_else(|| format!("{} sent a response that isn't HTTP", host))
+}
+
+/// The request text for http://
+pub fn http_head(method: &str, host: &str, port: i64, path: &str, headers: &[(String, String)], body: &str) -> String {
+    let mut req = format!("{} {} HTTP/1.1\r\n", method, path);
+    let lower: Vec<String> = headers.iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
+    let has = |n: &str| lower.iter().any(|k| k == n);
+    if !has("host") {
+        req += &if port == 80 { format!("Host: {}\r\n", host) } else { format!("Host: {}:{}\r\n", host, port) };
+    }
+    if !has("user-agent") {
+        req += "User-Agent: trine\r\n";
+    }
+    if !has("accept") {
+        req += "Accept: */*\r\n";
+    }
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("connection") || k.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        req += &format!("{}: {}\r\n", k, v);
+    }
+    req += "Connection: close\r\n";
+    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+        req += &format!("Content-Length: {}\r\n", body.len());
+    }
+    req += "\r\n";
+    req += body;
+    req
+}
+
+fn http_plain(method: &str, host: &str, port: i64, path: &str, headers: &[(String, String)], body: &str) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Write};
+    let mut st = tcp_open(host, port)?;
+    st.write_all(http_head(method, host, port, path, headers, body).as_bytes()).map_err(|_| format!("can't send to {}:{}", host, port))?;
+    let mut raw = Vec::new();
+    st.read_to_end(&mut raw).map_err(|_| format!("can't read from {}:{}", host, port))?;
+    Ok(raw)
+}
+
+fn curl(method: &str, url: &str, headers: &[(String, String)], body: &str) -> Result<Vec<u8>, String> {
+    use std::process::{Command, Stdio};
+    let mut c = Command::new("curl");
+    c.args(["-s", "-S", "-i", "--max-time", "60", "-X", method]);
+    for (k, v) in headers {
+        c.arg("-H").arg(format!("{}: {}", k, v));
+    }
+    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+        c.args(["--data-binary", "@-"]);
+    }
+    c.arg("--").arg(url);
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| "https:// needs curl (it isn't on the PATH)".to_string())?;
+    let mut stdin = child.stdin.take();
+    let b = body.to_string();
+    let feeder = std::thread::spawn(move || {
+        if let Some(i) = stdin.as_mut() {
+            let _ = std::io::Write::write_all(i, b.as_bytes());
+        }
+    });
+    let out = child.wait_with_output().map_err(|_| "https:// needs curl (it isn't on the PATH)".to_string())?;
+    let _ = feeder.join();
+    if !out.status.success() {
+        let msg = lossy(&out.stderr);
+        let msg = msg.trim().trim_start_matches("curl: ");
+        return Err(format!("can't fetch {}: {}", url, msg.split(") ").last().unwrap_or(msg)));
+    }
+    Ok(out.stdout)
+}
+
+/// Status, headers and body of a raw response (interim 1xx responses and a proxy's
+/// "connection established" are skipped; chunked bodies are decoded; the body is decoded as UTF-8
+/// with invalid bytes replaced)
+pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)> {
+    let mut rest = raw;
+    loop {
+        let end = rest.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = std::str::from_utf8(&rest[..end]).ok()?;
+        let after = &rest[end + 4..];
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next()?;
+        let mut parts = status_line.splitn(3, ' ');
+        let version = parts.next()?;
+        if !version.starts_with("HTTP/") {
+            return None;
+        }
+        let status: i64 = parts.next()?.parse().ok()?;
+        let reason = parts.next().unwrap_or("");
+        if ((100..200).contains(&status) || (status == 200 && reason.eq_ignore_ascii_case("connection established"))) && after.starts_with(b"HTTP/") {
+            rest = after;
+            continue;
+        }
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for l in lines {
+            let (k, v) = l.split_once(':')?;
+            let k = k.trim().to_ascii_lowercase();
+            let v = v.trim().to_string();
+            match headers.iter_mut().find(|(n, _)| *n == k) {
+                Some((_, old)) => {
+                    old.push_str(", ");
+                    old.push_str(&v);
+                }
+                None => headers.push((k, v)),
+            }
+        }
+        let get = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
+        let body: Vec<u8> = if get("transfer-encoding").map_or(false, |t| t.to_ascii_lowercase().contains("chunked")) {
+            let mut out = Vec::new();
+            let mut b = after;
+            loop {
+                let nl = b.windows(2).position(|w| w == b"\r\n")?;
+                let size_text = std::str::from_utf8(&b[..nl]).ok()?;
+                let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
+                b = &b[nl + 2..];
+                if size == 0 {
+                    break;
+                }
+                if b.len() < size {
+                    return None;
+                }
+                out.extend_from_slice(&b[..size]);
+                b = &b[size..];
+                b = b.strip_prefix(b"\r\n").unwrap_or(b);
+            }
+            out
+        } else if let Some(n) = get("content-length").and_then(|n| n.parse::<usize>().ok()) {
+            after[..n.min(after.len())].to_vec()
+        } else {
+            after.to_vec()
+        };
+        return Some((status, headers, lossy(&body)));
+    }
 }
 
 fn read_nofollow(p: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut v = Vec::new();
-    open_nofollow(p, false)?.read_to_end(&mut v)?;
+    open_nofollow(p, READ)?.read_to_end(&mut v)?;
     Ok(v)
 }
 
 fn write_nofollow(p: &Path) -> std::io::Result<std::fs::File> {
-    open_nofollow(p, true)
+    open_nofollow(p, WRITE)
+}
+
+/// Ways to open a file: read; write (created, truncated); append (created)
+const READ: u8 = 0;
+const WRITE: u8 = 1;
+const APPEND: u8 = 2;
+
+fn set_mode(o: &mut std::fs::OpenOptions, mode: u8) {
+    match mode {
+        WRITE => o.write(true).create(true).truncate(true),
+        APPEND => o.append(true).create(true),
+        _ => o.read(true),
+    };
 }
 
 /// Open `p` for reading or writing (created, truncated), refusing a symbolic link at the last step.
 #[cfg(unix)]
-fn open_nofollow(p: &Path, write: bool) -> std::io::Result<std::fs::File> {
+fn open_nofollow(p: &Path, mode: u8) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut o = std::fs::OpenOptions::new();
-    if write {
-        o.write(true).create(true).truncate(true);
-    } else {
-        o.read(true);
-    }
+    set_mode(&mut o, mode);
     o.custom_flags(nofollow()).open(p)
 }
 
 /// Windows: open the link itself (never its target), then refuse it if it is a link (a symbolic
 /// link or a junction), before anything is truncated.
 #[cfg(windows)]
-fn open_nofollow(p: &Path, write: bool) -> std::io::Result<std::fs::File> {
+fn open_nofollow(p: &Path, mode: u8) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let link = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "symbolic link");
@@ -541,16 +1008,16 @@ fn open_nofollow(p: &Path, write: bool) -> std::io::Result<std::fs::File> {
         return Err(link());
     }
     let mut o = std::fs::OpenOptions::new();
-    if write {
-        o.write(true).create(true);
-    } else {
-        o.read(true);
-    }
+    match mode {
+        WRITE => o.write(true).create(true),
+        APPEND => o.append(true).create(true),
+        _ => o.read(true),
+    };
     let f = o.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(p)?;
     if f.metadata()?.file_type().is_symlink() {
         return Err(link());
     }
-    if write {
+    if mode == WRITE {
         f.set_len(0)?;
     }
     Ok(f)
@@ -559,16 +1026,12 @@ fn open_nofollow(p: &Path, write: bool) -> std::io::Result<std::fs::File> {
 /// WebAssembly (WASI): the host's preopened directories confine the program; links are refused
 /// by looking first.
 #[cfg(not(any(unix, windows)))]
-fn open_nofollow(p: &Path, write: bool) -> std::io::Result<std::fs::File> {
+fn open_nofollow(p: &Path, mode: u8) -> std::io::Result<std::fs::File> {
     if std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "symbolic link"));
     }
     let mut o = std::fs::OpenOptions::new();
-    if write {
-        o.write(true).create(true).truncate(true);
-    } else {
-        o.read(true);
-    }
+    set_mode(&mut o, mode);
     o.open(p)
 }
 
@@ -622,6 +1085,7 @@ fn d_shown(c: &Cap) -> String {
         Cap::Dir { shown, .. } => shown.clone(),
         Cap::Sys => "sys".into(),
         Cap::Py(p) => p.shown.clone(),
+        Cap::Lines { shown, .. } | Cap::Conn { shown, .. } => shown.clone(),
     }
 }
 
@@ -641,5 +1105,7 @@ pub fn repr(c: &Cap) -> String {
         Cap::Dir { write: true, shown, .. } => format!("<dir {}>", shown),
         Cap::Dir { write: false, shown, .. } => format!("<dir {} (read-only)>", shown),
         Cap::Py(p) => format!("<python {}>", p.shown),
+        Cap::Lines { shown, .. } => format!("<lines {}>", shown),
+        Cap::Conn { shown, .. } => format!("<connection {}>", shown),
     }
 }

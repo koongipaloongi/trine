@@ -31,6 +31,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#if defined(_MSC_VER) || defined(__clang__)
+#pragma comment(lib, "ws2_32")
+#endif
 #include <windows.h>
 #include <io.h>
 #include <direct.h>
@@ -78,6 +83,13 @@ typedef intptr_t ssize_t;
 #if !defined(TRINE_NO_PROCESSES) && !defined(__wasi__)
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <poll.h>
+#endif
+#if !defined(__wasi__)
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #endif
 #include <unistd.h>
 #endif
@@ -350,21 +362,23 @@ static int rt_is_file(const char *p) {
 
 /* Open a file for reading, or for writing (created, truncated), never following a symbolic link
    at the last step (it could point outside a granted directory). A file descriptor, or -1. */
-static int rt_open_nofollow(const char *p, int write) {
+/* mode: 0 read; 1 write (created, truncated); 2 append (created) */
+static int rt_open_nofollow(const char *p, int mode) {
 #if defined(RT_WIN32)
     DWORD a = GetFileAttributesA(p);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) return -1;
-    HANDLE h = CreateFileA(p, write ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                           write ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    HANDLE h = CreateFileA(p, mode == 2 ? FILE_APPEND_DATA : mode ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           mode ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return -1;
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) { CloseHandle(h); return -1; }
-    if (write && !SetEndOfFile(h)) { CloseHandle(h); return -1; }
-    int fd = _open_osfhandle((intptr_t)h, (write ? _O_WRONLY : _O_RDONLY) | _O_BINARY);
+    if (mode == 1 && !SetEndOfFile(h)) { CloseHandle(h); return -1; }
+    int fd = _open_osfhandle((intptr_t)h, (mode == 2 ? _O_WRONLY | _O_APPEND : mode ? _O_WRONLY : _O_RDONLY) | _O_BINARY);
     if (fd < 0) CloseHandle(h);
     return fd;
 #else
-    return write ? open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666) : open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (mode == 2) return open(p, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0666);
+    return mode ? open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666) : open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 #endif
 }
 static ssize_t rt_fd_read(int fd, void *b, size_t n) {
@@ -518,6 +532,224 @@ static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, c
     return 1;
 }
 static void rt_proc_wait(intptr_t pid) { int st; waitpid((pid_t)pid, &st, 0); }
+#endif
+
+/* ---------------- running programs (M2: `run`) ----------------
+   rt_run: run argv[0] (found on the PATH, no shell) with `in` as its standard input; collect its
+   output and error output. Returns 0 when it can't be started. *status: the exit status, or
+   128 + the signal that stopped it. */
+typedef struct { char *p; int64_t n, cap; } rt_bytes;
+static void rt_bytes_put(rt_bytes *b, const char *p, int64_t n) {
+    if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2 + 256; b->p = realloc(b->p, b->cap); if (!b->p) { fprintf(stderr, "out of memory\n"); exit(1); } }
+    memcpy(b->p + b->n, p, n); b->n += n; b->p[b->n] = 0;
+}
+#if defined(RT_WIN32)
+/* Windows command lines: each argument quoted by the C runtime's rules */
+static void rt_quote_arg(rt_bytes *cmd, const char *a) {
+    if (cmd->n) rt_bytes_put(cmd, " ", 1);
+    if (*a && !strpbrk(a, " \t\n\v\"")) { rt_bytes_put(cmd, a, (int64_t)strlen(a)); return; }
+    rt_bytes_put(cmd, "\"", 1);
+    for (const char *p = a;; p++) {
+        int bs = 0;
+        while (*p == '\\') { p++; bs++; }
+        if (!*p) { for (int i = 0; i < bs * 2; i++) rt_bytes_put(cmd, "\\", 1); break; }
+        if (*p == '"') { for (int i = 0; i < bs * 2 + 1; i++) rt_bytes_put(cmd, "\\", 1); rt_bytes_put(cmd, "\"", 1); }
+        else { for (int i = 0; i < bs; i++) rt_bytes_put(cmd, "\\", 1); rt_bytes_put(cmd, p, 1); }
+    }
+    rt_bytes_put(cmd, "\"", 1);
+}
+typedef struct { HANDLE h; rt_bytes *out; const char *in; int64_t inn; } rt_pipe_job;
+static DWORD WINAPI rt_pipe_reader(LPVOID p) {
+    rt_pipe_job *j = p; char t[65536]; DWORD k;
+    while (ReadFile(j->h, t, sizeof t, &k, NULL) && k > 0) rt_bytes_put(j->out, t, k);
+    return 0;
+}
+static DWORD WINAPI rt_pipe_writer(LPVOID p) {
+    rt_pipe_job *j = p; int64_t off = 0; DWORD k;
+    while (off < j->inn && WriteFile(j->h, j->in + off, (DWORD)(j->inn - off > 65536 ? 65536 : j->inn - off), &k, NULL) && k > 0) off += k;
+    CloseHandle(j->h);
+    return 0;
+}
+static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_bytes *err, int *status) {
+    rt_bytes cmd = {0};
+    for (char **a = argv; *a; a++) rt_quote_arg(&cmd, *a);
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+    HANDLE ir, iw, or_, ow, er, ew;
+    if (!CreatePipe(&ir, &iw, &sa, 0)) { free(cmd.p); return 0; }
+    if (!CreatePipe(&or_, &ow, &sa, 0)) { CloseHandle(ir); CloseHandle(iw); free(cmd.p); return 0; }
+    if (!CreatePipe(&er, &ew, &sa, 0)) { CloseHandle(ir); CloseHandle(iw); CloseHandle(or_); CloseHandle(ow); free(cmd.p); return 0; }
+    SetHandleInformation(iw, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(or_, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(er, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si; memset(&si, 0, sizeof si); si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = ir; si.hStdOutput = ow; si.hStdError = ew;
+    PROCESS_INFORMATION pi;
+    int ok = CreateProcessA(NULL, cmd.p, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    free(cmd.p);
+    CloseHandle(ir); CloseHandle(ow); CloseHandle(ew);
+    if (!ok) { CloseHandle(iw); CloseHandle(or_); CloseHandle(er); return 0; }
+    CloseHandle(pi.hThread);
+    rt_pipe_job jw = { iw, NULL, in, inn }, jo = { or_, out, NULL, 0 }, je = { er, err, NULL, 0 };
+    HANDLE tw = CreateThread(NULL, 0, rt_pipe_writer, &jw, 0, NULL);
+    HANDLE te = CreateThread(NULL, 0, rt_pipe_reader, &je, 0, NULL);
+    rt_pipe_reader(&jo);
+    if (tw) { WaitForSingleObject(tw, INFINITE); CloseHandle(tw); } else CloseHandle(iw);
+    if (te) { WaitForSingleObject(te, INFINITE); CloseHandle(te); }
+    CloseHandle(or_); CloseHandle(er);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
+    *status = (int)code;
+    return 1;
+}
+#elif defined(TRINE_NO_PROCESSES) || defined(__wasi__)
+static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_bytes *err, int *status) {
+    (void)argv; (void)in; (void)inn; (void)out; (void)err; (void)status;
+    return 0;
+}
+#else
+static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_bytes *err, int *status) {
+    int pin[2], pout[2], perr[2], pst[2];
+    if (pipe(pin)) return 0;
+    if (pipe(pout)) { close(pin[0]); close(pin[1]); return 0; }
+    if (pipe(perr)) { close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); return 0; }
+    if (pipe(pst)) { close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); close(perr[0]); close(perr[1]); return 0; }
+    fcntl(pst[1], F_SETFD, FD_CLOEXEC);
+    signal(SIGPIPE, SIG_IGN);
+    fflush(stdout); fflush(stderr);
+    pid_t pid = fork();
+    if (pid < 0) { close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); close(perr[0]); close(perr[1]); close(pst[0]); close(pst[1]); return 0; }
+    if (pid == 0) {
+        dup2(pin[0], 0); dup2(pout[1], 1); dup2(perr[1], 2);
+        close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); close(perr[0]); close(perr[1]); close(pst[0]);
+        signal(SIGPIPE, SIG_DFL);
+        execvp(argv[0], argv);
+        int e = errno; ssize_t w = write(pst[1], &e, sizeof e); (void)w; _exit(127);
+    }
+    close(pin[0]); close(pout[1]); close(perr[1]); close(pst[1]);
+    int e = 0;
+    ssize_t k = read(pst[0], &e, sizeof e);
+    close(pst[0]);
+    if (k == (ssize_t)sizeof e) {
+        close(pin[1]); close(pout[0]); close(perr[0]);
+        int st; waitpid(pid, &st, 0);
+        return 0;
+    }
+    /* write the input and read both outputs together, so neither side can block the other */
+    int64_t off = 0;
+    int fin = pin[1], fo = pout[0], fe = perr[0];
+    if (inn == 0) { close(fin); fin = -1; }
+    else fcntl(fin, F_SETFL, fcntl(fin, F_GETFL) | O_NONBLOCK);
+    char t[65536];
+    while (fin >= 0 || fo >= 0 || fe >= 0) {
+        struct pollfd ps[3]; int np = 0, ii = -1, io = -1, ie = -1;
+        if (fin >= 0) { ps[np].fd = fin; ps[np].events = POLLOUT; ii = np++; }
+        if (fo >= 0) { ps[np].fd = fo; ps[np].events = POLLIN; io = np++; }
+        if (fe >= 0) { ps[np].fd = fe; ps[np].events = POLLIN; ie = np++; }
+        if (poll(ps, np, -1) < 0) { if (errno == EINTR) continue; break; }
+        if (ii >= 0 && ps[ii].revents) {
+            ssize_t w = write(fin, in + off, (size_t)(inn - off > 65536 ? 65536 : inn - off));
+            if (w > 0) off += w;
+            if ((w < 0 && errno != EAGAIN && errno != EINTR) || off >= inn || (ps[ii].revents & (POLLERR | POLLHUP))) { close(fin); fin = -1; }
+        }
+        if (io >= 0 && ps[io].revents) {
+            ssize_t r = read(fo, t, sizeof t);
+            if (r > 0) rt_bytes_put(out, t, r); else if (r == 0 || errno != EINTR) { close(fo); fo = -1; }
+        }
+        if (ie >= 0 && ps[ie].revents) {
+            ssize_t r = read(fe, t, sizeof t);
+            if (r > 0) rt_bytes_put(err, t, r); else if (r == 0 || errno != EINTR) { close(fe); fe = -1; }
+        }
+    }
+    if (fin >= 0) close(fin);
+    if (fo >= 0) close(fo);
+    if (fe >= 0) close(fe);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    *status = WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1;
+    return 1;
+}
+#endif
+
+/* ---------------- TCP connections (M2) ----------------
+   rt_tcp_connect: a connected socket (sends and reads time out after 60 seconds), or -1 with
+   *why = 1 (the host isn't found) or 2 (no connection). */
+#if defined(__wasi__)
+static intptr_t rt_tcp_connect(const char *host, int port, int *why) { (void)host; (void)port; *why = 3; return -1; }
+static int rt_sock_send(intptr_t s, const char *p, int64_t n) { (void)s; (void)p; (void)n; return 0; }
+static int64_t rt_sock_recv(intptr_t s, char *p, int64_t n) { (void)s; (void)p; (void)n; return -1; }
+static void rt_sock_close(intptr_t s) { (void)s; }
+#else
+#if defined(RT_WIN32)
+typedef SOCKET rt_sock_t;
+#define RT_BADSOCK INVALID_SOCKET
+#define rt_closesock closesocket
+#else
+typedef int rt_sock_t;
+#define RT_BADSOCK (-1)
+#define rt_closesock close
+#endif
+static intptr_t rt_tcp_connect(const char *host, int port, int *why) {
+#if defined(RT_WIN32)
+    static int started = 0;
+    if (!started) { WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) { *why = 2; return -1; } started = 1; }
+#else
+    signal(SIGPIPE, SIG_IGN);
+#endif
+    char ps[16]; snprintf(ps, sizeof ps, "%d", port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, ps, &hints, &res) || !res) { *why = 1; return -1; }
+    rt_sock_t s = RT_BADSOCK;
+    for (struct addrinfo *a = res; a; a = a->ai_next) {
+        s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s == RT_BADSOCK) continue;
+        if (connect(s, a->ai_addr, (int)a->ai_addrlen) == 0) break;
+        rt_closesock(s); s = RT_BADSOCK;
+    }
+    freeaddrinfo(res);
+    if (s == RT_BADSOCK) { *why = 2; return -1; }
+#if defined(RT_WIN32)
+    DWORD tmo = 60000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tmo, sizeof tmo);
+#else
+    struct timeval tv = { 60, 0 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#if defined(SO_NOSIGPIPE)
+    int one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+#endif
+    return (intptr_t)s;
+}
+static int rt_sock_send(intptr_t s, const char *p, int64_t n) {
+    int64_t off = 0;
+    while (off < n) {
+        int k = (int)send((rt_sock_t)s, p + off, (int)(n - off > 65536 ? 65536 : n - off), 0);
+        if (k <= 0) return 0;
+        off += k;
+    }
+    return 1;
+}
+static int64_t rt_sock_recv(intptr_t s, char *p, int64_t n) {
+    for (;;) {
+        int k = (int)recv((rt_sock_t)s, p, (int)(n > 65536 ? 65536 : n), 0);
+#if !defined(RT_WIN32)
+        if (k < 0 && errno == EINTR) continue;
+#endif
+        return k;
+    }
+}
+static void rt_sock_close(intptr_t s) {
+#if defined(RT_WIN32)
+    shutdown((rt_sock_t)s, SD_BOTH);
+#else
+    shutdown((rt_sock_t)s, SHUT_RDWR);
+#endif
+    rt_closesock((rt_sock_t)s);
+}
 #endif
 
 /* ---------------- process start ---------------- */

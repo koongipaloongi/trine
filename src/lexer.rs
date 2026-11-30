@@ -24,7 +24,7 @@ pub enum Tok {
     Fn, Let, Var, If, Elif, Else, While, For, In, Return, Break, Continue, Match, Type, True, False, And, Or, Not, Trait, Impl, Where,
     // symbols
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Arrow, FatArrow, Assign,
-    EqEq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent, Pipe, Underscore, Question, Dot,
+    EqEq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent, Pipe, Underscore, Question, Coalesce, Dot,
     Newline, Indent, Dedent, Eof,
 }
 
@@ -140,6 +140,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                         lit.push(match chars[i + 1] {
                             'n' => '\n',
                             't' => '\t',
+                            'r' => '\r',
                             '"' => '"',
                             '\\' => '\\',
                             other => return Err(Error::new(Span { line: line_no, col: i as u32 + 2 }, format!("unknown escape \\{}", other))),
@@ -263,6 +264,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                         s.push(match chars[i] {
                             'n' => '\n',
                             't' => '\t',
+                            'r' => '\r',
                             '"' => '"',
                             '\\' => '\\',
                             other => {
@@ -286,6 +288,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 ('!', Some('=')) => (Tok::Ne, 2),
                 ('<', Some('=')) => (Tok::Le, 2),
                 ('>', Some('=')) => (Tok::Ge, 2),
+                ('?', Some('?')) => (Tok::Coalesce, 2),
                 ('(', _) => (Tok::LParen, 1),
                 (')', _) => (Tok::RParen, 1),
                 ('[', _) => (Tok::LBracket, 1),

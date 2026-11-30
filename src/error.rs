@@ -25,6 +25,9 @@ impl Error {
     /// Render like:  path:3:9: type error: ...  followed by the source line and a caret.
     /// With `--json`: one JSON object per line, with a stable code and fixes (see fixes.rs).
     pub fn render(&self, path: &str, src: &str) -> String {
+        if self.msg.starts_with(crate::interp::EXIT) {
+            return self.msg.clone();
+        }
         // an error in an imported module: that module's file and source (see modules.rs)
         if let Some((mpath, msrc, line)) = crate::modules::locate(self.span.line) {
             let mut e = self.clone();

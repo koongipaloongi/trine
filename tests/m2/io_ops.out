@@ -1,0 +1,12 @@
+Ok(["first", "second", "third"])
+Some("first") <lines notes.txt>
+["second", "third"] None
+Err("'missing.txt' doesn't exist") Err("'../x' is outside the directory") Err("can't write 'notes.txt': the directory is read-only")
+["A", "B"]
+Ok((7, "out", "err"))
+Ok((0, "LOUD\n", ""))
+Err("no permission to run 'ls' (run with --allow-run=ls)") Err("run needs a program to run")
+Ok(Some("hello"))
+Ok(Some("echo ping")) Ok("bye\n")
+Err("the connection to localhost:TCP_PORT is closed") Err("port 0 is out of range (1 to 65535)") Err("no permission to connect to example.com:80 (run with --allow-net=example.com)")
+Err("'localhost/x' is not an http:// or https:// URL") Err("'get' is not an HTTP method (GET, POST, ...)")

@@ -26,8 +26,9 @@ narrower integer storage (27b).
    slicing + find/replace/lower/upper, list slicing + sort/sort_by/reverse, enumerate/zip, math,
    comprehensions, `+=`, nested index assignment, repetition, list folds; docs/TOUR.md's 16
    first-hour programs are tested on every engine.
-2. **M2 Stdlib + I/O** (with M5): JSON, file append/streams, stdin lines, processes and network
-   (TCP, HTTP client) as capabilities, time formatting.
+2. **M2 Stdlib + I/O (done 2026-11-30):** JSON, time, file append/line streams, stdin lines
+   (library written in Trine, `src/std/`), processes and TCP/HTTP as capabilities
+   (`--allow-run`, `--allow-net`), `eprint`/`exit`, `??`; examples in `examples/tools/`.
 3. **M5 Performance:** bench/v1 in the regression gate, field access into flat lists (wide
    records), nbody within 2× C, VM overheads (P2b), benchmark page from one command.
 4. **M3 Packages:** store per module (18c), tools across modules (18d), git deps pinned by

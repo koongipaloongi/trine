@@ -106,6 +106,8 @@ fn escape_char(c: Str) -> Option[Str]:
     Some("\n")
   elif c == "t":
     Some("\t")
+  elif c == "r":
+    Some(chr(13))
   elif c == "\"":
     Some("\"")
   elif c == "\\":
@@ -294,7 +296,7 @@ fn lex_word(cs: List[Str], start: Int, ln: Int) -> Lexed:
 fn lex_symbol(cs: List[Str], i: Int, ln: Int) -> Result[Lexed, Str]:
   let c = cs[i]
   let two = if i + 1 < len(cs): c + cs[i + 1] else: c
-  let twos = {"->": "Arrow", "=>": "FatArrow", "==": "EqEq", "!=": "Ne", "<=": "Le", ">=": "Ge"}
+  let twos = {"->": "Arrow", "=>": "FatArrow", "==": "EqEq", "!=": "Ne", "<=": "Le", ">=": "Ge", "??": "Coalesce"}
   let ones = {"(": "LParen", ")": "RParen", "[": "LBracket", "{": "LBrace", "}": "RBrace", "]": "RBracket", ",": "Comma", ":": "Colon", "=": "Assign", "<": "Lt", ">": "Gt", "+": "Plus", "-": "Minus", "*": "Star", "/": "Slash", "%": "Percent", "|": "Pipe", ".": "Dot", "?": "Question"}
   let p = pos(ln, i + 1)
   match get(twos, two):

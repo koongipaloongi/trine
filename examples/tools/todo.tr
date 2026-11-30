@@ -1,0 +1,99 @@
+# A command-line tool (M2): a to-do list kept as JSON in a directory you grant.
+#
+#   trine run examples/tools/todo.tr --allow-write=notes -- --dir=notes add "buy milk"
+#   trine run examples/tools/todo.tr --allow-write=notes -- --dir=notes list
+#   trine run examples/tools/todo.tr --allow-write=notes -- --dir=notes done 1
+#   trine run examples/tools/todo.tr --allow-read=notes -- --dir=notes list --json
+#
+# Usage mistakes go to standard error with exit status 2; other failures exit with 1.
+
+type Todo = Todo(text: Str, done: Bool, added: Float)
+
+fn usage() -> Str:
+  "usage: todo [--dir=DIR] (add TEXT... | list [--json] | done N | clear)"
+
+fn fail(status: Int, msg: Str):
+  eprint(msg)
+  exit(status)
+
+fn load(d: Dir) -> Result[List[Todo], Str]:
+  match list_dir(d):
+    Err(e) => return Err(e)
+    Ok(names) => if not ("todos.json" in names): return Ok([])
+  let j = parse_json(read_file(d, "todos.json")?)?
+  match json_list(j):
+    None => Err("todos.json should hold a list")
+    Some(items) =>
+      var out = []
+      for item in items:
+        let text = match json_get(item, "text"):
+          Some(JStr(t)) => t
+          _ => return Err("every to-do needs a \"text\"")
+        let done = json_get(item, "done") == Some(JBool(true))
+        let added = match json_get(item, "added"):
+          Some(JNum(t)) => t
+          _ => 0.0
+        out = push(out, Todo(text: text, done: done, added: added))
+      Ok(out)
+
+fn to_json_value(todos: List[Todo]) -> Json:
+  JArr([JObj({"text": JStr(t.text), "done": JBool(t.done), "added": JNum(t.added)}) for t in todos])
+
+fn save(d: Dir, todos: List[Todo]) -> Result[Unit, Str]:
+  write_file(d, "todos.json", to_json_pretty(to_json_value(todos)) + "\n")
+
+fn show(todos: List[Todo]):
+  if len(todos) == 0:
+    print("nothing to do")
+    return
+  for (i, t) in enumerate(todos):
+    let mark = if t.done: "x" else: " "
+    print(f"{i + 1:>3}. [{mark}] {t.text}")
+  let left = len([t for t in todos if not t.done])
+  print(f"{left} of {len(todos)} left")
+
+fn main(sys):
+  var dir_name = "."
+  var words = []
+  var json = false
+  for a in args(sys):
+    if starts_with(a, "--dir="):
+      dir_name = a[6:]
+    elif a == "--json":
+      json = true
+    elif starts_with(a, "--"):
+      fail(2, f"unknown option {a}\n{usage()}")
+    else:
+      words = push(words, a)
+  if len(words) == 0: fail(2, usage())
+  let d = match dir(sys, dir_name):
+    Ok(d) => d
+    Err(e) => fail(1, f"todo: {e}")
+  var todos = match load(d):
+    Ok(ts) => ts
+    Err(e) => fail(1, f"todo: {e}")
+  let command = words[0]
+  let rest = words[1:]
+  if command == "list":
+    if json: print(to_json_pretty(to_json_value(todos))) else: show(todos)
+    return
+  if command == "add":
+    if len(rest) == 0: fail(2, "add what?\n" + usage())
+    todos = push(todos, Todo(text: join(rest, " "), done: false, added: now(sys)))
+    print(f"added #{len(todos)}: {join(rest, " ")}")
+  elif command == "done":
+    let n = match parse_int(if len(rest) == 1: rest[0] else: ""):
+      Some(n) => n
+      None => fail(2, "done needs one number\n" + usage())
+    if n < 1 or n > len(todos): fail(1, f"todo: there is no #{n}")
+    todos[n - 1] = todos[n - 1].with(done: true)
+    print(f"done: {todos[n - 1].text}")
+  elif command == "clear":
+    let before = len(todos)
+    todos = [t for t in todos if not t.done]
+    print(f"cleared {before - len(todos)}")
+  else:
+    fail(2, f"unknown command '{command}'\n{usage()}")
+  match save(d, todos):
+    Ok(()) => ()
+    Err(e) => fail(1, f"todo: {e}")

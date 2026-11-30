@@ -60,6 +60,17 @@ pub fn load(path: &str) -> Result<(String, Program), String> {
     load_src(path, src)
 }
 
+/// A library group's source (`<library>/json.tr`), numbered like a module so that positions in
+/// it render with its own text; registered once per load.
+pub fn register_library(path: &str, src: &str) -> u32 {
+    let mut m = MODULES.lock().unwrap();
+    if let Some(i) = m.iter().position(|(p, _)| p == path) {
+        return i as u32 + 1;
+    }
+    m.push((path.to_string(), src.to_string()));
+    m.len() as u32
+}
+
 /// Forget the modules of earlier loads (a long-running process, like the language server, loads
 /// the same files again and again; module numbers must start from 1 each time).
 pub fn reset() {

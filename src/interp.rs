@@ -79,20 +79,18 @@ pub struct Stats {
 }
 
 thread_local! {
-    static STATS: Cell<Stats> = Cell::new(Stats::default());
+    static STATS: RefCell<Stats> = RefCell::new(Stats::default());
     static OUTPUT: RefCell<Option<String>> = RefCell::new(None);
 }
 
+/// (in place: copying the whole `Stats` in and out of a `Cell` on every count cost the VM ~10%)
+#[inline]
 pub fn bump(f: impl Fn(&mut Stats)) {
-    STATS.with(|s| {
-        let mut v = s.get();
-        f(&mut v);
-        s.set(v);
-    });
+    STATS.with(|s| f(&mut s.borrow_mut()));
 }
 
 pub fn stats() -> Stats {
-    STATS.with(|s| s.get())
+    STATS.with(|s| *s.borrow())
 }
 
 thread_local! {
@@ -1530,5 +1528,5 @@ fn binop(op: BinOp, l: Value, r: Value, sp: Span) -> R<Value> {
 }
 
 pub fn reset_stats() {
-    STATS.with(|s| s.set(Stats::default()));
+    STATS.with(|s| *s.borrow_mut() = Stats::default());
 }

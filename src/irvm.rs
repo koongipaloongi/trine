@@ -18,6 +18,11 @@ pub struct Vm<'a> {
     depth: usize,
     /// per function: its alias slots (borrowed parameters and borrowed locals)
     alias_slots: Vec<Vec<usize>>,
+    /// per function: frames of returned calls (all slots empty again), kept for the next call
+    /// to that function, so a call neither allocates nor clears a frame
+    pool: Vec<Vec<Vec<Option<Value>>>>,
+    /// per function, per slot: a reuse token (`reuse.*`)
+    reuse_slots: Vec<Vec<bool>>,
 }
 
 enum Flow {
@@ -209,7 +214,8 @@ impl<'a> Vm<'a> {
         }
         let alias_slots = p.fns.iter().map(|f| (0..f.n_slots as usize).filter(|&s| (s < f.n_params && f.borrowed[s]) || f.borrowed_slots[s]).collect()).collect();
         OUTER.with(|o| o.borrow_mut().clear());
-        Vm { p, naive, depth: 0, alias_slots }
+        let reuse_slots = p.fns.iter().map(|f| f.slot_names.iter().map(|n| n.starts_with("reuse.")).collect()).collect();
+        Vm { p, naive, depth: 0, alias_slots, pool: vec![Vec::new(); p.fns.len()], reuse_slots }
     }
 
     pub fn run_main(&mut self) -> VR<()> {
@@ -268,6 +274,9 @@ impl<'a> Vm<'a> {
 
     /// Before a call: this frame's aliases stay alive (and unchanged) until the call returns.
     fn push_outer(&self, frame: &[Option<Value>], fi: usize) -> usize {
+        if self.alias_slots[fi].is_empty() {
+            return usize::MAX; // nothing to record (most frames): no thread-local access
+        }
         OUTER.with(|o| {
             let mut o = o.borrow_mut();
             let mark = o.len();
@@ -283,10 +292,29 @@ impl<'a> Vm<'a> {
     }
 
     fn pop_outer(mark: usize) {
-        OUTER.with(|o| o.borrow_mut().truncate(mark));
+        if mark != usize::MAX {
+            OUTER.with(|o| o.borrow_mut().truncate(mark));
+        }
+    }
+
+    /// A frame for function `fi`, all slots empty, from the pool when one is there
+    fn new_frame(&mut self, fi: usize) -> Vec<Option<Value>> {
+        match self.pool[fi].pop() {
+            Some(fr) => fr,
+            None => vec![None; self.p.fns[fi].n_slots as usize],
+        }
     }
 
     fn call(&mut self, fi: usize, args: Vec<Value>, sp: Span) -> VR<Value> {
+        let mut frame = self.new_frame(fi);
+        for (i, a) in args.into_iter().enumerate() {
+            frame[i] = Some(a);
+        }
+        self.call_frame(fi, frame, sp)
+    }
+
+    /// Run function `fi` in `frame` (its arguments already in the first slots)
+    fn call_frame(&mut self, fi: usize, mut frame: Vec<Option<Value>>, sp: Span) -> VR<Value> {
         self.depth += 1;
         if self.depth > 20_000 {
             return Err(rt(sp, "stack overflow: recursion is too deep"));
@@ -297,10 +325,6 @@ impl<'a> Vm<'a> {
         }
         let p = self.p;
         let f = &p.fns[fi];
-        let mut frame: Vec<Option<Value>> = vec![None; f.n_slots as usize];
-        for (i, a) in args.into_iter().enumerate() {
-            frame[i] = Some(a);
-        }
         let flow = self.exec(&f.body, &mut frame, fi)?;
         let ret = match flow {
             Flow::Return(v) => v,
@@ -311,7 +335,7 @@ impl<'a> Vm<'a> {
                 if (s < f.n_params && f.borrowed[s]) || f.borrowed_slots[s] {
                     continue; // lent to us; the owner releases it
                 }
-                if f.slot_names[s].starts_with("reuse.") {
+                if self.reuse_slots[fi][s] {
                     count_drop(&v); // an unused reuse token is a plain free
                     continue;
                 }
@@ -325,23 +349,14 @@ impl<'a> Vm<'a> {
             }
         }
         self.depth -= 1;
+        // (every slot was taken above: the frame is empty again)
+        self.pool[fi].push(frame);
         Ok(ret)
     }
 
     fn call_value(&mut self, fv: Value, args: Vec<Value>, sp: Span) -> VR<Value> {
         match fv {
-            Value::IrClosure(c) => {
-                let callee = &self.p.fns[c.func];
-                let mut all = Vec::with_capacity(c.env.len() + args.len());
-                for (k, ev) in c.env.iter().enumerate() {
-                    if !callee.borrowed[k] {
-                        count_dup(ev);
-                    }
-                    all.push(ev.clone());
-                }
-                all.extend(args);
-                self.call(c.func, all, sp)
-            }
+            Value::IrClosure(c) => self.call_closure(&c, args, sp),
             Value::Func(name) => {
                 let fi = self.p.index[name.as_ref()];
                 let borrowed = self.p.fns[fi].borrowed.clone();
@@ -362,6 +377,24 @@ impl<'a> Vm<'a> {
             }
             other => Err(rt(sp, format!("{} is not a function", other.repr()))),
         }
+    }
+
+    /// A closure's captured values, then the arguments, straight into the callee's frame
+    fn call_closure(&mut self, c: &Rc<IrClosure>, args: impl IntoIterator<Item = Value>, sp: Span) -> VR<Value> {
+        let p = self.p;
+        let callee = &p.fns[c.func];
+        let mut fr = self.new_frame(c.func);
+        let n = c.env.len();
+        for (k, ev) in c.env.iter().enumerate() {
+            if !callee.borrowed[k] {
+                count_dup(ev);
+            }
+            fr[k] = Some(ev.clone());
+        }
+        for (k, a) in args.into_iter().enumerate() {
+            fr[n + k] = Some(a);
+        }
+        self.call_frame(c.func, fr, sp)
     }
 
     /// grid / sum: builtins that call back into the program.
@@ -403,7 +436,10 @@ impl<'a> Vm<'a> {
             ("sum", [Value::Int(k), init, f]) => {
                 let mut acc = init.clone();
                 for t in 0..*k {
-                    let v = self.call_value(f.clone(), vec![Value::Int(t)], sp)?;
+                    let v = match f {
+                        Value::IrClosure(c) => self.call_closure(c, [Value::Int(t)], sp)?,
+                        _ => self.call_value(f.clone(), vec![Value::Int(t)], sp)?,
+                    };
                     acc = binop_value(crate::ast::BinOp::Add, acc, v, sp)?;
                 }
                 Ok(acc)
@@ -433,6 +469,36 @@ impl<'a> Vm<'a> {
                     self.write(frame, *dst, v, fi)?;
                 }
                 Op::Bin { dst, op, a, b, sp, checked } => {
+                    // Int with Int, the common case: no reference counts to keep, no dispatch
+                    if let (Some(Value::Int(p)), Some(Value::Int(q))) = (&frame[a.slot as usize], &frame[b.slot as usize]) {
+                        use crate::ast::BinOp as B;
+                        let (p, q) = (*p, *q);
+                        let fast = match op {
+                            B::Add => p.checked_add(q).map(Value::Int),
+                            B::Sub => p.checked_sub(q).map(Value::Int),
+                            B::Mul => p.checked_mul(q).map(Value::Int),
+                            B::Lt => Some(Value::Bool(p < q)),
+                            B::Le => Some(Value::Bool(p <= q)),
+                            B::Gt => Some(Value::Bool(p > q)),
+                            B::Ge => Some(Value::Bool(p >= q)),
+                            B::Eq => Some(Value::Bool(p == q)),
+                            B::Ne => Some(Value::Bool(p != q)),
+                            _ => None,
+                        };
+                        if let Some(v) = fast {
+                            if !*checked {
+                                bump(|s| s.overflow_elided += 1); // (counted as the general path counts it)
+                            }
+                            if a.mode == Mode::Move {
+                                frame[a.slot as usize] = None;
+                            }
+                            if b.mode == Mode::Move {
+                                frame[b.slot as usize] = None;
+                            }
+                            self.write(frame, *dst, v, fi)?;
+                            continue;
+                        }
+                    }
                     let x = self.read(frame, a, fi)?;
                     let y = self.read(frame, b, fi)?;
                     if !*checked {
@@ -502,12 +568,13 @@ impl<'a> Vm<'a> {
                     self.write(frame, *dst, Value::Ctor(name.clone(), Rc::new(v)), fi)?;
                 }
                 Op::Call { dst, func, args, sp } => {
-                    let mut av = Vec::with_capacity(args.len());
-                    for a in args {
-                        av.push(self.read(frame, a, fi)?);
+                    // the arguments go straight into the callee's frame
+                    let mut fr = self.new_frame(*func);
+                    for (i, a) in args.iter().enumerate() {
+                        fr[i] = Some(self.read(frame, a, fi)?);
                     }
                     let mark = self.push_outer(frame, fi);
-                    let v = self.call(*func, av, *sp);
+                    let v = self.call_frame(*func, fr, *sp);
                     Self::pop_outer(mark);
                     self.write(frame, *dst, v?, fi)?;
                 }
@@ -650,7 +717,6 @@ impl<'a> Vm<'a> {
                         Value::Int(i) => i,
                         _ => return Err(rt(*sp, "index must be an Int")),
                     };
-                    let name = self.slot_name(fi, *list);
                     count_check(*checked);
                     match frame[*list as usize].as_mut() {
                         Some(Value::List(rc)) => {
@@ -669,7 +735,7 @@ impl<'a> Vm<'a> {
                             count_drop(&old);
                         }
                         Some(_) => return Err(rt(*sp, "not a list")),
-                        None => return Err(bug(format!("assignment into moved slot {}", name))),
+                        None => return Err(bug(format!("assignment into moved slot {}", self.slot_name(fi, *list)))),
                     }
                 }
                 Op::Closure { dst, func, caps, lent } => {
@@ -714,9 +780,19 @@ impl<'a> Vm<'a> {
                 Op::Continue => return Ok(Flow::Continue),
                 Op::Match { scrut, arms, sp } => {
                     // Is the scrutinee uniquely owned right now (before we take a borrow of it)?
-                    self.set_aliases(frame, fi);
-                    let unique = frame[scrut.slot as usize].as_ref().map_or(false, |x| counted(x) && rc_native(x) == 1);
-                    clear_aliases();
+                    // (only asked when some arm could use it: drop specialization below)
+                    let may_specialize = self.p.drop_specialization
+                        && scrut.mode == crate::ir::Mode::Bor
+                        && arms.iter().any(|(pat, body)| {
+                            matches!(pat, Pat::Ctor(_, subs) if !subs.is_empty())
+                                && body.iter().take_while(|o| matches!(o, Op::Drop { .. } | Op::DropReuse { .. })).any(|o| matches!(o, Op::Drop { slot } | Op::DropReuse { slot, .. } if *slot == scrut.slot))
+                        });
+                    let unique = may_specialize && {
+                        self.set_aliases(frame, fi);
+                        let u = frame[scrut.slot as usize].as_ref().map_or(false, |x| counted(x) && rc_native(x) == 1);
+                        clear_aliases();
+                        u
+                    };
                     let v = self.read(frame, scrut, fi)?;
                     let mut chosen = None;
                     for (k, (pat, _)) in arms.iter().enumerate() {

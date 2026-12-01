@@ -5,9 +5,10 @@
 Python-like syntax, full type inference, mutable value semantics, exhaustive matching, checked
 arithmetic, a content-addressed store, Perceus reference counting with borrowing and in-place reuse,
 verified bounds-check elimination, and a native backend with type-directed unboxing. Natively
-compiled Trine is **about Rust's time and 1.1–1.2× C's** (geometric mean over 7 benchmarks, from 0.3× to
-2.8× of Rust; this machine's timings vary run to run) and **about 20× faster than CPython**, with integer overflow still checked wherever the
-verifier can't prove it impossible (`docs/BENCHMARKS.md`).
+compiled Trine takes <!-- n:speed -->X<!-- /n -->, with integer overflow still checked wherever
+the verifier can't prove it impossible ([benchmarks](docs/BENCHMARKS.md), with their method).
+Every figure in this README comes from one command, `python3 tools/benchmarks.py` (last run:
+<!-- n:machine -->X<!-- /n -->).
 
 ## Try it
 
@@ -25,17 +26,16 @@ cargo build --release
 cargo test
 ```
 
-**Bet 1 result** ([docs/BET1.md](docs/BET1.md)): Perceus + borrow inference removes 100% of refcount
-overhead on 6 of 7 golden programs and 92.6% on the seventh, with byte-identical output and zero
-ownership bugs.
+**Bet 1 result** ([docs/BET1.md](docs/BET1.md)): <!-- n:bet1 -->X<!-- /n -->, with byte-identical
+output and zero ownership bugs.
 
-**Bet 2 result** ([docs/BET2.md](docs/BET2.md)): 99.97% of run-time bounds checks erased with no
-annotations; every proof independently confirmed by Z3.
+**Bet 2 result** ([docs/BET2.md](docs/BET2.md)): <!-- n:bet2 -->X<!-- /n --> with no annotations;
+every proof independently confirmed by Z3.
 
 **Bet 3 result** ([docs/BET3.md](docs/BET3.md)): write a kernel once as plain math (`grid`/`sum`),
 make it fast in a separate `.sched` file (layout, loop order, tiling, vectorization) that cannot
-change results. Matmul n=512: 3.75 s → 0.079 s with a two-line schedule (naive Rust: 0.18 s);
-1,500+ fuzzed shape×schedule trials byte-identical to the interpreter.
+change results. <!-- n:bet3 -->X<!-- /n -->; fuzzed shape×schedule trials are byte-identical to
+the interpreter.
 
 **Maps and sets** ([docs/COLLECTIONS.md](docs/COLLECTIONS.md)): `{k: v}`, `m[k] = v`, `get`, `in`,
 `set`/`add`/`remove`, insertion-ordered; values that update in place when unique.
@@ -55,21 +55,20 @@ you didn't write, what backs each guarantee, and what isn't covered yet.
 **For tools and AI agents** ([docs/AGENTS.md](docs/AGENTS.md)): `--json` gives every error a
 stable code and machine-applicable fixes; `trine fix --apply` applies them; `trine repl`, `trine fmt`, `trine lint`
 and `trine doc` format, check and document code; the one-page
-language card ([docs/CARD.md](docs/CARD.md)) teaches the language in ~2k tokens, and the tests
+language card ([docs/CARD.md](docs/CARD.md)) teaches the language in <!-- n:card -->X<!-- /n -->, and the tests
 run every example in it.
 
 **Text** ([docs/TEXT.md](docs/TEXT.md)): `parse_int`/`parse_float` return Options (bad input is a
 value, not a crash), plus `trim`, `starts_with`/`ends_with`, `format_float`. A small-object pool
-makes allocation-heavy code fast: the binary-trees benchmark beats C.
+makes allocation-heavy code fast (see the binary-trees benchmark).
 
 **Fast `run`** ([docs/RUN.md](docs/RUN.md)): `trine run` uses a cached native build when the
-program ran before (7 ms for `json.tr`), otherwise interprets immediately and switches to native
-mid-run once a background build lands (first run of `fib(35)`: 0.24 s instead of 19 s).
+program ran before <!-- n:run -->X<!-- /n -->. The VM itself: <!-- n:vm -->X<!-- /n -->.
 
-**Benchmarks v1** ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)): 7 programs in Trine, C, Rust and
-Python with identical output: Trine is 1.1–1.2× C's time and about Rust's (geometric mean over runs), ~20× faster
-than Python, with overflow and bounds safety kept. The gaps (records, strings) are published with
-their causes.
+**Benchmarks** ([docs/BENCHMARKS.md](docs/BENCHMARKS.md), also as a page:
+[docs/benchmarks.html](docs/benchmarks.html)): the same programs in Trine, C, Rust and Python
+with identical output: <!-- n:v1 -->X<!-- /n -->, with overflow and bounds safety kept. The gaps are
+published with their causes, and the method with the numbers.
 
 **Bet 4 result** ([docs/BET4.md](docs/BET4.md)): the content-addressed store lives in `.trine/`,
 ignores itself, and is a pure cache: git status/diff/merge/clone never see it. It adds
@@ -131,7 +130,7 @@ fn main():
 | `src/perceus.rs` | dup/drop insertion: naive, Perceus (liveness), borrow inference, borrowed binders |
 | `src/irvm.rs` | IR VM: counts dups/drops/frees, detects use-after-move, double drop, leaks |
 | `src/bounds.rs` | Bet 2: inferred refinements, symbolic execution, Houdini loop invariants, Fourier–Motzkin prover |
-| `src/fuzz.rs` | Differential fuzzer (6 engines must agree) + syntax-mutation fuzzer |
+| `src/fuzz.rs` | Differential fuzzer (every engine must agree) + syntax-mutation fuzzer |
 | `tools/bench.py` | Performance baseline and regression check (`docs/PERF.md`) |
 | `tools/z3_check.py` | Cross-checks every bounds proof with Z3 |
 | `src/cgen.rs`, `runtime/trine_rt.h` | Native backend: ownership IR → C → machine code (`trine build`) |

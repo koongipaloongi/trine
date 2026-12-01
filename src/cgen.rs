@@ -907,6 +907,10 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
     if COUNT_STEPS.load(std::sync::atomic::Ordering::Relaxed) {
         c.push_str("#define TRINE_COUNT_STEPS 1\n");
     }
+    // no tasks: no object is ever shared between threads (see RC_OF in the runtime)
+    if !["spawn", "par_map"].iter().any(|n| crate::types::mentions(prog, n)) {
+        c.push_str("#define TRINE_ONE_THREAD 1\n");
+    }
     c.push_str("#include \"trine_rt.h\"\n\n");
     // all-Float records as C structs (45a), with their boxing and unboxing
     for (i, (ctor, n)) in ir.float_recs.iter().enumerate() {
@@ -920,19 +924,26 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
         let eqs: Vec<String> = (0..*n).map(|k| format!("a.f[{k}] == b.f[{k}]")).collect();
         let _ = writeln!(c, "static inline int eq_TR{i}(TR{i} a, TR{i} b) {{ return {}; }}", eqs.join(" && "));
         let fills: String = (0..*n).map(|k| format!("c->f[{k}] = mk_float(r.f[{k}]); ")).collect();
+        // element copies field by field, not `memcpy`: the C compiler then keeps the fields in
+        // registers and drops the copies of fields nobody reads or that didn't change (a
+        // `memcpy` of a 7-field record stayed a library call)
+        let load: String = (0..*n).map(|k| format!("r.f[{k}] = p[{k}]; ")).collect();
+        let store: String = (0..*n).map(|k| format!("p[{k}] = r.f[{k}]; ")).collect();
         let _ = writeln!(
             c,
-            "static inline __attribute__((always_inline)) void set_index_TR{i}(V *slot, int64_t i, TR{i} r, int checked, int line, int col) {{ if (IS_OBJ(*slot, K_LIST)) {{ List *l = AS_LIST(*slot); if (RC_OF(&l->h) == 1 && (!checked || (i >= 0 && i < l->len))) {{ VERIFY_ERASED(checked, i, l->len, line, col) if (l->st == ST_R0 + {i}) {{ memcpy(LF(l) + i * {n}, r.f, sizeof r.f); return; }} if (l->st == ST_V) {{ V *e = &LV(l)[i]; if (IS_OBJ(*e, K_CTOR) && RC_OF(&AS_CTOR(*e)->h) == 1 && AS_CTOR(*e)->ctor == {id} && AS_CTOR(*e)->n == {n}) {{ Ctor *c = AS_CTOR(*e); {fills}return; }} }} }} }} rt_set_index(slot, i, box_TR{i}(r), checked, line, col); }}"
+            "static __attribute__((noinline, cold)) void set_index_slow_TR{i}(V *slot, int64_t i, TR{i} r, int checked, int line, int col) {{ if (IS_OBJ(*slot, K_LIST)) {{ List *l = AS_LIST(*slot); if (RC_OF(&l->h) == 1 && (!checked || (i >= 0 && i < l->len)) && l->st == ST_V) {{ V *e = &LV(l)[i]; if (IS_OBJ(*e, K_CTOR) && RC_OF(&AS_CTOR(*e)->h) == 1 && AS_CTOR(*e)->ctor == {id} && AS_CTOR(*e)->n == {n}) {{ Ctor *c = AS_CTOR(*e); {fills}return; }} }} }} rt_set_index(slot, i, box_TR{i}(r), checked, line, col); }}\n\
+static inline __attribute__((always_inline)) void set_index_TR{i}(V *slot, int64_t i, TR{i} r, int checked, int line, int col) {{ if (__builtin_expect(IS_OBJ(*slot, K_LIST), 1)) {{ List *l = AS_LIST(*slot); if (__builtin_expect(RC_OF(&l->h) == 1 && l->st == ST_R0 + {i} && (!checked || (i >= 0 && i < l->len)), 1)) {{ VERIFY_ERASED(checked, i, l->len, line, col) double *p = LF(l) + i * {n}; {store}return; }} }} set_index_slow_TR{i}(slot, i, r, checked, line, col); }}"
         );
         // 45b: lists of them store the fields flat
         let _ = writeln!(c, "static inline V mk_list_TR{i}(const TR{i} *xs, int64_t n) {{ List *l = list_new(n); l->st = ST_R0 + {i}; list_grow(l, n); memcpy(LF(l), xs, sizeof(TR{i}) * n); l->len = n; return mk_obj(l); }}");
         let _ = writeln!(
             c,
-            "static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i, int checked, int line, int col) {{ if (IS_OBJ(base, K_LIST)) {{ List *l = AS_LIST(base); if (checked && (i < 0 || i >= l->len)) bounds_fail(i, l->len, line, col); VERIFY_ERASED(checked, i, l->len, line, col) if (l->st == ST_R0 + {i}) {{ TR{i} r; memcpy(r.f, LF(l) + i * {n}, sizeof r.f); return r; }} }} return unbox_TR{i}(rt_index(base, i, checked, line, col)); }}"
+            "static __attribute__((noinline, cold)) TR{i} index_slow_TR{i}(V base, int64_t i, int checked, int line, int col) {{ return unbox_TR{i}(rt_index(base, i, checked, line, col)); }}\n\
+static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i, int checked, int line, int col) {{ if (__builtin_expect(IS_OBJ(base, K_LIST), 1)) {{ List *l = AS_LIST(base); if (__builtin_expect(l->st == ST_R0 + {i} && (!checked || (i >= 0 && i < l->len)), 1)) {{ VERIFY_ERASED(checked, i, l->len, line, col) TR{i} r; const double *p = LF(l) + i * {n}; {load}return r; }} }} return index_slow_TR{i}(base, i, checked, line, col); }}"
         );
         let _ = writeln!(
             c,
-            "static inline V push_TR{i}(V list, TR{i} r, int line, int col) {{ if (IS_OBJ(list, K_LIST)) {{ List *l = AS_LIST(list); if (l->st == ST_R0 + {i} || (l->st == ST_EMPTY && l->len == 0)) {{ if (RC_OF(&l->h) != 1) {{ List *c = list_clone(l); drop(list); list = mk_obj(c); l = c; }} if (l->st == ST_EMPTY) {{ if (l->cap) {{ buf_free(l->d, l->dcls); l->d = NULL; l->dcls = 0; l->cap = 0; }} l->st = ST_R0 + {i}; }} list_grow(l, l->len + 1); memcpy(LF(l) + l->len * {n}, r.f, sizeof r.f); l->len++; return list; }} }} return rt_push(list, box_TR{i}(r), line, col); }}"
+            "static inline V push_TR{i}(V list, TR{i} r, int line, int col) {{ if (IS_OBJ(list, K_LIST)) {{ List *l = AS_LIST(list); if (l->st == ST_R0 + {i} || (l->st == ST_EMPTY && l->len == 0)) {{ if (RC_OF(&l->h) != 1) {{ List *c = list_clone(l); drop(list); list = mk_obj(c); l = c; }} if (l->st == ST_EMPTY) {{ if (l->cap) {{ buf_free(l->d, l->dcls); l->d = NULL; l->dcls = 0; l->cap = 0; }} l->st = ST_R0 + {i}; }} list_grow(l, l->len + 1); {{ double *p = LF(l) + l->len * {n}; {store}}} l->len++; return list; }} }} return rt_push(list, box_TR{i}(r), line, col); }}"
         );
     }
     for i in 0..g.lits.len() {

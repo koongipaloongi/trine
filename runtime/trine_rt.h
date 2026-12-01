@@ -230,18 +230,26 @@ static void rt_task_release(Obj *o);
 /* (The count is read with a relaxed atomic load: another thread may be changing a shared
    object's count at that moment. It costs nothing on x86 and arm64, and an object that isn't
    shared is only ever touched by one thread.) */
+/* A program with no tasks (no `spawn`, no `par_map`: the compiler then defines TRINE_ONE_THREAD)
+   never shares an object between threads, so a plain read is exact, and it leaves the C compiler
+   free to keep list storage and counts in registers across a loop (an atomic load, even a
+   relaxed one, stops it: nbody 91 -> 36 ms). */
+#if defined(TRINE_ONE_THREAD)
+#define RC_OF(o) ((o)->rc)
+#else
 #define RC_OF(o) __atomic_load_n(&(o)->rc, __ATOMIC_RELAXED)
+#endif
 static inline void dup(V v) {
     if (v.tag != T_OBJ) return;
     Obj *o = v.u.o;
-    int64_t rc = __atomic_load_n(&o->rc, __ATOMIC_RELAXED);
+    int64_t rc = RC_OF(o);
     if (rc >= 0) o->rc = rc + 1;
     else if (rc < -1) __atomic_fetch_sub(&o->rc, 1, __ATOMIC_RELAXED);
 }
 static inline void drop(V v) {
     if (v.tag != T_OBJ) return;
     Obj *o = v.u.o;
-    int64_t rc = __atomic_load_n(&o->rc, __ATOMIC_RELAXED);
+    int64_t rc = RC_OF(o);
     if (rc >= 0) { o->rc = rc - 1; if (rc == 1) free_obj(o); }
     else if (rc < -1 && __atomic_fetch_add(&o->rc, 1, __ATOMIC_ACQ_REL) == -2) free_obj(o);
 }

@@ -1691,3 +1691,68 @@ fn m2_tools_and_io_work_everywhere() {
     let _ = server.wait();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// M5: every figure in the README is produced by `python3 tools/benchmarks.py`, which writes it
+/// between `<!-- n:KEY -->` and `<!-- /n -->`. Outside those (and code), no measurement may
+/// appear: a number followed by a unit (ms, s, ×, x, %, k), or a decimal.
+#[test]
+fn readme_figures_come_from_the_benchmark_command() {
+    let text = std::fs::read_to_string(root().join("README.md")).unwrap();
+    let script = std::fs::read_to_string(root().join("tools/benchmarks.py")).unwrap();
+    // drop code blocks, inline code and the generated figures (checking each figure's key)
+    let mut prose = String::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if !in_code && !line.starts_with('|') {
+            prose.push_str(line);
+            prose.push('\n');
+        }
+    }
+    let mut rest = prose.as_str();
+    let mut plain = String::new();
+    let mut keys = 0;
+    while let Some(i) = rest.find("<!-- n:") {
+        plain.push_str(&rest[..i]);
+        let after = &rest[i + 7..];
+        let key = &after[..after.find(" -->").unwrap()];
+        assert!(script.contains(&format!("\"{}\": ", key)), "README asks for figure `{}`, which tools/benchmarks.py doesn't produce", key);
+        keys += 1;
+        rest = &after[after.find("<!-- /n -->").expect("unclosed figure") + 11..];
+    }
+    plain.push_str(rest);
+    assert!(keys >= 8, "the README's figures should be generated ({} found)", keys);
+    let mut out = String::new();
+    let mut code = false;
+    for c in plain.chars() {
+        if c == '`' {
+            code = !code;
+        } else if !code {
+            out.push(c);
+        }
+    }
+    let cs: Vec<char> = out.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        if cs[i].is_ascii_digit() && (i == 0 || !(cs[i - 1].is_alphanumeric() || cs[i - 1] == '_' || cs[i - 1] == '-' || cs[i - 1] == '/')) {
+            let start = i;
+            let mut decimal = false;
+            while i < cs.len() && (cs[i].is_ascii_digit() || ((cs[i] == '.' || cs[i] == ',') && i + 1 < cs.len() && cs[i + 1].is_ascii_digit())) {
+                decimal |= cs[i] == '.';
+                i += 1;
+            }
+            let mut j = i;
+            while j < cs.len() && cs[j] == ' ' {
+                j += 1;
+            }
+            let unit: String = cs[j..(j + 2).min(cs.len())].iter().collect();
+            let measured = decimal || unit.starts_with('×') || unit.starts_with('%') || unit == "ms" || (unit.starts_with('s') && !unit.chars().nth(1).map_or(false, |c| c.is_alphabetic())) || (unit.starts_with('x') && !unit.chars().nth(1).map_or(false, |c| c.is_alphanumeric())) || (unit.starts_with('k') && j == i);
+            let shown: String = cs[start..(j + 2).min(cs.len())].iter().collect();
+            assert!(!measured, "README.md has a figure not produced by tools/benchmarks.py: `{}`", shown);
+        }
+        i += 1;
+    }
+}

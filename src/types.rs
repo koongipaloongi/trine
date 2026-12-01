@@ -1807,9 +1807,11 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
             .filter(|(_, vs)| vs.len() == 1)
             .filter_map(|(adt, vs)| {
                 let ci = c.ctors.get(&vs[0])?;
-                // (at most 4 fields: wider structs were slower than cells on nbody's 7-field
-                // bodies, 107 → 222 ms, from copying whole structs out of lists for one field)
-                let ok = ci.params.is_empty() && (2..=4).contains(&ci.fields.len()) && ci.fields.iter().all(|f| matches!(f, Type::Con(n, a) if n == "Float" && a.is_empty()));
+                // (up to 8 fields: element reads and writes in flat lists copy field by field
+                // and keep their slow paths out of line, so the C compiler loads only the fields
+                // used; nbody's 7-field bodies run at ~1.2x C. Wider records stay cells: they
+                // are passed and returned by value, which costs more as they grow.)
+                let ok = ci.params.is_empty() && (2..=8).contains(&ci.fields.len()) && ci.fields.iter().all(|f| matches!(f, Type::Con(n, a) if n == "Float" && a.is_empty()));
                 ok.then(|| (adt.clone(), vs[0].clone(), ci.fields.len()))
             })
             .collect();

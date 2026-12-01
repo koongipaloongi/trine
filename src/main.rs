@@ -31,6 +31,7 @@ mod lint;
 mod lsp;
 mod repl;
 mod modules;
+mod packages;
 mod consts;
 mod lexer;
 mod mono;
@@ -71,6 +72,8 @@ usage:
   trine doc <file.tr>              Markdown reference: types, traits, functions with inferred types
   trine lint <file.tr> [--strict]  warnings: unused variables and functions, `var` never reassigned
   trine fix <file.tr> [--apply]    show fixes for the errors (or apply them, most confident first)
+  trine update [names...]          re-resolve git dependencies and rewrite trine.lock (docs/PACKAGES.md)
+  --locked                         use only what trine.lock pins (any command)
   --json                           diagnostics as JSON lines: code, location, fixes (any command)
 
 permissions (run): a program can't touch anything it isn't granted
@@ -148,8 +151,23 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         args.remove(i);
         cgen::COUNT_STEPS.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if let Some(i) = args.iter().position(|a| a == "--locked") {
+        args.remove(i);
+        packages::LOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     sysio::set_grants(grants);
     interp::start_clock();
+    if args.first().map(|a| a.as_str()) == Some("update") {
+        // `trine update [file.tr or dir] [names...]`: re-resolve git dependencies, rewrite trine.lock
+        let (target, names) = match args.get(1) {
+            Some(a) if a.ends_with(".tr") || std::path::Path::new(a).is_dir() => (a.clone(), args[2..].to_vec()),
+            _ => (".".to_string(), args[1..].to_vec()),
+        };
+        for l in packages::update(std::path::Path::new(&target), names)? {
+            println!("{}", l);
+        }
+        return Ok(());
+    }
     if args.first().map(|a| a.as_str()) == Some("toolchain") {
         std::process::exit(toolchain::report());
     }
@@ -196,34 +214,63 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         return Ok(());
     }
     if cmd == "fmt" {
-        let raw = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {}", path, e))?;
-        // a file with Windows line endings is formatted as LF and written back with CRLF
-        let crlf = raw.contains("\r\n");
-        let src = if crlf { raw.replace("\r\n", "\n") } else { raw.clone() };
-        let out = fmt::format(&src)?;
-        if args.iter().any(|a| a == "--check") {
-            if out != src {
-                let first = src.lines().zip(out.lines()).position(|(a, b)| a != b).unwrap_or(src.lines().count().min(out.lines().count()));
-                return Err(format!("{}: not formatted (first difference at line {}); run `trine fmt {}`", path, first + 1, path));
+        // 18d: the file and the modules it imports from the same project (not packages)
+        let dir = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let proj = packages::find_manifest(dir).map(|m| m.parent().unwrap().to_path_buf()).unwrap_or_else(|| dir.to_path_buf());
+        let (proj, cache) = (modules::canonical(&proj), modules::canonical(&packages::cache_home()));
+        let mut files = vec![std::path::PathBuf::from(path)];
+        if !args.iter().any(|a| a == "--stdout") {
+            for (f, _) in modules::import_closure(path) {
+                let c = modules::canonical(&f);
+                if c.starts_with(&proj) && !c.starts_with(&cache) {
+                    files.push(f);
+                }
             }
-            return Ok(());
         }
-        let out = if crlf { out.replace('\n', "\r\n") } else { out };
-        if args.iter().any(|a| a == "--stdout") {
-            print!("{}", out);
-        } else if out != raw {
-            std::fs::write(path, &out).map_err(|e| format!("can't write {}: {}", path, e))?;
+        let mut unformatted = Vec::new();
+        for f in &files {
+            let fp = f.to_string_lossy().into_owned();
+            let raw = std::fs::read_to_string(f).map_err(|e| format!("can't read {}: {}", fp, e))?;
+            // a file with Windows line endings is formatted as LF and written back with CRLF
+            let crlf = raw.contains("\r\n");
+            let src = if crlf { raw.replace("\r\n", "\n") } else { raw.clone() };
+            let out = fmt::format(&src).map_err(|e| if files.len() > 1 { format!("{}: {}", fp, e) } else { e })?;
+            if args.iter().any(|a| a == "--check") {
+                if out != src {
+                    let first = src.lines().zip(out.lines()).position(|(a, b)| a != b).unwrap_or(src.lines().count().min(out.lines().count()));
+                    unformatted.push(format!("{}: not formatted (first difference at line {}); run `trine fmt {}`", fp, first + 1, path));
+                }
+                continue;
+            }
+            let out = if crlf { out.replace('\n', "\r\n") } else { out };
+            if args.iter().any(|a| a == "--stdout") {
+                print!("{}", out);
+            } else if out != raw {
+                std::fs::write(f, &out).map_err(|e| format!("can't write {}: {}", fp, e))?;
+            }
+        }
+        if !unformatted.is_empty() {
+            return Err(unformatted.join("\n"));
         }
         return Ok(());
     }
     if cmd == "fix" {
         return fix_command(path, args.iter().any(|a| a == "--apply"));
     }
-    let (src, prog) = load(path)?;
+    let (src, prog) = load(path).map_err(|msg| {
+        // `geo.total` after `total` was renamed in geometry.tr: the store remembers
+        match modules::MISSING.lock().unwrap().take() {
+            Some((file, alias, name)) => match hash::module_rename_hint(&root, &file, &alias, &name) {
+                Some(h) => msg.replacen(&format!("has no `{}`", name), &format!("has no `{}` — {}", name, h), 1),
+                None => msg,
+            },
+            None => msg,
+        }
+    })?;
     let checked = types::check(&prog).map_err(|mut e| {
         // after a merge, a call may use a name the other branch renamed: the store remembers
         if let Some(old) = e.msg.strip_prefix("unknown name `").and_then(|r| r.split('`').next()) {
-            if let Some(h) = hash::rename_hint(&root, &hash::hash_program(&prog), old) {
+            if let Some(h) = hash::rename_hint(&root, &hash::store_defs(&prog, &root, &HashMap::new()).0, old) {
                 e.msg = format!("unknown name `{}` — {}", old, h);
             }
         }
@@ -231,7 +278,8 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     })?;
     if matches!(cmd, "check" | "build") && std::env::var_os("TRINE_NO_STORE").is_none() {
         let types: HashMap<String, String> = checked.fn_types.iter().cloned().collect();
-        hash::refresh(&root, &hash::hash_program(&prog), &types);
+        let (defs, types) = hash::store_defs(&prog, &root, &types);
+        hash::refresh(&root, &defs, &types);
     }
     // record field access/update become plain matches for every engine; hashes use the source.
     // `exec` describes the program the engines run: the same check unless records were lowered
@@ -450,7 +498,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         }
         "store" => {
             let types: HashMap<String, String> = checked.fn_types.iter().cloned().collect();
-            let defs = hash::hash_program(&source);
+            let (defs, types) = hash::store_defs(&source, &root, &types);
             let report = hash::store(&root, &defs, &types).map_err(|e| format!("store failed: {}", e))?;
             for l in report.lines {
                 println!("{}", l);
@@ -464,6 +512,29 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
 /// `trine doc`: Markdown reference for a file: each type, trait and function in source order,
 /// with the comment block written above it and every function's inferred type.
 fn doc_report(path: &str, src: &str, prog: &ast::Program, checked: &types::Checked) -> String {
+    // 18d: the main file, then each module of the project (its public definitions)
+    let mut out = String::new();
+    for (k, file) in modules::project_files(std::path::Path::new(path)) {
+        let text = if k == 0 { src.to_string() } else { std::fs::read_to_string(&file).unwrap_or_default() };
+        let in_file = |line: u32| line > 0 && line / modules::LINE_BASE == k;
+        let items: Vec<&ast::Item> = prog.items.iter().filter(|it| match it {
+            ast::Item::Type(t) => in_file(t.span.line),
+            ast::Item::Trait(t) => in_file(t.span.line),
+            ast::Item::Impl(i) => in_file(i.span.line),
+            ast::Item::Fn(f) => in_file(f.span.line),
+        }).collect();
+        let public = modules::PUBLIC.lock().unwrap().clone();
+        let shown = |name: &str| k == 0 || public.iter().any(|p| p == name);
+        if k > 0 {
+            out += "\n";
+        }
+        out += &doc_file(&file, k, &text, &items, checked, &shown);
+    }
+    out
+}
+
+fn doc_file(path: &std::path::Path, k: u32, src: &str, items: &[&ast::Item], checked: &types::Checked, shown: &dyn Fn(&str) -> bool) -> String {
+    let base = k * modules::LINE_BASE;
     let lines: Vec<&str> = src.lines().collect();
     let types: HashMap<&str, &str> = checked.fn_types.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
     // the `#` lines directly above line `l` (1-based)
@@ -489,25 +560,25 @@ fn doc_report(path: &str, src: &str, prog: &ast::Program, checked: &types::Check
         }
         out.join("\n")
     };
-    let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut s = format!("# {}\n", name);
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut s = if k == 0 { format!("# {}\n", name) } else { format!("# module `{}` ({})\n", name, path.display().to_string().replace('\\', "/")) };
     // the file's opening comment block describes the file
     let head_len = lines.iter().take_while(|l| l.trim_start().starts_with('#')).count();
     let head = lines[..head_len].iter().map(|l| l.trim_start().trim_start_matches('#').trim()).collect::<Vec<_>>().join("\n");
     if !head.is_empty() {
         s += &format!("\n{}\n", head);
     }
-    for it in &prog.items {
+    for it in items {
         let (title, line, body) = match it {
-            ast::Item::Type(t) if t.span.line > 0 => (format!("type `{}`", t.name), t.span.line, format!("```\n{}\n```\n", block(t.span.line))),
-            ast::Item::Trait(t) => (format!("trait `{}`", t.name), t.span.line, format!("```\n{}\n```\n", block(t.span.line))),
+            ast::Item::Type(t) if shown(&t.name) => (format!("type `{}`", t.name), t.span.line - base, format!("```\n{}\n```\n", block(t.span.line - base))),
+            ast::Item::Trait(t) if shown(&t.name) => (format!("trait `{}`", t.name), t.span.line - base, format!("```\n{}\n```\n", block(t.span.line - base))),
             ast::Item::Impl(i) => {
-                let head = lines[i.span.line as usize - 1].trim().trim_end_matches(':').to_string();
-                (format!("`{}`", head), i.span.line, String::new())
+                let head = lines[(i.span.line - base) as usize - 1].trim().trim_end_matches(':').to_string();
+                (format!("`{}`", head), i.span.line - base, String::new())
             }
-            ast::Item::Fn(f) if f.origin == ast::FnOrigin::User && f.span.line > 0 => {
+            ast::Item::Fn(f) if f.origin == ast::FnOrigin::User && shown(&f.name) => {
                 let ty = types.get(f.name.as_str()).copied().unwrap_or("?");
-                (format!("fn `{}`", f.name), f.span.line, format!("`{} : {}`\n", f.name, ty))
+                (format!("fn `{}`", f.name), f.span.line - base, format!("`{} : {}`\n", f.name, ty))
             }
             _ => continue,
         };

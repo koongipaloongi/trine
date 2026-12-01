@@ -1,0 +1,437 @@
+//! Packages (35b): git dependencies pinned by commit and content hash in `trine.lock`, fetched
+//! into a cache shared by every project on the machine.
+//!
+//! ```text
+//! # trine.toml
+//! [dependencies]
+//! geometry = { path = "../geometry" }                                  # 35a
+//! shapes = { git = "https://github.com/me/shapes", rev = "v1.2" }       # rev: tag, branch, commit
+//! ```
+//!
+//! The first build resolves `rev` to a commit, checks it out into the cache, hashes the
+//! package's files and records `(git, rev) -> commit, hash` in `trine.lock` beside the root
+//! project's `trine.toml` (commit it). Later builds, on any machine, use exactly that commit and
+//! refuse files whose hash differs. `--locked` (or TRINE_LOCKED=1) refuses to add entries:
+//! a clean checkout builds only what the lock file names. `trine update [name]` re-resolves.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+
+/// A dependency as `trine.toml` gives it
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dep {
+    Path(String),
+    Git { url: String, rev: String },
+}
+
+/// One pinned git dependency
+#[derive(Clone, Debug, PartialEq)]
+pub struct Locked {
+    pub name: String,
+    pub git: String,
+    pub rev: String,
+    pub commit: String,
+    pub hash: String,
+}
+
+/// The lock file of the project being built (beside the nearest `trine.toml` above the main
+/// file), set when a program is loaded; every git dependency in the build, direct or not, is
+/// pinned there.
+static ROOT_LOCK: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Don't add entries to the lock file (`--locked`)
+pub static LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Names to re-resolve (`trine update`): their lock entries are ignored and replaced
+static UPDATE: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+pub fn set_root(main_file: &Path) {
+    let dir = main_file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    *ROOT_LOCK.lock().unwrap() = find_manifest(dir).map(|m| m.with_file_name("trine.lock"));
+}
+
+pub fn set_update(names: Vec<String>) {
+    *UPDATE.lock().unwrap() = Some(names);
+}
+
+fn locked_mode() -> bool {
+    LOCKED.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("TRINE_LOCKED").map_or(false, |v| v == "1")
+}
+
+/// The nearest `trine.toml` at or above `dir`
+pub fn find_manifest(dir: &Path) -> Option<PathBuf> {
+    let mut d = Some(dir);
+    while let Some(x) = d {
+        let m = x.join("trine.toml");
+        if m.is_file() {
+            return Some(m);
+        }
+        d = x.parent().filter(|p| !p.as_os_str().is_empty());
+    }
+    None
+}
+
+/// Where packages and builds shared between projects live: $TRINE_HOME, else the platform's
+/// cache directory (`%LOCALAPPDATA%\trine`, `$XDG_CACHE_HOME/trine`, `~/.cache/trine`).
+pub fn cache_home() -> PathBuf {
+    if let Some(h) = std::env::var_os("TRINE_HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(h);
+    }
+    if cfg!(windows) {
+        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(l).join("trine");
+        }
+    }
+    if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|x| !x.is_empty()) {
+        return PathBuf::from(x).join("trine");
+    }
+    if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        return PathBuf::from(h).join(".cache").join("trine");
+    }
+    std::env::temp_dir().join("trine-cache")
+}
+
+// ---------------- trine.toml ----------------
+
+/// The `[dependencies]` of a trine.toml: `name = { path = "..." }`, `name = "path"`, or
+/// `name = { git = "URL", rev = "tag, branch or commit" }` (rev defaults to HEAD).
+pub fn manifest_deps(text: &str) -> Result<Vec<(String, Dep)>, String> {
+    let mut out = Vec::new();
+    let mut section = String::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = strip_comment(raw).trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("line {}: expected `key = value`", i + 1));
+        };
+        if section != "dependencies" {
+            continue;
+        }
+        let name = k.trim().to_string();
+        let v = v.trim();
+        let dep = if let Some(inner) = v.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+            let fields: BTreeMap<String, String> = split_fields(inner).into_iter().collect();
+            match (fields.get("path"), fields.get("git")) {
+                (Some(p), None) if !p.is_empty() => Dep::Path(p.clone()),
+                (None, Some(g)) if !g.is_empty() => Dep::Git { url: g.clone(), rev: fields.get("rev").cloned().unwrap_or_else(|| "HEAD".into()) },
+                (Some(_), Some(_)) => return Err(format!("line {}: `{}` has both a path and a git URL: choose one", i + 1, name)),
+                _ => return Err(format!("line {}: a dependency needs a path or a git URL: `{} = {{ path = \"...\" }}` or `{} = {{ git = \"...\", rev = \"...\" }}`", i + 1, name, name)),
+            }
+        } else {
+            let p = v.trim_matches('"').to_string();
+            if p.is_empty() {
+                return Err(format!("line {}: a dependency needs a path: `{} = {{ path = \"...\" }}`", i + 1, name));
+            }
+            Dep::Path(p)
+        };
+        out.push((name, dep));
+    }
+    Ok(out)
+}
+
+/// A `#` outside quotes starts a comment
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// `a = "x", b = "y"` (commas inside quotes are kept)
+fn split_fields(inner: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut push = |cur: &mut String| {
+        if let Some((a, b)) = cur.split_once('=') {
+            out.push((a.trim().to_string(), b.trim().trim_matches('"').to_string()));
+        }
+        cur.clear();
+    };
+    for c in inner.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            ',' if !quoted => push(&mut cur),
+            _ => cur.push(c),
+        }
+    }
+    push(&mut cur);
+    out
+}
+
+// ---------------- trine.lock ----------------
+
+pub fn read_lock(path: &Path) -> Vec<Locked> {
+    let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
+    let mut out = Vec::new();
+    let mut cur: Option<BTreeMap<String, String>> = None;
+    let flush = |cur: &mut Option<BTreeMap<String, String>>, out: &mut Vec<Locked>| {
+        if let Some(f) = cur.take() {
+            let g = |k: &str| f.get(k).cloned().unwrap_or_default();
+            let l = Locked { name: g("name"), git: g("git"), rev: g("rev"), commit: g("commit"), hash: g("hash") };
+            if !l.git.is_empty() && !l.commit.is_empty() && !l.hash.is_empty() {
+                out.push(l);
+            }
+        }
+    };
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        if line == "[[package]]" {
+            flush(&mut cur, &mut out);
+            cur = Some(BTreeMap::new());
+        } else if let (Some(f), Some((k, v))) = (cur.as_mut(), line.split_once('=')) {
+            f.insert(k.trim().to_string(), v.trim().trim_matches('"').to_string());
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+pub fn write_lock(path: &Path, entries: &[Locked]) -> Result<(), String> {
+    let mut es = entries.to_vec();
+    es.sort_by(|a, b| (&a.name, &a.git, &a.rev).cmp(&(&b.name, &b.git, &b.rev)));
+    es.dedup_by(|a, b| a.git == b.git && a.rev == b.rev);
+    let mut s = String::from("# trine.lock: every git dependency, pinned to a commit and the hash of its files.\n# Written by trine; commit it. `trine update [name]` re-resolves.\n");
+    for e in &es {
+        s += &format!("\n[[package]]\nname = \"{}\"\ngit = \"{}\"\nrev = \"{}\"\ncommit = \"{}\"\nhash = \"{}\"\n", e.name, e.git, e.rev, e.commit, e.hash);
+    }
+    if std::fs::read_to_string(path).map_or(false, |old| old == s) {
+        return Ok(());
+    }
+    std::fs::write(path, s).map_err(|e| format!("can't write {}: {}", path.display(), e))
+}
+
+// ---------------- content hash ----------------
+
+/// sha256 over the package's files: every file under `dir` except `.git` and other hidden
+/// entries, in path order, each as `path \0 length \0 bytes` (paths with `/`)
+pub fn content_hash(dir: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    fn walk(base: &Path, d: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+        let rd = std::fs::read_dir(d).map_err(|e| format!("can't read {}: {}", d.display(), e))?;
+        for e in rd {
+            let e = e.map_err(|e| e.to_string())?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = e.path();
+            let ft = e.file_type().map_err(|e| e.to_string())?;
+            if ft.is_dir() {
+                walk(base, &p, out)?;
+            } else if ft.is_file() {
+                let rel = p.strip_prefix(base).unwrap().components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                out.push((rel, p));
+            }
+        }
+        Ok(())
+    }
+    walk(dir, dir, &mut files)?;
+    files.sort();
+    let mut data = Vec::new();
+    for (rel, p) in &files {
+        let bytes = std::fs::read(p).map_err(|e| format!("can't read {}: {}", p.display(), e))?;
+        data.extend_from_slice(rel.as_bytes());
+        data.push(0);
+        data.extend_from_slice(bytes.len().to_string().as_bytes());
+        data.push(0);
+        data.extend_from_slice(&bytes);
+    }
+    Ok(format!("sha256:{}", crate::hash::hex(&crate::hash::sha256(&data))))
+}
+
+// ---------------- git ----------------
+
+fn git(args: &[&str], dir: Option<&Path>) -> Result<String, String> {
+    let mut c = Command::new("git");
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
+    // no prompts, no line-ending conversion (hashes must match on every platform)
+    c.env("GIT_TERMINAL_PROMPT", "0").args(["-c", "core.autocrlf=false", "-c", "advice.detachedHead=false"]).args(args);
+    let out = c.output().map_err(|_| "git dependencies need git (it isn't on the PATH)".to_string())?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        return Err(msg.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("git failed").trim().trim_start_matches("fatal: ").to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// A bare mirror of `url` in the cache, fetched (all branches and tags) at most once per run
+fn mirror(url: &str) -> Result<PathBuf, String> {
+    static FETCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let dir = cache_home().join("git").join(&crate::hash::hex(&crate::hash::sha256(url.as_bytes()))[..24]);
+    if FETCHED.lock().unwrap().contains(&url.to_string()) && dir.is_dir() {
+        return Ok(dir);
+    }
+    if dir.join("HEAD").is_file() {
+        git(&["fetch", "--quiet", "--force", "--tags", "origin", "+refs/heads/*:refs/heads/*"], Some(&dir)).map_err(|e| format!("can't fetch {}: {}", url, e))?;
+    } else {
+        std::fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
+        let tmp = dir.with_extension(format!("tmp{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        git(&["clone", "--quiet", "--bare", url, &tmp.to_string_lossy()], None).map_err(|e| format!("can't fetch {}: {}", url, e))?;
+        if std::fs::rename(&tmp, &dir).is_err() {
+            let _ = std::fs::remove_dir_all(&tmp); // another run got there first
+        }
+    }
+    FETCHED.lock().unwrap().push(url.to_string());
+    Ok(dir)
+}
+
+/// The package's files at `commit`, in the cache (`pkgs/<hash>`); checked against `want` if
+/// given. Returns the directory and the hash.
+fn checkout(url: &str, commit: &str, want: Option<&str>) -> Result<(PathBuf, String), String> {
+    let pkgs = cache_home().join("pkgs");
+    if let Some(h) = want {
+        let d = pkgs.join(h.trim_start_matches("sha256:"));
+        // an entry is renamed into place whole, then only read; check it anyway (cheap)
+        if d.is_dir() && content_hash(&d).ok().as_deref() == Some(h) {
+            return Ok((d, h.to_string()));
+        }
+    }
+    let m = mirror(url)?;
+    std::fs::create_dir_all(&pkgs).map_err(|e| e.to_string())?;
+    let tmp = pkgs.join(format!("tmp-{}-{}", std::process::id(), &commit[..commit.len().min(12)]));
+    let _ = std::fs::remove_dir_all(&tmp);
+    git(&["clone", "--quiet", "--no-checkout", &m.to_string_lossy(), &tmp.to_string_lossy()], None)?;
+    git(&["checkout", "--quiet", commit], Some(&tmp)).map_err(|e| format!("{} has no commit {}: {}", url, commit, e))?;
+    let _ = std::fs::remove_dir_all(tmp.join(".git"));
+    let h = content_hash(&tmp)?;
+    if let Some(w) = want {
+        if w != h {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(format!("{} at commit {} has files with hash {}, but trine.lock says {}: the repository's history was rewritten. If you trust the new files, run `trine update`", url, commit, short(&h), short(w)));
+        }
+    }
+    let d = pkgs.join(h.trim_start_matches("sha256:"));
+    if d.is_dir() {
+        let _ = std::fs::remove_dir_all(&d); // (a damaged entry: replaced)
+    }
+    if std::fs::rename(&tmp, &d).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    Ok((d, h))
+}
+
+fn short(h: &str) -> String {
+    let x = h.trim_start_matches("sha256:");
+    format!("sha256:{}", &x[..x.len().min(12)])
+}
+
+/// Package checkouts and how messages name them (`shapes@v1.2`)
+static LABELS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// A file for messages: inside a git package it is `name@rev/path`, not the cache path
+pub fn display(file: &Path) -> String {
+    for (dir, label) in LABELS.lock().unwrap().iter() {
+        if let Ok(rest) = file.strip_prefix(dir) {
+            return format!("{}/{}", label, rest.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+        }
+    }
+    file.display().to_string()
+}
+
+fn label(dir: &Path, name: &str, rev: &str) {
+    let mut l = LABELS.lock().unwrap();
+    if !l.iter().any(|(d, _)| d == dir) {
+        l.push((dir.to_path_buf(), format!("{}@{}", name, rev)));
+    }
+}
+
+/// The directory of git dependency `name` (`url` at `rev`), pinned through the root lock file
+/// (or `fallback_lock`, the lock beside the manifest that declared it, when the program has no
+/// manifest of its own)
+pub fn git_package(name: &str, url: &str, rev: &str, fallback_lock: &Path) -> Result<PathBuf, String> {
+    // no manifest beside the main file: the first manifest that declares a git dependency
+    // holds the lock for the whole build
+    let lock_path = ROOT_LOCK.lock().unwrap().get_or_insert_with(|| fallback_lock.to_path_buf()).clone();
+    let mut entries = read_lock(&lock_path);
+    let updating = UPDATE.lock().unwrap().as_ref().map_or(false, |ns| ns.is_empty() || ns.iter().any(|n| n == name));
+    if !updating {
+        if let Some(e) = entries.iter().find(|e| e.git == url && e.rev == rev) {
+            let (d, _) = checkout(url, &e.commit, Some(&e.hash)).map_err(|m| format!("dependency `{}`: {}", name, m))?;
+            label(&d, name, rev);
+            return Ok(d);
+        }
+    }
+    if locked_mode() {
+        return Err(format!("dependency `{}` ({} at {}) isn't in {} (--locked): run a build without --locked, or `trine update`, and commit the lock file", name, url, rev, lock_path.display()));
+    }
+    let m = mirror(url).map_err(|e| format!("dependency `{}`: {}", name, e))?;
+    let commit = git(&["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", rev)], Some(&m)).map_err(|_| format!("dependency `{}`: {} has no tag, branch or commit `{}`", name, url, rev))?;
+    let (dir, hash) = checkout(url, &commit, None).map_err(|e| format!("dependency `{}`: {}", name, e))?;
+    entries.retain(|e| !(e.git == url && e.rev == rev));
+    entries.push(Locked { name: name.to_string(), git: url.to_string(), rev: rev.to_string(), commit, hash });
+    write_lock(&lock_path, &entries)?;
+    label(&dir, name, rev);
+    Ok(dir)
+}
+
+/// `trine update [names]`: re-resolve these git dependencies (all when none are named) of the
+/// project around `path`, recursively, and rewrite the lock file. Returns one line per package.
+pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = if path.is_dir() { path } else { dir };
+    let manifest = find_manifest(dir).ok_or_else(|| format!("no trine.toml at or above {}", dir.display()))?;
+    *ROOT_LOCK.lock().unwrap() = Some(manifest.with_file_name("trine.lock"));
+    let lock_path = manifest.with_file_name("trine.lock");
+    let before = read_lock(&lock_path);
+    set_update(names.clone());
+    // keep the entries of packages not being updated; drop the rest and resolve again
+    let keep: Vec<Locked> = if names.is_empty() { vec![] } else { before.iter().filter(|e| !names.contains(&e.name)).cloned().collect() };
+    write_lock(&lock_path, &keep)?;
+    let mut seen = Vec::new();
+    let mut todo = vec![manifest];
+    while let Some(m) = todo.pop() {
+        let text = std::fs::read_to_string(&m).map_err(|e| format!("can't read {}: {}", m.display(), e))?;
+        for (name, dep) in manifest_deps(&text).map_err(|e| format!("{}: {}", m.display(), e))? {
+            let pkg_dir = match &dep {
+                Dep::Path(p) => {
+                    let t = m.parent().unwrap().join(p);
+                    if p.ends_with(".tr") { t.parent().unwrap().to_path_buf() } else { t }
+                }
+                Dep::Git { url, rev } => git_package(&name, url, rev, &lock_path)?,
+            };
+            let key = crate::modules::canonical(&pkg_dir);
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            if pkg_dir.join("trine.toml").is_file() {
+                todo.push(pkg_dir.join("trine.toml"));
+            }
+        }
+    }
+    *UPDATE.lock().unwrap() = None;
+    let after = read_lock(&lock_path);
+    let mut lines = Vec::new();
+    for e in &after {
+        match before.iter().find(|b| b.git == e.git && b.rev == e.rev) {
+            Some(b) if b.commit == e.commit => lines.push(format!("unchanged {} {} ({})", e.name, e.rev, &e.commit[..e.commit.len().min(12)])),
+            Some(b) => lines.push(format!("updated   {} {}: {} -> {}", e.name, e.rev, &b.commit[..b.commit.len().min(12)], &e.commit[..e.commit.len().min(12)])),
+            None => lines.push(format!("added     {} {} ({})", e.name, e.rev, &e.commit[..e.commit.len().min(12)])),
+        }
+    }
+    for b in &before {
+        if !after.iter().any(|e| e.git == b.git && e.rev == b.rev) {
+            lines.push(format!("removed   {} {}", b.name, b.rev));
+        }
+    }
+    lines.push(format!("wrote {}", lock_path.display()));
+    Ok(lines)
+}

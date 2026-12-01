@@ -63,7 +63,7 @@ geometry = { path = "../geometry" }     # ../geometry/lib.tr  (or a path ending 
 import "geometry" as geo
 ```
 
-Versions, git dependencies and a shared build cache come next (35b, 35c).
+Git dependencies, `trine.lock` and the shared build cache: see [PACKAGES.md](PACKAGES.md).
 
 ## Capabilities per module (47a)
 
@@ -72,5 +72,20 @@ world" or which of its functions take a `Sys`, a `Dir` or a function. A module h
 of its own (there are no globals): it can use only what its importer passes to those functions.
 So reviewing a dependency's reach means reading those lines, not its code.
 
-Not yet: one store entry per module (18c); `fmt`/`lint`/`doc`/`caps` reporting per module (18d,
-47a); packages with versions (35).
+## The store and the tools across modules (18c, 18d)
+
+- **The store** (`.trine/`, see HASHING.md) keys a module's definitions by file:
+  `modules/geometry.tr:area`, `../geometry/lib.tr:area`, `shapes@v1/lib.tr:area` (a git
+  package); definitions in the main file keep their plain names, and the library's are left out.
+  `trine store` reports changes and renames per module, and a call that uses an old name after
+  a rename says so: ``module `geo` (modules/geometry.tr) has no `total` — `total` was renamed to
+  `sum_area`: same definition (hash 6d93c61c9bab), so `geo.sum_area` here can be replaced
+  safely``.
+- **`trine fmt main.tr`** formats the file and every module it imports from the same project
+  (the directory of the nearest `trine.toml`, or the main file's): not packages. `--check` lists
+  every unformatted file.
+- **`trine lint`** warns in the project's modules too (unused variables, private functions never
+  called), not in packages or the library.
+- **`trine doc`** documents the main file, then each project module's public definitions.
+- **`trine caps`** covers every function, modules and packages included, and ends with a line
+  per module (47a).

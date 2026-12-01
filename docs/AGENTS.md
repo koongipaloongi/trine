@@ -119,3 +119,5 @@ JSON gives the code, the position, the source line and the message.
   non-zero). `trine fix --apply` applies their fixes once the program has no errors.
 - `trine doc f.tr` prints a Markdown reference: the file's opening comment, then each type,
   trait, impl and function with the comment above it and the function's inferred type.
+- All three cover the modules the file imports from the same project (not packages): see
+  [MODULES.md](MODULES.md).

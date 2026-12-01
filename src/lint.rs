@@ -180,12 +180,24 @@ pub fn lint(prog: &Program) -> Vec<Error> {
     }
     for it in &prog.items {
         if let Item::Fn(f) = it {
-            // (functions from imported modules are other files' business)
-            if f.origin == crate::ast::FnOrigin::User && f.name != "main" && !f.name.starts_with('_') && !f.name.contains('.') && !used.contains(&f.name) && f.span.line > 0 {
-                out.push(Error::new(f.span, format!("function `{}` is never called", f.name)).kind("warning"));
+            // in a module, only private functions (public ones are for other files); the name
+            // shown is the module's own
+            let module_fn = f.name.contains('.');
+            let local = if module_fn { f.name.split_once('.').unwrap().1 } else { f.name.as_str() };
+            if f.origin == crate::ast::FnOrigin::User
+                && f.name != "main"
+                && !local.starts_with('_')
+                && !local.contains('@')
+                && !used.contains(&f.name)
+                && f.span.line > 0
+                && !(module_fn && (crate::modules::PUBLIC.lock().unwrap().contains(&f.name) || f.span.line < crate::modules::LINE_BASE))
+            {
+                out.push(Error::new(f.span, format!("function `{}` is never called", local)).kind("warning"));
             }
         }
     }
+    // the project's own files: not packages it depends on, nor the library
+    out.retain(|e| crate::modules::line_in_project(e.span.line));
     out.sort_by_key(|e| (e.span.line, e.span.col));
     out
 }

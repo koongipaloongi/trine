@@ -401,6 +401,77 @@ pub fn hash_program(prog: &Program) -> Vec<Def> {
 
 // ---------------- the on-disk store ----------------
 
+/// The program's definitions under their store keys (18c): a definition in the main file keeps
+/// its name; one in an imported module is `path:name`, with the module's path relative to the
+/// project root (`modules/geometry.tr:area`, `../geometry/lib.tr:area`, `shapes@v1/lib.tr:area`),
+/// so each module's names are tracked on their own, whatever the importing file calls it.
+/// Library definitions (written in Trine, part of the compiler) aren't the project's: left out.
+/// `types` is re-keyed the same way.
+pub fn store_defs(prog: &Program, root: &std::path::Path, types: &HashMap<String, String>) -> (Vec<Def>, HashMap<String, String>) {
+    let mut line_of: HashMap<&str, u32> = HashMap::new();
+    for it in &prog.items {
+        match it {
+            Item::Fn(f) => {
+                line_of.insert(&f.name, f.span.line);
+            }
+            Item::Type(t) => {
+                line_of.insert(&t.name, t.span.line);
+            }
+            _ => {}
+        }
+    }
+    let mut keyed = Vec::new();
+    let mut ktypes = HashMap::new();
+    for mut d in hash_program(prog) {
+        let line = line_of.get(d.name.as_str()).copied().unwrap_or(1);
+        if line == 0 {
+            continue; // library
+        }
+        let key = match crate::modules::locate(line) {
+            Some((file, _, _)) if file.starts_with('<') => continue, // <library>/...
+            Some((file, _, _)) => {
+                let rel = relative_to(std::path::Path::new(&file), root);
+                // `canon.name` -> `name` (impl methods keep the rest of their name)
+                let local = d.name.split_once('.').map_or(d.name.as_str(), |(_, r)| r).to_string();
+                format!("{}:{}", rel, local)
+            }
+            None => d.name.clone(),
+        };
+        if let Some(t) = types.get(&d.name) {
+            ktypes.insert(key.clone(), t.clone());
+        }
+        d.name = key;
+        keyed.push(d);
+    }
+    (keyed, ktypes)
+}
+
+/// `file` relative to `root`, with `/` (`..` when it is outside it); as given otherwise
+fn relative_to(file: &std::path::Path, root: &std::path::Path) -> String {
+    use std::path::Component;
+    let norm = |p: &std::path::Path| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in p.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir if out.last().map_or(false, |l| l != "..") => {
+                    out.pop();
+                }
+                c => out.push(c.as_os_str().to_string_lossy().into_owned()),
+            }
+        }
+        out
+    };
+    let (f, r) = (norm(file), norm(root));
+    if file.is_absolute() != root.is_absolute() || r.iter().any(|c| c == "..") {
+        return f.join("/");
+    }
+    let common = f.iter().zip(&r).take_while(|(a, b)| a == b).count();
+    let mut out: Vec<String> = std::iter::repeat("..".to_string()).take(r.len() - common).collect();
+    out.extend(f[common..].iter().cloned());
+    out.join("/")
+}
+
 pub struct StoreReport {
     pub lines: Vec<String>,
 }
@@ -493,7 +564,8 @@ fn read_name_lines(path: &std::path::Path) -> Vec<(String, String)> {
         .lines()
         .filter_map(|l| {
             let (n, h) = l.split_once(' ')?;
-            let ok = !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_') && is_hash(h);
+            // names, and module keys like `modules/geo.tr:area` or `shapes@v1/lib.tr:Show@Int`
+            let ok = !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || "_.:/@-+<>".contains(c)) && is_hash(h);
             ok.then(|| (n.to_string(), h.to_string()))
         })
         .collect()
@@ -543,15 +615,42 @@ pub fn refresh(root: &std::path::Path, defs: &[Def], types: &HashMap<String, Str
 /// still has under another name, it was renamed (typically on a branch that was just merged).
 pub fn rename_hint(root: &std::path::Path, defs: &[Def], old: &str) -> Option<String> {
     let hist = read_name_lines(&root.join(".trine").join("history"));
+    // `geo.area` in the program is `<file>:area` in the store: compare the part after the module
+    let (prefix, local) = match old.rsplit_once('.') {
+        Some((p, l)) => (format!("{}.", p), l),
+        None => (String::new(), old),
+    };
+    let local_of = |n: &str| n.rsplit_once(':').map_or(n.to_string(), |(_, l)| l.to_string());
+    let module_of = |n: &str| n.rsplit_once(':').map(|(m, _)| m.to_string());
     for (n, h) in hist.iter().rev() {
-        if n != old {
+        let same = if prefix.is_empty() { n == old } else { n.contains(':') && local_of(n) == local };
+        if !same {
             continue;
         }
-        if let Some(d) = defs.iter().find(|d| &d.hash == h && d.name != old) {
-            return Some(format!("`{}` was renamed to `{}`: same definition (hash {}), so `{}` here can be replaced safely", old, d.name, &h[..12], d.name));
+        if let Some(d) = defs.iter().find(|d| &d.hash == h && d.name != *n && module_of(&d.name) == module_of(n)) {
+            let new = format!("{}{}", prefix, local_of(&d.name));
+            return Some(format!("`{}` was renamed to `{}`: same definition (hash {}), so `{}` here can be replaced safely", old, new, &h[..12], new));
         }
     }
     None
+}
+
+/// For "module `geo` has no `old`": if the store saw `old` in that module file with a meaning
+/// the file now has under another name, it was renamed
+pub fn module_rename_hint(root: &std::path::Path, file: &std::path::Path, alias: &str, old: &str) -> Option<String> {
+    let key = format!("{}:{}", relative_to(file, root), old);
+    let hist = read_name_lines(&root.join(".trine").join("history"));
+    let h = hist.iter().rev().find(|(n, _)| *n == key)?.1.clone();
+    // the module as an import of an empty program: its definitions hash as they do in any
+    // program that imports it
+    let rel = relative_to(file, root);
+    let host = root.join("__trine_rename_hint__.tr");
+    let (_, prog) = crate::modules::load_src(&host.to_string_lossy(), format!("import \"{}\"\n", rel)).ok()?;
+    let (defs, _) = store_defs(&prog, root, &HashMap::new());
+    let prefix = format!("{}:", rel);
+    let d = defs.into_iter().find(|d| d.hash == h && d.name != key && d.name.starts_with(&prefix))?;
+    let new = &d.name[prefix.len()..];
+    Some(format!("`{}` was renamed to `{}`: same definition (hash {}), so `{}.{}` here can be replaced safely", old, new, &h[..12], alias, new))
 }
 
 /// Meaning-level diff of two versions of a program, for review.

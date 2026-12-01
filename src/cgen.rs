@@ -1203,6 +1203,19 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
         cmd.args(["-g", "-fsanitize=thread", "-fno-omit-frame-pointer"]);
     }
     cmd.args(crate::toolchain::target_link_flags());
+    // 35c: the shared build cache. The same C, runtime, compiler and flags make the same
+    // executable, so one built by any project on this machine is reused (keyed by all of them).
+    let cache = build_cache_key(&cmd, &c, &dir).filter(|_| PGO.lock().unwrap().is_none() && std::env::var_os("TRINE_NO_BUILD_CACHE").is_none());
+    if let Some(k) = &cache {
+        let hit = crate::packages::cache_home().join("build").join(format!("{}{}", k, crate::toolchain::exe_suffix()));
+        if hit.is_file() && std::fs::copy(&hit, &exe).is_ok() {
+            if out.is_some() {
+                std::fs::remove_dir_all(&dir).ok();
+            }
+            BUILD_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok((exe, report));
+        }
+    }
     let output = cmd.output().map_err(|e| format!("can't run C compiler `{}`: {} (set CC to choose one)", cc, e))?;
     if out.is_some() {
         std::fs::remove_dir_all(&dir).ok(); // the executable lives elsewhere: clean up the build dir
@@ -1210,7 +1223,57 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     if !output.status.success() {
         return Err(format!("C compilation failed (this is a Trine bug):\n{}", String::from_utf8_lossy(&output.stderr)));
     }
+    if let Some(k) = &cache {
+        let bdir = crate::packages::cache_home().join("build");
+        let dest = bdir.join(format!("{}{}", k, crate::toolchain::exe_suffix()));
+        let tmp = bdir.join(format!("tmp-{}-{}", std::process::id(), id));
+        if std::fs::create_dir_all(&bdir).is_ok() && std::fs::copy(&exe, &tmp).is_ok() && std::fs::rename(&tmp, &dest).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
     Ok((exe, report))
+}
+
+/// Builds served from the shared cache (tests)
+pub static BUILD_CACHE_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The shared build cache's key: sha256 of the C source, the runtime headers, the compiler's
+/// identity (its path and `--version`) and every argument except the per-build paths
+fn build_cache_key(cmd: &std::process::Command, c: &str, dir: &Path) -> Option<String> {
+    static IDENT: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    let prog = cmd.get_program().to_string_lossy().into_owned();
+    let ident = {
+        let mut g = IDENT.lock().unwrap();
+        match g.iter().find(|(p, _)| *p == prog) {
+            Some((_, v)) => v.clone(),
+            None => {
+                let o = std::process::Command::new(cmd.get_program()).arg("--version").output().ok()?;
+                let v = String::from_utf8_lossy(&o.stdout).into_owned();
+                g.push((prog.clone(), v.clone()));
+                v
+            }
+        }
+    };
+    let mut data = Vec::new();
+    for part in [b"trine-build-1".as_slice(), prog.as_bytes(), ident.as_bytes(), c.as_bytes(), RUNTIME.as_bytes(), PLATFORM.as_bytes()] {
+        data.extend_from_slice(part.len().to_string().as_bytes());
+        data.push(0);
+        data.extend_from_slice(part);
+    }
+    let mut after_o = false;
+    for a in cmd.get_args() {
+        let a = a.to_string_lossy();
+        // the build directory and output path differ every build; the rest are flags
+        if std::mem::replace(&mut after_o, a == "-o") {
+            data.extend_from_slice(b"<out>");
+        } else if Path::new(a.as_ref()).starts_with(dir) || a.contains("trine-build-") {
+            data.extend_from_slice(b"<dir>");
+        } else {
+            data.extend_from_slice(a.as_bytes());
+        }
+        data.push(0);
+    }
+    Some(crate::hash::hex(&crate::hash::sha256(&data))[..40].to_string())
 }
 
 /// Functions that touch nothing but scalars: every slot and the result are Int/Float/Bool, and the

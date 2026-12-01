@@ -39,6 +39,7 @@ pub fn locate(line: u32) -> Option<(String, String, u32)> {
 struct ModInfo {
     canon: String,
     file: String,
+    path: PathBuf,
     /// every top-level name (unqualified) -> whether it is public
     names: HashMap<String, bool>,
     /// trait name -> its method names (for impls of the trait elsewhere)
@@ -53,6 +54,47 @@ struct Loader {
     /// every constant (canonical names), folded after merging
     consts: HashSet<String>,
 }
+
+/// The public names of the modules loaded (`geometry.area`), for `trine lint`
+pub static PUBLIC: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Module number -> its file (as opened), for the tools that work across a project's files
+static FILES: Mutex<Vec<(u32, PathBuf)>> = Mutex::new(Vec::new());
+/// The project's root directory (the main file's `trine.toml`, else the main file's directory)
+static ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The files of the project loaded last, main file first: those under its root, not packages
+/// fetched into the cache nor path dependencies outside it (18d: fmt, lint and doc cover these).
+/// Each with its module number (0 for the main file).
+pub fn project_files(main: &Path) -> Vec<(u32, PathBuf)> {
+    let mut out = vec![(0, main.to_path_buf())];
+    for (k, f) in FILES.lock().unwrap().iter() {
+        if in_project(f) {
+            out.push((*k, f.clone()));
+        }
+    }
+    out
+}
+
+fn in_project(f: &Path) -> bool {
+    let Some(root) = ROOT.lock().unwrap().clone() else { return false };
+    let f = canonical(f);
+    f.starts_with(canonical(&root)) && !f.starts_with(canonical(&crate::packages::cache_home()))
+}
+
+/// Whether a position is in the project's own files (not a package or the library)
+pub fn line_in_project(line: u32) -> bool {
+    if line == 0 {
+        return false;
+    }
+    if line < LINE_BASE {
+        return true;
+    }
+    let k = line / LINE_BASE;
+    FILES.lock().unwrap().iter().find(|(n, _)| *n == k).map_or(false, |(_, f)| in_project(f))
+}
+
+/// The last "module has no `name`" error: (module file, alias, name), for the store's rename hint
+pub static MISSING: Mutex<Option<(PathBuf, String, String)>> = Mutex::new(None);
 
 /// Load `path` and everything it imports into one program (completed: prelude, names resolved).
 pub fn load(path: &str) -> Result<(String, Program), String> {
@@ -77,10 +119,17 @@ pub fn reset() {
     if let Ok(mut m) = MODULES.lock() {
         m.clear();
     }
+    FILES.lock().unwrap().clear();
+    PUBLIC.lock().unwrap().clear();
 }
 
 /// `load` with the main file's text given (an editor buffer); imports are read from disk.
 pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
+    crate::packages::set_root(Path::new(path));
+    {
+        let dir = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        *ROOT.lock().unwrap() = Some(crate::packages::find_manifest(dir).map(|m| m.parent().unwrap().to_path_buf()).unwrap_or_else(|| dir.to_path_buf()));
+    }
     let toks = crate::lexer::lex(&src).map_err(|e| e.render(path, &src))?;
     let raw = crate::parser::parse_raw(toks).map_err(|e| e.render(path, &src))?;
     if raw.imports.is_empty() {
@@ -165,7 +214,7 @@ impl Loader {
         let src = std::fs::read_to_string(file).map_err(|e| LoadErr::Msg(format!("can't read {}: {}", file.display(), e)))?;
         let k = {
             let mut m = MODULES.lock().unwrap();
-            m.push((file.display().to_string(), src.clone()));
+            m.push((crate::packages::display(file), src.clone()));
             m.len() as u32
         };
         let render_here = |e: Error| -> LoadErr {
@@ -221,7 +270,9 @@ impl Loader {
         for c in &raw.consts {
             self.consts.insert(format!("{}.{}", canon, c));
         }
-        let info = ModInfo { canon: canon.clone(), file: shown.to_string(), names, traits };
+        PUBLIC.lock().unwrap().extend(names.iter().filter(|(_, p)| **p).map(|(n, _)| format!("{}.{}", canon, n)));
+        FILES.lock().unwrap().push((k, file.to_path_buf()));
+        let info = ModInfo { canon: canon.clone(), file: shown.to_string(), path: file.to_path_buf(), names, traits };
         let mut prog = raw.prog;
         let own: HashMap<String, bool> = info.names.clone();
         rename(&mut prog, &canon, &own, &aliases).map_err(LoadErr::Diag)?;
@@ -335,7 +386,10 @@ impl R<'_> {
     fn qualified(&self, alias: &str, name: &str, sp: Span) -> Result<String, Error> {
         let m = &self.aliases[alias];
         match m.names.get(name) {
-            None => Err(Error::new(sp, format!("module `{}` ({}) has no `{}`", alias, m.file, name))),
+            None => {
+                *MISSING.lock().unwrap() = Some((m.path.clone(), alias.to_string(), name.to_string()));
+                Err(Error::new(sp, format!("module `{}` ({}) has no `{}`", alias, m.file, name)))
+            }
             Some(false) => Err(Error::new(sp, format!("`{}` is private to {}: mark it `pub` there to use it here", name, m.file))),
             Some(true) => Ok(format!("{}.{}", m.canon, name)),
         }
@@ -564,64 +618,35 @@ pub fn import_closure(path: &str) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// Where an import points: `"util.tr"` / `"lib/x.tr"` is a file relative to the importing file;
-/// a bare name (`"geometry"`) is a package from the nearest `trine.toml`'s `[dependencies]`
-/// (35a): `geometry = { path = "../geometry" }` means `../geometry/lib.tr` (or the file itself
-/// if the path ends in `.tr`), relative to the manifest.
+/// a bare name (`"geometry"`) is a package from the nearest `trine.toml`'s `[dependencies]`:
+/// `geometry = { path = "../geometry" }` (35a) means `../geometry/lib.tr` (or the file itself if
+/// the path ends in `.tr`), relative to the manifest; `shapes = { git = "URL", rev = "v1" }` (35b)
+/// means `lib.tr` of that repository at the commit `trine.lock` pins (see packages.rs).
 pub fn resolve(base: &Path, name: &str) -> Result<PathBuf, String> {
+    use crate::packages::{manifest_deps, Dep};
     if name.ends_with(".tr") || name.contains('/') {
         return Ok(base.join(name));
     }
-    let mut dir = Some(if base.as_os_str().is_empty() { Path::new(".") } else { base });
-    while let Some(d) = dir {
-        let manifest = d.join("trine.toml");
-        if manifest.exists() {
-            let text = std::fs::read_to_string(&manifest).map_err(|e| format!("can't read {}: {}", manifest.display(), e))?;
-            let deps = manifest_deps(&text).map_err(|e| format!("{}: {}", manifest.display(), e))?;
-            return match deps.iter().find(|(n, _)| n == name) {
-                Some((_, p)) => {
-                    let target = d.join(p);
-                    Ok(if p.ends_with(".tr") { target } else { target.join("lib.tr") })
-                }
-                None => Err(format!("unknown package `{}`: add it to [dependencies] in {} (like `{} = {{ path = \"../{}\" }}`)", name, manifest.display(), name, name)),
-            };
+    let dir = if base.as_os_str().is_empty() { Path::new(".") } else { base };
+    let Some(manifest) = crate::packages::find_manifest(dir) else {
+        return Err(format!("`{}` is not a file (no `.tr`) and there is no trine.toml listing it as a package", name));
+    };
+    let d = manifest.parent().unwrap();
+    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("can't read {}: {}", manifest.display(), e))?;
+    let deps = manifest_deps(&text).map_err(|e| format!("{}: {}", manifest.display(), e))?;
+    match deps.into_iter().find(|(n, _)| n == name) {
+        Some((_, Dep::Path(p))) => {
+            let target = d.join(&p);
+            Ok(if p.ends_with(".tr") { target } else { target.join("lib.tr") })
         }
-        dir = d.parent().filter(|p| !p.as_os_str().is_empty());
+        Some((_, Dep::Git { url, rev })) => {
+            let pkg = crate::packages::git_package(name, &url, &rev, &manifest.with_file_name("trine.lock"))?;
+            let lib = pkg.join("lib.tr");
+            if !lib.is_file() {
+                return Err(format!("package `{}` ({} at {}) has no lib.tr", name, url, rev));
+            }
+            Ok(lib)
+        }
+        None => Err(format!("unknown package `{}`: add it to [dependencies] in {} (like `{} = {{ path = \"../{}\" }}`)", name, manifest.display(), name, name)),
     }
-    Err(format!("`{}` is not a file (no `.tr`) and there is no trine.toml listing it as a package", name))
-}
-
-/// The `[dependencies]` of a trine.toml: `name = { path = "..." }` or `name = "path"`.
-pub fn manifest_deps(text: &str) -> Result<Vec<(String, String)>, String> {
-    let mut out = Vec::new();
-    let mut section = String::new();
-    for (i, raw) in text.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') {
-            section = line.trim_matches(|c| c == '[' || c == ']').trim().to_string();
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            return Err(format!("line {}: expected `key = value`", i + 1));
-        };
-        if section != "dependencies" {
-            continue;
-        }
-        let v = v.trim();
-        let path = if let Some(inner) = v.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
-            inner.split(',').find_map(|kv| {
-                let (a, b) = kv.split_once('=')?;
-                (a.trim() == "path").then(|| b.trim().trim_matches('"').to_string())
-            })
-        } else {
-            Some(v.trim_matches('"').to_string())
-        };
-        match path {
-            Some(p) if !p.is_empty() => out.push((k.trim().to_string(), p)),
-            _ => return Err(format!("line {}: a dependency needs a path: `{} = {{ path = \"...\" }}`", i + 1, k.trim())),
-        }
-    }
-    Ok(out)
 }

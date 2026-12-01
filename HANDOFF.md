@@ -33,8 +33,11 @@ narrower integer storage (27b).
    --instructions`), wide records in flat lists (nbody 1.48× C), VM overheads (P2b), and every
    published figure from `python3 tools/benchmarks.py` (`docs/BENCHMARKS.md`,
    `docs/benchmarks.html`, the README's markers).
-4. **M3 Packages:** store per module (18c), tools across modules (18d), git deps pinned by
-   content hash + lock file (35b), shared build cache (35c).
+4. **M3 Packages (done 2026-12-01):** git dependencies pinned by commit + content hash in
+   `trine.lock` (`--locked`, `trine update`), the shared cache (`$TRINE_HOME`: git mirrors,
+   package checkouts, native builds keyed by C + compiler + flags), the store keyed per module
+   (`modules/geo.tr:area`), fmt/lint/doc across the project's modules (docs/PACKAGES.md). A test
+   builds a two-package project from a clean checkout to the same bytes.
 5. **M4 Concurrency:** atomic RC in general (30), isolation checker (29), async/await (20d).
 6. **M7 Tooling:** incremental LSP (32d), ownership hints (33b), call stacks in runtime
    errors, `trine test`.

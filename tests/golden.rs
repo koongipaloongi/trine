@@ -1756,3 +1756,121 @@ fn readme_figures_come_from_the_benchmark_command() {
         i += 1;
     }
 }
+
+/// Roadmap M3 (#35b, #35c, #18c, #18d): a project with git dependencies pinned in trine.lock
+/// builds from a clean checkout, with an empty package cache, to the same bytes; a moved tag
+/// doesn't change it; a rewritten history is refused; `--locked` adds nothing; the store keys
+/// module definitions by file; fmt, lint and doc cover the project's modules.
+#[test]
+fn two_package_project_builds_reproducibly_from_a_clean_checkout() {
+    if Command::new("git").arg("--version").output().is_err() || !has_cc() {
+        eprintln!("skipped: needs git and a C compiler");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("trine-m3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let git = |dir: &Path, args: &[&str]| {
+        let o = Command::new("git").current_dir(dir).args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let write = |p: PathBuf, s: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    };
+    let url = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if s.starts_with('/') { format!("file://{}", s) } else { format!("file:///{}", s) }
+    };
+    let run = |dir: &Path, home: &Path, args: &[&str]| -> (bool, String, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(args).env("TRINE_HOME", home).env("TRINE_NO_CACHE", "1").env_remove("TRINE_LOCKED").output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    // package 1: units (git)
+    let units = base.join("units");
+    write(units.join("lib.tr"), "pub fn cm(x): x * 100\n");
+    git(&units, &["init", "-q"]);
+    git(&units, &["add", "."]);
+    git(&units, &["commit", "-qm", "units"]);
+    git(&units, &["tag", "v1"]);
+    // package 2: shapes (git), which depends on units (git) and has a module of its own
+    let shapes = base.join("shapes");
+    write(shapes.join("trine.toml"), &format!("[package]\nname = \"shapes\"\n\n[dependencies]\nunits = {{ git = \"{}\", rev = \"v1\" }}\n", url(&units)));
+    write(shapes.join("lib.tr"), "import \"units\"\nimport \"geo/util.tr\"\n\npub fn area(w, h): units.cm(util.times(w, h))\n");
+    write(shapes.join("geo/util.tr"), "pub fn times(a, b): a * b\n");
+    git(&shapes, &["init", "-q"]);
+    git(&shapes, &["add", "."]);
+    git(&shapes, &["commit", "-qm", "shapes"]);
+    git(&shapes, &["tag", "v1"]);
+    // the app: a module of its own and the shapes package
+    let app = base.join("app");
+    write(app.join("trine.toml"), &format!("[package]\nname = \"app\"\n\n[dependencies]\nshapes = {{ git = \"{}\", rev = \"v1\" }}\n", url(&shapes)));
+    write(app.join("main.tr"), "import \"shapes\"\nimport \"lib/fmt.tr\"\n\nfn main():\n  print(fmt.show(shapes.area(3, 4)))\n");
+    write(app.join("lib/fmt.tr"), "pub fn show(n): \"area \" + str(n)\n");
+    git(&app, &["init", "-q"]);
+    let home1 = base.join("home1");
+    let (ok, out, err) = run(&app, &home1, &["run", "main.tr"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "area 1200\n");
+    let lock = std::fs::read_to_string(app.join("trine.lock")).expect("trine.lock written");
+    assert_eq!(lock.matches("[[package]]").count(), 2, "both packages, the indirect one too:\n{}", lock);
+    assert!(lock.contains("name = \"units\"") && lock.contains("commit = \"") && lock.contains("hash = \"sha256:"), "{}", lock);
+    let (ok, _, err) = run(&app, &home1, &["build", "main.tr", "-o", "app1"]);
+    assert!(ok, "{}", err);
+    let builds = |h: &Path| std::fs::read_dir(h.join("build")).map_or(0, |d| d.count());
+    let cached = builds(&home1);
+    assert!(cached >= 1, "the build is in the shared cache");
+    let (ok, _, err) = run(&app, &home1, &["build", "main.tr", "-o", "app1b"]);
+    assert!(ok, "{}", err);
+    assert_eq!(builds(&home1), cached, "the same program again is served from the shared build cache");
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "-qm", "app"]);
+
+    // upstream moves the tag: a clean checkout still gets the locked commit
+    write(shapes.join("geo/util.tr"), "pub fn times(a, b): a * b * 2\n");
+    git(&shapes, &["commit", "-qam", "changed"]);
+    git(&shapes, &["tag", "-f", "v1"]);
+    let clone = base.join("clone");
+    git(&base, &["clone", "-q", &url(&app), "clone"]);
+    let home2 = base.join("home2"); // an empty cache: everything is fetched again
+    let (ok, out, err) = run(&clone, &home2, &["run", "main.tr", "--locked"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "area 1200\n", "the locked commit, not the moved tag");
+    let (ok, _, err) = run(&clone, &home2, &["build", "main.tr", "-o", "app1", "--locked"]);
+    assert!(ok, "{}", err);
+    let a = std::fs::read(app.join(format!("app1{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    let b = std::fs::read(clone.join(format!("app1{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    assert!(a == b, "a clean checkout builds the same bytes");
+    assert_eq!(std::fs::read_to_string(clone.join("trine.lock")).unwrap(), lock, "--locked leaves the lock file alone");
+
+    // the store keys module definitions by file; fmt, lint and doc cover the project's modules
+    let (ok, out, err) = run(&clone, &home2, &["store", "main.tr"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("lib/fmt.tr:show") && out.contains("shapes@v1/lib.tr:area"), "{}", out);
+    write(clone.join("lib/fmt.tr"), "pub fn show(n):  \"area \" + str(n)\n\nfn unused(x): x\n");
+    let (ok, _, err) = run(&clone, &home2, &["fmt", "main.tr", "--check"]);
+    assert!(!ok && err.contains("lib/fmt.tr"), "{}", err);
+    let (ok, _, err) = run(&clone, &home2, &["lint", "main.tr"]);
+    assert!(ok && err.contains("lib/fmt.tr") && err.contains("`unused` is never called") && !err.contains("shapes@"), "{}", err);
+    let (ok, out, err) = run(&clone, &home2, &["doc", "main.tr"]);
+    assert!(ok && out.contains("# module `fmt` (") && out.contains("fmt.show") && !out.contains("fn `fmt.unused`") && !out.contains("shapes.area :"), "{}{}", out, err);
+    git(&clone, &["checkout", "-q", "lib/fmt.tr"]);
+
+    // a rewritten history (same commit id in the lock, other files) is refused
+    let tampered = lock.replacen("hash = \"sha256:", "hash = \"sha256:0", 1);
+    std::fs::write(clone.join("trine.lock"), &tampered).unwrap();
+    let (ok, _, err) = run(&clone, &base.join("home3"), &["run", "main.tr"]);
+    assert!(!ok && err.contains("history was rewritten"), "{}", err);
+    // --locked adds nothing: a dependency missing from the lock is an error
+    std::fs::write(clone.join("trine.lock"), "").unwrap();
+    let (ok, _, err) = run(&clone, &home2, &["run", "main.tr", "--locked"]);
+    assert!(!ok && err.contains("isn't in") && err.contains("--locked"), "{}", err);
+    // `trine update` follows the moved tag
+    let (ok, out, err) = run(&clone, &home2, &["update"]);
+    assert!(ok, "{}", err);
+    assert!(out.contains("shapes") && out.contains("units"), "{}", out);
+    let (ok, out, err) = run(&clone, &home2, &["run", "main.tr"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "area 2400\n");
+    let _ = std::fs::remove_dir_all(&base);
+}

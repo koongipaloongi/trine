@@ -5,10 +5,10 @@
 Python-like syntax, full type inference, mutable value semantics, exhaustive matching, checked
 arithmetic, a content-addressed store, Perceus reference counting with borrowing and in-place reuse,
 verified bounds-check elimination, and a native backend with type-directed unboxing. Natively
-compiled Trine takes <!-- n:speed -->X<!-- /n -->, with integer overflow still checked wherever
+compiled Trine takes <!-- n:speed -->**1.04× C's time and 0.97× Rust's** (geometric mean over 7 benchmarks, from 0.35× to 2.24× of Rust's) and **22× faster than CPython**<!-- /n -->, with integer overflow still checked wherever
 the verifier can't prove it impossible ([benchmarks](docs/BENCHMARKS.md), with their method).
 Every figure in this README comes from one command, `python3 tools/benchmarks.py` (last run:
-<!-- n:machine -->X<!-- /n -->).
+<!-- n:machine -->Intel(R) Xeon(R) Processor @ 2.10GHz, 2 cores, 2026-11-30<!-- /n -->).
 
 ## Try it
 
@@ -26,15 +26,15 @@ cargo build --release
 cargo test
 ```
 
-**Bet 1 result** ([docs/BET1.md](docs/BET1.md)): <!-- n:bet1 -->X<!-- /n -->, with byte-identical
+**Bet 1 result** ([docs/BET1.md](docs/BET1.md)): <!-- n:bet1 -->Perceus + borrow inference removes 100% of refcount overhead on 5 of 7 golden programs; the lowest is matmul at 95.7%<!-- /n -->, with byte-identical
 output and zero ownership bugs.
 
-**Bet 2 result** ([docs/BET2.md](docs/BET2.md)): <!-- n:bet2 -->X<!-- /n --> with no annotations;
+**Bet 2 result** ([docs/BET2.md](docs/BET2.md)): <!-- n:bet2 -->99.97% of run-time bounds checks erased (166,728 of 166,779)<!-- /n --> with no annotations;
 every proof independently confirmed by Z3.
 
 **Bet 3 result** ([docs/BET3.md](docs/BET3.md)): write a kernel once as plain math (`grid`/`sum`),
 make it fast in a separate `.sched` file (layout, loop order, tiling, vectorization) that cannot
-change results. <!-- n:bet3 -->X<!-- /n -->; fuzzed shape×schedule trials are byte-identical to
+change results. <!-- n:bet3 -->Matmul n=512: 2.86 s with closures → 58 ms with a two-line schedule (naive Rust: 201 ms)<!-- /n -->; fuzzed shape×schedule trials are byte-identical to
 the interpreter.
 
 **Maps and sets** ([docs/COLLECTIONS.md](docs/COLLECTIONS.md)): `{k: v}`, `m[k] = v`, `get`, `in`,
@@ -55,7 +55,7 @@ you didn't write, what backs each guarantee, and what isn't covered yet.
 **For tools and AI agents** ([docs/AGENTS.md](docs/AGENTS.md)): `--json` gives every error a
 stable code and machine-applicable fixes; `trine fix --apply` applies them; `trine repl`, `trine fmt`, `trine lint`
 and `trine doc` format, check and document code; the one-page
-language card ([docs/CARD.md](docs/CARD.md)) teaches the language in <!-- n:card -->X<!-- /n -->, and the tests
+language card ([docs/CARD.md](docs/CARD.md)) teaches the language in <!-- n:card -->~2.6k tokens<!-- /n -->, and the tests
 run every example in it.
 
 **Text** ([docs/TEXT.md](docs/TEXT.md)): `parse_int`/`parse_float` return Options (bad input is a
@@ -63,11 +63,11 @@ value, not a crash), plus `trim`, `starts_with`/`ends_with`, `format_float`. A s
 makes allocation-heavy code fast (see the binary-trees benchmark).
 
 **Fast `run`** ([docs/RUN.md](docs/RUN.md)): `trine run` uses a cached native build when the
-program ran before <!-- n:run -->X<!-- /n -->. The VM itself: <!-- n:vm -->X<!-- /n -->.
+program ran before <!-- n:run -->(4 ms for `json.tr`, 25 ms on the VM), otherwise interprets immediately and switches to native mid-run once a background build lands (first run of `fib(35)`: 234 ms instead of 4.66 s on the VM)<!-- /n -->. The VM itself: <!-- n:vm -->`fib(27)`: 90 ms on the VM vs 34 ms in CPython, both with startup<!-- /n -->.
 
 **Benchmarks** ([docs/BENCHMARKS.md](docs/BENCHMARKS.md), also as a page:
 [docs/benchmarks.html](docs/benchmarks.html)): the same programs in Trine, C, Rust and Python
-with identical output: <!-- n:v1 -->X<!-- /n -->, with overflow and bounds safety kept. The gaps are
+with identical output: <!-- n:v1 -->Trine takes 1.04× C's time and 0.97× Rust's, and CPython 22× Trine's (geometric means)<!-- /n -->, with overflow and bounds safety kept. The gaps are
 published with their causes, and the method with the numbers.
 
 **Bet 4 result** ([docs/BET4.md](docs/BET4.md)): the content-addressed store lives in `.trine/`,

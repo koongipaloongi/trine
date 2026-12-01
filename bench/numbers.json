@@ -1,0 +1,177 @@
+{
+  "bet1": {
+    "calc": 100.0,
+    "hello": 100.0,
+    "higher_order": 100.0,
+    "matmul": 95.7,
+    "primes": 100.0,
+    "shapes": 100.0,
+    "values": 99.8
+  },
+  "bet2": {
+    "calc": [
+      0,
+      0
+    ],
+    "fbip": [
+      0,
+      0
+    ],
+    "hello": [
+      0,
+      0
+    ],
+    "higher_order": [
+      35,
+      39
+    ],
+    "json": [
+      30158,
+      30158
+    ],
+    "matmul": [
+      44,
+      88
+    ],
+    "primes": [
+      27295,
+      27295
+    ],
+    "raytrace": [
+      9567,
+      9567
+    ],
+    "server": [
+      99623,
+      99625
+    ],
+    "shapes": [
+      3,
+      3
+    ],
+    "values": [
+      3,
+      4
+    ]
+  },
+  "bet3": {
+    "kernel": 0.17560259399988354,
+    "reference": 2.8562216200002695,
+    "scheduled": 0.058099273999687284
+  },
+  "card": {
+    "bytes": 10447,
+    "tokens_est": 2612
+  },
+  "machine": {
+    "cc": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "cores": 2,
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "date": "2026-11-30",
+    "os": "Linux 6.18.44-fc-v1045",
+    "python": "3.13.18",
+    "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+    "trine": "f40f644"
+  },
+  "run": {
+    "fib35_first_run": 0.23396002199979193,
+    "fib35_vm": 4.659991917000298,
+    "json_cached": 0.0037048350000077335,
+    "json_vm": 0.024615371999971103
+  },
+  "startup": {
+    "c": 0.0008312280001518957,
+    "python": 0.010043802999916807,
+    "rust": 0.00108705499997086,
+    "trine": 0.001041767000060645
+  },
+  "v1": [
+    {
+      "compile": 0.21786356399979923,
+      "name": "fib",
+      "times": {
+        "c": 0.013335335000192572,
+        "python": 0.7438351799996781,
+        "rust": 0.02342591699971308,
+        "rust+checks": 0.04872872899977665,
+        "trine": 0.008162332000210881
+      },
+      "what": "recursive calls: fib(35)"
+    },
+    {
+      "compile": 0.3774015670001063,
+      "name": "sieve",
+      "times": {
+        "c": 0.10814839600016057,
+        "python": 3.4363536620003288,
+        "rust": 0.10421005199987121,
+        "rust+checks": 0.1290254659998027,
+        "trine": 0.15505050699994172
+      },
+      "what": "array loop: primes up to 20M"
+    },
+    {
+      "compile": 0.40505081999981485,
+      "name": "trees",
+      "times": {
+        "c": 0.47845893100020476,
+        "python": 1.320049820999884,
+        "rust": 0.48325766600009956,
+        "rust+checks": 0.5326075759999185,
+        "trine": 0.28638054799966994
+      },
+      "what": "allocation: binary trees, depth 16"
+    },
+    {
+      "compile": 0.9023901579998892,
+      "name": "nbody",
+      "times": {
+        "c": 0.020714275000045745,
+        "python": 1.8059316709995983,
+        "rust": 0.01630963299976429,
+        "rust+checks": 0.016367411999908654,
+        "trine": 0.030701998000040476
+      },
+      "what": "floats + records updated in place: 5 bodies, 500k steps"
+    },
+    {
+      "compile": 1.0857593240002643,
+      "name": "spectral",
+      "times": {
+        "c": 0.051822782999806805,
+        "python": 5.7011297340000056,
+        "rust": 0.05183157600004051,
+        "rust+checks": 0.05596020600023621,
+        "trine": 0.11587587700023505
+      },
+      "what": "floats + calls: spectral norm, n = 1000"
+    },
+    {
+      "compile": 1.4527585969999564,
+      "name": "strings",
+      "times": {
+        "c": 0.0318453770000815,
+        "python": 0.3190842779999912,
+        "rust": 0.046549619999950664,
+        "rust+checks": 0.04914131299983637,
+        "trine": 0.07314913000027445
+      },
+      "what": "text: build 300k CSV lines, split, parse"
+    },
+    {
+      "compile": 1.5363514050000049,
+      "name": "matmul",
+      "times": {
+        "c": 0.23925588099973538,
+        "rust": 0.20120944199970836,
+        "rust+checks": 0.19037640899978214,
+        "trine": 0.07930421599985493
+      },
+      "what": "kernel: 512x512 Float matmul (Trine applies matmul.sched)"
+    }
+  ],
+  "vm": {
+    "python": 0.03424607899978582,
+    "vm": 0.08991570499983936
+  }
+}

@@ -29,8 +29,10 @@ narrower integer storage (27b).
 2. **M2 Stdlib + I/O (done 2026-11-30):** JSON, time, file append/line streams, stdin lines
    (library written in Trine, `src/std/`), processes and TCP/HTTP as capabilities
    (`--allow-run`, `--allow-net`), `eprint`/`exit`, `??`; examples in `examples/tools/`.
-3. **M5 Performance:** bench/v1 in the regression gate, field access into flat lists (wide
-   records), nbody within 2× C, VM overheads (P2b), benchmark page from one command.
+3. **M5 Performance (done 2026-11-30):** bench/v1 in the regression gate (`tools/bench.py
+   --instructions`), wide records in flat lists (nbody 1.48× C), VM overheads (P2b), and every
+   published figure from `python3 tools/benchmarks.py` (`docs/BENCHMARKS.md`,
+   `docs/benchmarks.html`, the README's markers).
 4. **M3 Packages:** store per module (18c), tools across modules (18d), git deps pinned by
    content hash + lock file (35b), shared build cache (35c).
 5. **M4 Concurrency:** atomic RC in general (30), isolation checker (29), async/await (20d).

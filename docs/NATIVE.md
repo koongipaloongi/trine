@@ -208,6 +208,27 @@ all-Float record now goes through flat lists, shared appends, `==`, `in`, printi
 loops. Mutation checks are caught: appending to a shared list without copying it, and boxing
 fields in the wrong order when generalizing.
 
+## Wide records and plain counts (M5)
+
+Records of two to **eight** Floats are structs now (it was four). Wider ones used to be slower
+than cells because every element read and write was a `memcpy` of the whole record, which the C
+compiler left as a library call: nbody's 7-field bodies spent 442 M of 1.24 G instructions in
+`memcpy`. Element reads, writes and appends in flat lists now copy field by field, so the
+compiler keeps the fields in registers and drops the loads of fields nothing reads, and the rare
+slow paths (a list that isn't flat, unique or in bounds) are out-of-line cold functions, so the
+hot path is a few loads. Records wider than eight stay cells: they are passed and returned by
+value, which costs more as they grow.
+
+A program that never starts a task (no `spawn`, no `par_map`) is compiled with
+`TRINE_ONE_THREAD`: no object can be shared between threads, so reference counts are read with
+plain loads instead of relaxed atomic ones. An atomic load, even a relaxed one, stopped GCC from
+keeping list storage and counts in registers across a loop. Programs with tasks keep the
+atomic reads.
+
+nbody went from 3.7× C to about 1.2–1.5× C on this machine (1.24 G → 0.65 G instructions);
+the other benchmarks are unchanged. The regression gate (`tools/bench.py`) now covers bench/v1,
+which is how the earlier nbody regression was missed.
+
 ## Platforms and cross-compiling (M0)
 
 Native builds run on Linux (x86-64, arm64), macOS (arm64, x86-64), Windows (x86-64) and

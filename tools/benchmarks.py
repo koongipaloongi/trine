@@ -108,7 +108,7 @@ def bet1():
     for p in BET1:
         r = sh([TRINE, "rc", os.path.join(ROOT, "examples", p + ".tr")], cwd=ROOT).stdout
         row = next(l for l in r.splitlines() if l.startswith("perceus+borrow")).split()
-        out[p] = float(row[8].rstrip("%"))
+        out[p] = float(row[7].rstrip("%"))  # name dups drops (frees) ops removed overhead removed ...
     return out
 
 
@@ -146,9 +146,13 @@ def fast_run():
     d = tempfile.mkdtemp()
     shutil.copy(os.path.join(ROOT, "examples", "json.tr"), d)
     shutil.copy(os.path.join(V1, "fib.tr"), d)
-    env = dict(os.environ, TRINE_NO_BACKGROUND="1")
-    sh([TRINE, "run", os.path.join(d, "json.tr")], cwd=d, env=env)  # (builds the cache in the foreground)
-    sh([TRINE, "run", os.path.join(d, "json.tr")], cwd=d)
+    sh([TRINE, "run", os.path.join(d, "json.tr")], cwd=d)  # a miss: starts the background build
+    bins = os.path.join(d, ".trine", "bin")
+    for _ in range(600):  # wait for it to land
+        names = os.listdir(bins) if os.path.isdir(bins) else []
+        if names and not any(n.endswith(".lock") for n in names):
+            break
+        time.sleep(0.1)
     cached = timed([TRINE, "run", os.path.join(d, "json.tr")], RUNS)[0]
     interpreted = timed([TRINE, "run", os.path.join(d, "json.tr"), "--vm"], RUNS)[0]
     first = []
@@ -250,7 +254,7 @@ def summary(d):
         "bet2": f"{100 * erased / total:.2f}% of run-time bounds checks erased ({erased:,} of {total:,})",
         "bet3": f"Matmul n=512: {secs(b3['reference'])} with closures → {secs(b3['scheduled'])} with a two-line schedule (naive Rust: {secs(next(r for r in v1 if r['name'] == 'matmul')['times']['rust'])})",
         "run": f"({secs(run['json_cached'])} for `json.tr`, {secs(run['json_vm'])} on the VM), otherwise interprets immediately and switches to native mid-run once a background build lands (first run of `fib(35)`: {secs(run['fib35_first_run'])} instead of {secs(run['fib35_vm'])} on the VM)",
-        "v1": f"Trine takes {geo(vs_c):.2f}× C's time and {geo(vs_rust):.2f}× Rust's (geometric mean), and CPython {geo(py):.0f}× Trine's",
+        "v1": f"Trine takes {geo(vs_c):.2f}× C's time and {geo(vs_rust):.2f}× Rust's, and CPython {geo(py):.0f}× Trine's (geometric means)",
         "card": f"~{d['card']['tokens_est'] / 1000:.1f}k tokens",
         "vm": f"`fib(27)`: {secs(vm['vm'])} on the VM vs {secs(vm['python'])} in CPython, both with startup",
         "machine": f"{d['machine']['cpu']}, {d['machine']['cores']} cores, {d['machine']['date']}",
@@ -320,7 +324,7 @@ def write_doc(d):
         lines.append(f"| {r['name']} | {r['what']} | {fmt(t['trine'])} | {fmt(t['c'])} | {fmt(t['rust'])} | {fmt(t['rust+checks'])} | {fmt(py)} | {t['trine'] / t['c']:.2f}× | {t['trine'] / t['rust']:.2f}× | {('%.0f×' % (py / t['trine'])) if py else '-'} |")
     lines += [
         "",
-        f"Geometric mean: {s['v1']}.",
+        f"Over all of them: {s['v1']}.",
         "",
         f"Startup (empty program, best of 20): Trine {fmt(st['trine'])}, C {fmt(st['c'])}, Rust {fmt(st['rust'])}, Python {fmt(st['python'])}.",
         "",
@@ -373,8 +377,9 @@ def write_html(d):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trine benchmarks</title>
 <style>
-:root {{ --ink:#1d1d1f; --muted:#6e6e73; --line:#e5e5ea; --accent:#3b5bdb; --bg:#fbfbfd; }}
-@media (prefers-color-scheme: dark) {{ :root {{ --ink:#f2f2f7; --muted:#a1a1a6; --line:#38383a; --accent:#748ffc; --bg:#111113; }} }}
+:root {{ color-scheme:light dark; --ink:light-dark(#1d1d1f,#f2f2f7); --muted:light-dark(#6e6e73,#a1a1a6); --line:light-dark(#e5e5ea,#38383a); --accent:light-dark(#3b5bdb,#748ffc); --bg:light-dark(#fbfbfd,#111113); }}
+:root[data-theme=light] {{ color-scheme:light; }} :root[data-theme=dark] {{ color-scheme:dark; }}
+* {{ box-sizing:border-box; min-width:0; }} .wide {{ overflow-x:auto; }}
 body {{ margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 -apple-system, "Segoe UI", system-ui, sans-serif; }}
 main {{ max-width:960px; margin:0 auto; padding:40px 20px 64px; }}
 h1 {{ font-size:2rem; margin:0 0 4px; letter-spacing:-0.02em; }} h2 {{ margin:40px 0 12px; font-size:1.25rem; }}
@@ -400,7 +405,7 @@ code {{ font-family:ui-monospace, Menlo, monospace; font-size:.88em; }} li {{ ma
 <div><span class=meta>bounds checks erased</span><b>{100 * sum(v[0] for v in d['bet2'].values()) / sum(v[1] for v in d['bet2'].values()):.2f}%</b></div>
 </div>
 <h2>Native code (bench/v1)</h2>
-<table><tr><th>benchmark</th><th class=n>Trine</th><th class=n>C</th><th class=n>Rust</th><th class=n>Python</th><th>Trine ÷ C (dashed line: equal)</th></tr>{''.join(rows)}</table>
+<div class=wide><table><tr><th>benchmark</th><th class=n>Trine</th><th class=n>C</th><th class=n>Rust</th><th class=n>Python</th><th>Trine ÷ C (dashed line: equal)</th></tr>{''.join(rows)}</table></div>
 <p class=meta>Startup (empty program): Trine {fmt(d['startup']['trine'])}, C {fmt(d['startup']['c'])}, Rust {fmt(d['startup']['rust'])}, Python {fmt(d['startup']['python'])}. Rust with overflow checks, compile times and the causes of each gap: <code>docs/BENCHMARKS.md</code>.</p>
 <h2>Method</h2><ul>{method}</ul>
 <h2>The bets</h2>
@@ -416,8 +421,18 @@ code {{ font-family:ui-monospace, Menlo, monospace; font-size:.88em; }} li {{ ma
 
 
 def main():
+    only = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--only=")), None)
     if "--write" in sys.argv:
         d = json.load(open(NUMBERS))
+    elif only:
+        # re-measure some parts (bet1, bet2, bet3, run, vm, card) and keep the rest
+        sh(["cargo", "build", "--release", "-q"], cwd=ROOT)
+        d = json.load(open(NUMBERS))
+        fs = {"bet1": bet1, "bet2": bet2, "bet3": bet3, "run": fast_run, "vm": vm_vs_python, "card": card}
+        for k in only:
+            d[k] = fs[k]()
+            print(k, json.dumps(d[k]), flush=True)
+        json.dump(d, open(NUMBERS, "w"), indent=2, sort_keys=True)
     else:
         d = measure()
     write_doc(d)

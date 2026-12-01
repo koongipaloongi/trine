@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trine benchmarks</title>
+<style>
+:root { color-scheme:light dark; --ink:light-dark(#1d1d1f,#f2f2f7); --muted:light-dark(#6e6e73,#a1a1a6); --line:light-dark(#e5e5ea,#38383a); --accent:light-dark(#3b5bdb,#748ffc); --bg:light-dark(#fbfbfd,#111113); }
+:root[data-theme=light] { color-scheme:light; } :root[data-theme=dark] { color-scheme:dark; }
+* { box-sizing:border-box; min-width:0; } .wide { overflow-x:auto; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 -apple-system, "Segoe UI", system-ui, sans-serif; }
+main { max-width:960px; margin:0 auto; padding:40px 20px 64px; }
+h1 { font-size:2rem; margin:0 0 4px; letter-spacing:-0.02em; } h2 { margin:40px 0 12px; font-size:1.25rem; }
+.sub, .what, .meta { color:var(--muted); } .what { font-size:.85rem; } .meta { font-size:.85rem; }
+.big { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin:24px 0; }
+.big div { border:1px solid var(--line); border-radius:12px; padding:14px 16px; } .big b { display:block; font-size:1.6rem; }
+table { width:100%; border-collapse:collapse; font-size:.95rem; } td, th { padding:9px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+th { font-weight:600; color:var(--muted); font-size:.8rem; text-transform:uppercase; letter-spacing:.04em; }
+.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.bar { position:relative; height:22px; min-width:160px; background:color-mix(in srgb, var(--line) 50%, transparent); border-radius:6px; }
+.fill { position:absolute; inset:0 auto 0 0; background:var(--accent); opacity:.75; border-radius:6px; }
+.one { position:absolute; top:-3px; bottom:-3px; left:33.3%; border-left:2px dashed var(--muted); }
+.bar span { position:absolute; right:8px; top:1px; font-size:.85rem; font-variant-numeric:tabular-nums; }
+code { font-family:ui-monospace, Menlo, monospace; font-size:.88em; } li { margin:6px 0; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:24px; } @media (max-width:640px) { .two { grid-template-columns:1fr; } }
+</style></head><body><main>
+<h1>Trine benchmarks</h1>
+<div class=sub>Native Trine against C, Rust and Python, with overflow and bounds checks kept. Measured 2026-11-30 on Intel(R) Xeon(R) Processor @ 2.10GHz (2 cores), Trine f40f644.</div>
+<div class=big>
+<div><span class=meta>vs C (geometric mean)</span><b>1.04×</b></div>
+<div><span class=meta>vs Rust (geometric mean)</span><b>0.97×</b></div>
+<div><span class=meta>faster than CPython</span><b>22×</b></div>
+<div><span class=meta>bounds checks erased</span><b>99.97%</b></div>
+</div>
+<h2>Native code (bench/v1)</h2>
+<div class=wide><table><tr><th>benchmark</th><th class=n>Trine</th><th class=n>C</th><th class=n>Rust</th><th class=n>Python</th><th>Trine ÷ C (dashed line: equal)</th></tr><tr><td><b>fib</b><div class=what>recursive calls: fib(35)</div></td><td class=n>8 ms</td><td class=n>13 ms</td><td class=n>23 ms</td><td class=n>744 ms</td><td><div class=bar><div class=fill style='width:20%'></div><div class=one></div><span>0.61×</span></div></td></tr><tr><td><b>sieve</b><div class=what>array loop: primes up to 20M</div></td><td class=n>155 ms</td><td class=n>108 ms</td><td class=n>104 ms</td><td class=n>3436 ms</td><td><div class=bar><div class=fill style='width:48%'></div><div class=one></div><span>1.43×</span></div></td></tr><tr><td><b>trees</b><div class=what>allocation: binary trees, depth 16</div></td><td class=n>286 ms</td><td class=n>478 ms</td><td class=n>483 ms</td><td class=n>1320 ms</td><td><div class=bar><div class=fill style='width:20%'></div><div class=one></div><span>0.60×</span></div></td></tr><tr><td><b>nbody</b><div class=what>floats + records updated in place: 5 bodies, 500k steps</div></td><td class=n>31 ms</td><td class=n>21 ms</td><td class=n>16 ms</td><td class=n>1806 ms</td><td><div class=bar><div class=fill style='width:49%'></div><div class=one></div><span>1.48×</span></div></td></tr><tr><td><b>spectral</b><div class=what>floats + calls: spectral norm, n = 1000</div></td><td class=n>116 ms</td><td class=n>52 ms</td><td class=n>52 ms</td><td class=n>5701 ms</td><td><div class=bar><div class=fill style='width:75%'></div><div class=one></div><span>2.24×</span></div></td></tr><tr><td><b>strings</b><div class=what>text: build 300k CSV lines, split, parse</div></td><td class=n>73 ms</td><td class=n>32 ms</td><td class=n>47 ms</td><td class=n>319 ms</td><td><div class=bar><div class=fill style='width:77%'></div><div class=one></div><span>2.30×</span></div></td></tr><tr><td><b>matmul</b><div class=what>kernel: 512x512 Float matmul (Trine applies matmul.sched)</div></td><td class=n>79 ms</td><td class=n>239 ms</td><td class=n>201 ms</td><td class=n>-</td><td><div class=bar><div class=fill style='width:11%'></div><div class=one></div><span>0.33×</span></div></td></tr></table></div>
+<p class=meta>Startup (empty program): Trine 1 ms, C 1 ms, Rust 1 ms, Python 10 ms. Rust with overflow checks, compile times and the causes of each gap: <code>docs/BENCHMARKS.md</code>.</p>
+<h2>Method</h2><ul><li><strong>Same output.</strong> Every program prints identical output in every language; the script refuses to time a benchmark whose outputs differ.</li><li><strong>Wall clock, best of 5</strong> (Python: best of 3, or one run when a run takes over 10 s), including process startup, which is measured on its own with an empty program.</li><li><strong>Safety kept.</strong> Trine keeps overflow checks and every bounds check its verifier can&#x27;t prove. <code>rust</code> is <code>rustc -O</code> (no overflow checks), <code>rust+checks</code> adds <code>-C overflow-checks=on</code>, <code>c</code> is <code>cc -O2</code>, Python is CPython. Trine is <code>trine build</code> (<code>-O2</code>, no profile, no <code>-march=native</code>).</li><li><strong>Realistic sizes</strong>, chosen so that each run takes tens to hundreds of milliseconds.</li><li><strong>Published whatever they show.</strong> The gaps are listed with their causes.</li><li><strong>Noise.</strong> This machine&#x27;s timings move by up to ~30% between runs (the C and Rust columns move too). Changes to Trine are checked with deterministic instruction counts as well (<code>python3 tools/bench.py --instructions</code>, the regression gate).</li><li><strong>Reproduce:</strong> <code>python3 tools/benchmarks.py</code> (needs cc, rustc and python3) measures all of it and writes this page, <code>docs/BENCHMARKS.md</code>, <code>bench/numbers.json</code> and the README&#x27;s figures.</li></ul>
+<h2>The bets</h2>
+<p>Perceus + borrow inference removes 100% of refcount overhead on 5 of 7 golden programs; the lowest is matmul at 95.7%. 99.97% of run-time bounds checks erased (166,728 of 166,779). Matmul n=512: 2.86 s with closures → 58 ms with a two-line schedule (naive Rust: 201 ms).</p>
+<div class=two><table><tr><th>program</th><th class=n>refcount overhead removed</th></tr><tr><td>calc</td><td class=n>100.0%</td></tr><tr><td>hello</td><td class=n>100.0%</td></tr><tr><td>higher_order</td><td class=n>100.0%</td></tr><tr><td>matmul</td><td class=n>95.7%</td></tr><tr><td>primes</td><td class=n>100.0%</td></tr><tr><td>shapes</td><td class=n>100.0%</td></tr><tr><td>values</td><td class=n>99.8%</td></tr></table>
+<table><tr><th>program</th><th class=n>bounds checks erased</th></tr><tr><td>higher_order</td><td class=n>35 / 39</td></tr><tr><td>json</td><td class=n>30,158 / 30,158</td></tr><tr><td>matmul</td><td class=n>44 / 88</td></tr><tr><td>primes</td><td class=n>27,295 / 27,295</td></tr><tr><td>raytrace</td><td class=n>9,567 / 9,567</td></tr><tr><td>server</td><td class=n>99,623 / 99,625</td></tr><tr><td>shapes</td><td class=n>3 / 3</td></tr><tr><td>values</td><td class=n>3 / 4</td></tr></table></div>
+<h2>Running programs</h2>
+<p><code>trine run</code> uses a cached native build when the program ran before (4 ms for <code>json.tr</code>, 25 ms on the VM), otherwise interprets immediately and switches to native mid-run once a background build lands (first run of <code>fib(35)</code>: 234 ms instead of 4.66 s on the VM). The VM against CPython, <code>fib(27)</code>: 90 ms on the VM vs 34 ms in CPython, both with startup.</p>
+<p class=meta>Generated by <code>python3 tools/benchmarks.py</code> · Linux 6.18.44-fc-v1045 · cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0 · rustc 1.97.0 (2d8144b78 2026-07-07) · Python 3.13.18</p>
+</main></body></html>

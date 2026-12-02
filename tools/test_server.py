@@ -37,6 +37,12 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
         elif self.path == "/redirect":
             self.send(301, "moved", extra=[("Location", "/json")])
+        elif self.path.startswith("/slow/"):
+            # /slow/MS/NAME: answers NAME after MS milliseconds (M4: parallel fetches)
+            _, _, ms, name = self.path.split("/", 3)
+            import time
+            time.sleep(int(ms) / 1000)
+            self.send(200, f"{name}\n" * 3)
         elif self.path.startswith("/query"):
             self.send(200, self.path)
         elif self.path == "/headers":

@@ -50,8 +50,9 @@ typedef struct { Obj h; int64_t n, cap, live, ixcap; V *k, *v; uint64_t *hs; uin
 /* lines: a file read line by line (M2), through `rf`; conn: a TCP connection (M2), `sock`, with
    bytes read ahead in rb[0..rbn) */
 typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from;
-                 int32_t lines, conn; FILE *rf; intptr_t sock; char *rb; int64_t rbn; } Cap;
-#define CAP_IS_DIR(c) (!(c)->sys && !(c)->py && !(c)->lines && !(c)->conn)
+                 int32_t lines, conn; FILE *rf; intptr_t sock; char *rb; int64_t rbn; int32_t net; } Cap;
+/* net (M4): `net(sys)`, the network part of Sys (http, tcp_connect) */
+#define CAP_IS_DIR(c) (!(c)->sys && !(c)->py && !(c)->lines && !(c)->conn && !(c)->net)
 static void py_close(Cap *c);
 static void cap_close_io(Cap *c);
 #define AS_CAP(x) ((Cap *)(x).u.o)
@@ -506,7 +507,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -556,6 +557,7 @@ static void fmt_repr(Buf *b, V v) {
         if (c->py) { buf_s(b, "<python "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         if (c->lines) { buf_s(b, "<lines "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         if (c->conn) { buf_s(b, "<connection "); buf_s(b, c->shown); buf_s(b, ">"); return; }
+        if (c->net) { buf_s(b, "<net>"); return; }
         buf_s(b, "<dir "); buf_s(b, c->shown); buf_s(b, c->write ? ">" : " (read-only)>"); return;
     }
     case K_MAP: case K_SET: {
@@ -946,7 +948,8 @@ static V rt_neg(V a, int line, int col) {
    A task's output appears as if the task ran at its `spawn`: each task writes into its own
    segment, the code after a `spawn` into a new one after it, and segments are written out in
    order as they complete. Without tasks, output goes straight to stdout. */
-typedef struct Seg { char *p; int64_t n, cap; int done; char *err; struct Seg *next; } Seg;
+/* code: an `exit(status)` in program order (status + 1; 0: none) */
+typedef struct Seg { char *p; int64_t n, cap; int done; char *err; int code; struct Seg *next; } Seg;
 static rt_mutex_t seg_mu = RT_MUTEX_INIT;
 static Seg *seg_head = NULL;
 static __thread Seg *my_seg = NULL;
@@ -1180,7 +1183,7 @@ static Cap *cap_new(int sys, int write, const char *root, const char *shown) {
     c->h.rc = 1; c->h.kind = K_CAP; c->sys = sys; c->write = write;
     c->root = root ? strdup(root) : NULL; c->shown = shown ? strdup(shown) : NULL;
     c->py = 0; c->pid = 0; c->to = c->from = NULL;
-    c->lines = c->conn = 0; c->rf = NULL; c->sock = -1; c->rb = NULL; c->rbn = 0;
+    c->lines = c->conn = 0; c->rf = NULL; c->sock = -1; c->rb = NULL; c->rbn = 0; c->net = 0;
     return c;
 }
 static V cap_wrap(int ctor, V x) {
@@ -1834,8 +1837,14 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
     free(raw.p);
     return r;
 }
+static int rt_in_task(void);
+static int rt_tasks_pending(void);
+static void rt_task_error(const char *text);
+static void rt_main_error_code(const char *text, int code);
 static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
-    if (id != 97 && id != 98) rt_effect_barrier();
+    /* on a task's thread only what a task may hold is reachable (Net, a Conn or Lines moved into
+       it: the isolation rules, M4); those don't wait for other tasks */
+    if (id != 97 && id != 98 && !rt_in_task()) rt_effect_barrier();
     Cap *c = n >= 1 && IS_OBJ(a[0], K_CAP) ? AS_CAP(a[0]) : NULL;
     switch (id) {
     case 86: if (c && CAP_IS_DIR(c) && n == 3 && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) {     /* append_file */
@@ -1878,7 +1887,8 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
             } break;
     case 89: if (c && c->sys && n == 2 && IS_OBJ(a[1], K_LIST)) return rt_run_v(AS_LIST(a[1]), NULL); break;
     case 90: if (c && c->sys && n == 3 && IS_OBJ(a[1], K_LIST) && IS_OBJ(a[2], K_STR)) return rt_run_v(AS_LIST(a[1]), AS_STR(a[2])); break;
-    case 91: if (c && c->sys && n == 3 && IS_OBJ(a[1], K_STR) && a[2].tag == T_INT) {               /* tcp_connect */
+    case 99: if (c && c->sys && n == 1) { Cap *k = cap_new(0, 0, NULL, NULL); k->net = 1; return mk_obj(k); } break; /* net */
+    case 91: if (c && (c->sys || c->net) && n == 3 && IS_OBJ(a[1], K_STR) && a[2].tag == T_INT) {               /* tcp_connect */
                 const char *host = AS_STR(a[1])->data; V e = UNIT;
                 intptr_t s = tcp_open(host, a[2].u.i, &e);
                 if (s < 0) return e;
@@ -1921,7 +1931,7 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
                 return cap_ok(s);
             } break;
     case 95: if (c && c->conn && n == 1) { if (c->sock >= 0) { rt_sock_close(c->sock); c->sock = -1; } c->rbn = 0; return UNIT; } break; /* tcp_close */
-    case 96: if (c && c->sys && n == 5 && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR) && IS_OBJ(a[3], K_MAP) && IS_OBJ(a[4], K_STR))
+    case 96: if (c && (c->sys || c->net) && n == 5 && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR) && IS_OBJ(a[3], K_MAP) && IS_OBJ(a[4], K_STR))
                 return rt_http(AS_STR(a[1]), AS_STR(a[2]), AS_MAP(a[3]), AS_STR(a[4]));
              break;
     case 97: if (n == 1) {                                                                         /* eprint */
@@ -1931,6 +1941,9 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
             } break;
     case 98: if (n == 1 && a[0].tag == T_INT) {                                                    /* exit */
                 if (a[0].u.i < 0 || a[0].u.i > 255) rt_errorf(line, col, "exit status %lld is out of range (0 to 255)", (long long)a[0].u.i);
+                /* with tasks about: in program order, like an error (output after it never appears) */
+                if (rt_in_task()) { my_seg->code = (int)a[0].u.i + 1; rt_task_error(""); }
+                if (rt_tasks_pending()) rt_main_error_code("", (int)a[0].u.i + 1);
                 fflush(stdout); fflush(stderr);
                 exit((int)a[0].u.i);
             } break;
@@ -2154,7 +2167,7 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id == 67 && n == 1) return rt_reverse(a[0], line, col);
     if ((id == 55 || id == 56) && n >= 2) rt_effect_barrier();
     if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && CAP_IS_DIR(AS_CAP(a[0])) && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
-    if (id >= 86 && id <= 98) return rt_m2_builtin(id, a, n, line, col);
+    if (id >= 86 && id <= 99) return rt_m2_builtin(id, a, n, line, col);
     if (id == 56 && n == 3 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) return rt_py_call(AS_CAP(a[0]), AS_STR(a[1]), AS_STR(a[2]));
     if (id >= 31 && id <= 40) return rt_cap_builtin(id, a, n, line, col);
     if (id >= 41 && id <= 46) return rt_text_builtin(id, a, n, line, col);
@@ -2517,8 +2530,10 @@ static void rt_tasks_init(void) {
     e = getenv("TRINE_THREADS");
     if (e) rt_task_threads = atoi(e);
 }
-typedef struct Task { Obj h; rt_thread_t th; int threaded, waited, failed; int64_t dp; V f, result; Seg *seg; } Task;
+/* a task runs f(), or (par_map, 30) f over xs[lo..hi), giving a list */
+typedef struct Task { Obj h; rt_thread_t th; int threaded, waited, failed; int64_t dp; V f, result; Seg *seg; V xs; int64_t lo, hi; int chunk; } Task;
 static __thread Task *rt_cur_task;
+static int rt_in_task(void) { return rt_cur_task != NULL; }
 static int rt_running = 0; /* tasks whose thread hasn't finished */
 static rt_cond_t rt_task_cv = RT_COND_INIT;
 static int rt_tasks_pending(void) { return seg_head != NULL || __atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0; }
@@ -2555,12 +2570,14 @@ static void rt_fail_all(void) {
     while (__atomic_load_n(&rt_running, __ATOMIC_ACQUIRE) > 0) rt_cond_wait(&rt_task_cv, &seg_mu);
     for (Seg *s = seg_head; s; s = s->next) {
         if (s->n) fwrite(s->p, 1, s->n, stdout);
-        if (s->err && s->err[0]) { fflush(stdout); fputs(s->err, stderr); exit(1); }
+        if (s->err && (s->err[0] || s->code)) { fflush(stdout); fputs(s->err, stderr); fflush(stderr); exit(s->code ? s->code - 1 : 1); }
     }
     fflush(stdout);
     exit(1);
 }
-static void rt_main_error(const char *text) {
+static void rt_main_error_code(const char *text, int code);
+static void rt_main_error(const char *text) { rt_main_error_code(text, 0); }
+static void rt_main_error_code(const char *text, int code) {
     if (!my_seg) {
         /* the program's output is direct: tasks still running were spawned by it earlier and
            come first (their segments are all before this point) */
@@ -2571,6 +2588,7 @@ static void rt_main_error(const char *text) {
         rt_mutex_unlock(&seg_mu);
     }
     my_seg->err = strdup(text);
+    my_seg->code = code;
     my_seg->done = 1;
     rt_fail_all();
 }
@@ -2589,7 +2607,16 @@ static void *rt_task_main(void *arg) {
     jmp_buf jb;
     if (!setjmp(jb)) {
         rt_task_jb = &jb;
-        t->result = rt_call_value(t->dp + 1, t->f, NULL, 0, 0, 0);
+        if (t->chunk) {
+            List *in = AS_LIST(t->xs), *o = list_new(0);
+            t->result = mk_obj(o); /* (owned here first, so an error frees it with the task) */
+            for (int64_t i = t->lo; i < t->hi; i++) {
+                V a[1] = {cpy(list_get(in, i))};
+                list_push_raw(o, rt_call_value(t->dp + 1, t->f, a, 1, 0, 0));
+            }
+        } else {
+            t->result = rt_call_value(t->dp + 1, t->f, NULL, 0, 0, 0);
+        }
     }
     rt_task_jb = NULL;
     rt_mutex_lock(&seg_mu);
@@ -2610,13 +2637,15 @@ static int rt_tasks_parallel(void) {
 #endif
 }
 
-static V rt_spawn(int64_t dp, V f, int line, int col) {
+static Task *rt_task_new(int64_t dp) {
     Task *t = rt_alloc(sizeof(Task));
     t->h.rc = 1; t->h.kind = K_TASK;
     t->threaded = 0; t->waited = 1; t->failed = 0; t->dp = dp; t->seg = NULL; t->result = UNIT; t->f = UNIT;
-    if (rt_tasks_parallel()) {
-        rt_share(f);
-        t->f = cpy(f);
+    t->xs = UNIT; t->lo = t->hi = 0; t->chunk = 0;
+    return t;
+}
+/* start t on its own thread, its output ordered at this point (t->f etc. already set and shared) */
+static void rt_task_start(Task *t) {
         Seg *ts = seg_new(), *next = seg_new();
         rt_mutex_lock(&seg_mu);
         Seg *cur = my_seg;
@@ -2628,14 +2657,23 @@ static V rt_spawn(int64_t dp, V f, int line, int col) {
         rt_mutex_unlock(&seg_mu);
         t->threaded = 1; t->waited = 0;
         int ok = rt_thread_start(&t->th, rt_task_main, t);
-        if (ok) return mk_obj(t);
+        if (ok) return;
         t->threaded = 0; t->waited = 1;
         /* no thread: run it here, into its own segment */
         Seg *mine = my_seg;
         my_seg = ts;
+        Task *was = rt_cur_task;
         rt_task_main(t);
+        rt_cur_task = was;
         my_seg = mine;
         if (t->failed) rt_fail_all();
+}
+static V rt_spawn(int64_t dp, V f, int line, int col) {
+    Task *t = rt_task_new(dp);
+    if (rt_tasks_parallel()) {
+        rt_share(f);
+        t->f = cpy(f);
+        rt_task_start(t);
         return mk_obj(t);
     }
     t->result = rt_call_value(dp, f, NULL, 0, line, col);
@@ -2672,13 +2710,73 @@ static void rt_task_release(Obj *o) {
     rt_task_join(t);
     drop(t->result);
     drop(t->f);
+    drop(t->xs);
 }
 
+/* whether a capability is reachable from v: authority only travels in capability objects, so
+   code given none can only compute and print */
+static int rt_reaches_cap(V v) {
+    int64_t n = 0, cap = 64;
+    V *st = malloc(sizeof(V) * cap);
+    if (!st) rt_oom();
+    st[n++] = v;
+    int found = 0;
+    while (n && !found) {
+        V x = st[--n];
+        if (x.tag != T_OBJ) continue;
+        Obj *o = x.u.o;
+#define REACH_PUSH(e) do { if (n == cap) { cap *= 2; st = realloc(st, sizeof(V) * cap); if (!st) rt_oom(); } st[n++] = (e); } while (0)
+        switch (o->kind) {
+        case K_CAP: case K_TASK: found = 1; break;
+        case K_LIST: { List *l = (List *)o; if (l->st == ST_V) for (int64_t i = 0; i < l->len; i++) REACH_PUSH(LV(l)[i]); break; }
+        case K_CTOR: { Ctor *c = (Ctor *)o; for (int i = 0; i < c->n; i++) REACH_PUSH(c->f[i]); break; }
+        case K_CLOSURE: { Closure *c = (Closure *)o; for (int i = 0; i < c->n; i++) REACH_PUSH(c->env[i]); break; }
+        case K_MAP: case K_SET: { Map *m = (Map *)o; for (int64_t i = 0; i < m->n; i++) if (m->alive[i]) { REACH_PUSH(m->k[i]); if (o->kind == K_MAP) REACH_PUSH(m->v[i]); } break; }
+        default: break;
+        }
+#undef REACH_PUSH
+    }
+    free(st);
+    return found;
+}
+/* par_map in general (30): any function that can't reach the outside world (no capability in
+   it or in the list) runs on chunks of the list as tasks. Values both sides read are shared
+   (atomic counts) first; everything else keeps plain counts. Output and the first error come in
+   list order, as for tasks. */
+static int par_tasks(int64_t dp, V f, V xs, List *out) {
+    List *l = AS_LIST(xs);
+    if (!rt_tasks_parallel() || l->len < 2 || dp + 2 >= TRINE_MAX_DEPTH) return 0;
+    if (!(f.tag == T_FN || IS_OBJ(f, K_CLOSURE))) return 0;
+    if (rt_reaches_cap(f) || rt_reaches_cap(xs)) return 0;
+    int t = par_threads(l->len * PAR_MIN_CHUNK); /* (any size: a call can be slow) */
+    if (t > l->len) t = (int)l->len;
+    if (t < 2) return 0;
+    rt_share(f);
+    rt_share(xs);
+    Task *ts[64];
+    int64_t per = (l->len + t - 1) / t;
+    int k = 0;
+    for (int64_t lo = 0; lo < l->len; lo += per, k++) {
+        Task *tk = rt_task_new(dp);
+        tk->f = cpy(f); tk->xs = cpy(xs); tk->chunk = 1;
+        tk->lo = lo; tk->hi = lo + per > l->len ? l->len : lo + per;
+        rt_task_start(tk);
+        ts[k] = tk;
+    }
+    for (int i = 0; i < k; i++) {
+        rt_task_join(ts[i]);
+        List *r = AS_LIST(ts[i]->result);
+        for (int64_t j = 0; j < r->len; j++) list_push_raw(out, cpy(list_get(r, j)));
+        drop(mk_obj(ts[i]));
+    }
+    return 1;
+}
 static V rt_par_map(int64_t dp, V f, V xs, int line, int col) {
     if (xs.tag != T_OBJ || xs.u.o->kind != K_LIST) rt_error(line, col, "bad arguments to `par_map`");
     List *l = AS_LIST(xs);
     List *out = list_new(0);
     if (l->len && par_try(dp, f, l, out, line, col)) return mk_obj(out);
+    if (par_tasks(dp, f, xs, out)) return mk_obj(out);
     for (int64_t i = 0; i < l->len; i++) {
         V a[1] = {cpy(list_get(l, i))};
         list_push_raw(out, rt_call_value(dp, f, a, 1, line, col));

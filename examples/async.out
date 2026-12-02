@@ -1,0 +1,12 @@
+analyzing the
+analyzing cat
+analyzing and
+analyzing fish
+all started
+the: 4 (longest word 4)
+cat: 2 (longest word 4)
+and: 2 (longest word 4)
+fish: 0 (longest word 4)
+[Ok(0), Ok(10), Err("2 is not allowed"), Ok(30), Ok(40)]
+["BIRD!"]
+34

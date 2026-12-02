@@ -1,0 +1,12 @@
+# a connection belongs to one task at a time (M4, isolation)
+async fn reader(conn: Conn) -> Result[Str, Str]:
+  tcp_read_all(conn)
+
+fn main(sys):
+  match tcp_connect(sys, "localhost", 7):
+    Ok(conn) =>
+      let a = reader(conn)
+      let b = reader(conn)
+      print(await a)
+      print(await b)
+    Err(e) => print(e)

@@ -24,6 +24,9 @@ pub enum Cap {
     Lines { shown: String, r: std::cell::RefCell<Option<std::io::BufReader<std::fs::File>>> },
     /// a TCP connection (M2): `tcp_connect(sys, host, port)`; closed when dropped or by `tcp_close`
     Conn { shown: String, s: std::cell::RefCell<Option<(std::io::BufReader<std::net::TcpStream>, std::net::TcpStream)>> },
+    /// the network part of Sys (M4): `net(sys)`; http and tcp_connect to granted hosts, nothing
+    /// else, so tasks may hold it
+    Net,
 }
 
 /// The Python bridge (37a). The script runs in its own `python3` process under a small driver
@@ -587,7 +590,8 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             effect();
             run_process(cmd, Some(input))
         }
-        ("tcp_connect", [Value::Cap(c), Value::Str(host), Value::Int(port)]) if matches!(**c, Cap::Sys) => {
+        ("net", [Value::Cap(c)]) if matches!(**c, Cap::Sys) => Value::Cap(Rc::new(Cap::Net)),
+        ("tcp_connect", [Value::Cap(c), Value::Str(host), Value::Int(port)]) if matches!(**c, Cap::Sys | Cap::Net) => {
             effect();
             match tcp_open(host, *port) {
                 Err(m) => err(m),
@@ -651,7 +655,7 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             }
             Value::Unit
         }
-        ("http", [Value::Cap(c), Value::Str(method), Value::Str(url), Value::Map(hs), Value::Str(body)]) if matches!(**c, Cap::Sys) => {
+        ("http", [Value::Cap(c), Value::Str(method), Value::Str(url), Value::Map(hs), Value::Str(body)]) if matches!(**c, Cap::Sys | Cap::Net) => {
             effect();
             let mut headers = Vec::new();
             for (k, v) in hs.iter() {
@@ -1084,6 +1088,7 @@ fn d_shown(c: &Cap) -> String {
     match c {
         Cap::Dir { shown, .. } => shown.clone(),
         Cap::Sys => "sys".into(),
+        Cap::Net => "net".into(),
         Cap::Py(p) => p.shown.clone(),
         Cap::Lines { shown, .. } | Cap::Conn { shown, .. } => shown.clone(),
     }
@@ -1107,5 +1112,6 @@ pub fn repr(c: &Cap) -> String {
         Cap::Py(p) => format!("<python {}>", p.shown),
         Cap::Lines { shown, .. } => format!("<lines {}>", shown),
         Cap::Conn { shown, .. } => format!("<connection {}>", shown),
+        Cap::Net => "<net>".into(),
     }
 }

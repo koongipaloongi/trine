@@ -192,7 +192,8 @@ value (in place when not shared). Records are single-variant types with named fi
 ### 3.6 Capabilities
 
 `main(sys)` receives the only `Sys`; no expression can create one. Outside-world operations
-take a capability: `args env read_line read_all now seed dir run run_input tcp_connect http`
+take a capability: `args env read_line read_all now seed dir run run_input net tcp_connect http`
+(`net(sys)` gives a `Net`: http and tcp_connect take a `Sys` or a `Net`)
 take `Sys`; `read_file write_file append_file list_dir subdir readonly open_lines python` take
 a `Dir`; `next_line` takes the `Lines` that `open_lines` gives; `tcp_send tcp_read_line
 tcp_read_all tcp_close` take the `Conn` that `tcp_connect` gives; `py_call` takes a `Py`.
@@ -222,17 +223,29 @@ the program carries on after the loop. Generators can't be compared with `==`.
 `spawn(f)` with `f : () -> T` returns a `Task[T]`; `wait(t)` returns the `T`. The argument is a
 lambda or the name of a function without parameters. Rules, checked statically:
 
-- A task gets data, not authority: a lambda passed to `spawn` can't capture a value whose type
-  contains a capability or a function.
+- **Isolation** (what a task may hold, so tasks can't race): a lambda passed to `spawn` can
+  capture data, a `Net` (shared freely), or a `Conn` / `Lines` (or a value holding one), which
+  *moves* into the task: the function can't use it after the `spawn`, and a `spawn` inside a
+  loop can't take one bound outside the loop. It can't capture a `Sys`, a `Dir`, a `Py`, a
+  function value or a task.
 - A task stays in the function that spawned it: `Task` can't appear in a function's parameter or
-  result types, inside another type (a list of tasks, an `Option[Task[T]]`, ...), or among a
-  lambda's captures.
+  result types, inside another type other than a list (`List[Task[T]]` is allowed; an
+  `Option[Task[T]]` is not), or among a lambda's captures.
+
+`async fn f(params) -> T: body` declares an ordinary function whose calls start tasks: `f(a, b)`
+evaluates the arguments, then is `spawn(fn() => f(a', b'))` (so the arguments follow the
+isolation rules) and has type `Task[T]`. `await e` is `wait(e)`. An async function can't be used
+as a value, can't be a generator, and `main` can't be async.
 
 Dynamically, a program with tasks behaves exactly as if each task ran to completion at its
 `spawn`: same output in the same order, same error (and nothing the program did after a failed
-spawn is visible). Native code runs tasks on their own threads; a task that hasn't been waited
-for is joined when it is dropped, at the latest when its function returns. Tasks can't be
-compared with `==`.
+spawn is visible), `exit(n)` included. Native code runs tasks on their own threads; a task that
+hasn't been waited for is joined when it is dropped, at the latest when its function returns.
+Tasks can't be compared with `==`. One relaxation: network operations (through a `Net` or a
+moved `Conn`) in a task may happen while earlier tasks are still running, so a server can see
+requests in a different order, and requests of later tasks may have been sent when an earlier
+task fails; what the program prints, and the error it reports, are still exactly the
+sequential ones.
 
 ### 3.9 Modules
 

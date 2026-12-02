@@ -45,12 +45,13 @@ impl Scheme {
 }
 
 /// Built-in traits (closed: only these types implement them, through the operators).
-const BUILTIN_TRAITS: [(&str, &[&str], &str); 5] = [
+const BUILTIN_TRAITS: [(&str, &[&str], &str); 6] = [
     ("Num", &["Int", "Float"], "a number (Int or Float)"),       // - * / unary -, abs, sum
     ("Add", &["Int", "Float", "Str", "List"], "a number, Str or List"), // +
     ("Ord", &["Int", "Float", "Str"], "comparable (Int, Float, Str, or a tuple of those)"), // < <= > >=, min, max, sort
     ("Sized", &["List", "Str", "Map", "Set"], "a List, Str, Map or Set"), // len
     ("Seq", &["List", "Str"], "a List or Str"),                            // x[a:b]
+    ("Network", &["Sys", "Net"], "a Sys or a Net (`net(sys)`)"),           // http, tcp_connect
 ];
 
 fn map_t(k: Type, v: Type) -> Type {
@@ -124,7 +125,7 @@ impl Checker {
             "Dir" => a.dir = true,
             "Py" => a.py = true,
             "Lines" => a.dir = true,
-            "Conn" => a.net = true,
+            "Conn" | "Net" => a.net = true,
             "Fn" => a.callbacks = true,
             _ => {}
         }
@@ -217,7 +218,7 @@ pub fn addr<T>(x: &T) -> usize {
     x as *const T as usize
 }
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net"];
 
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
@@ -550,15 +551,23 @@ impl Checker {
             "next_line" => func(vec![con("Lines")], Type::Con("Option".into(), Rc::new(vec![con("Str")]))),
             "run" => func(vec![con("Sys"), list(con("Str"))], res_t(Type::Con("#T3".into(), Rc::new(vec![con("Int"), con("Str"), con("Str")])))),
             "run_input" => func(vec![con("Sys"), list(con("Str")), con("Str")], res_t(Type::Con("#T3".into(), Rc::new(vec![con("Int"), con("Str"), con("Str")])))),
-            "tcp_connect" => func(vec![con("Sys"), con("Str"), con("Int")], res_t(con("Conn"))),
+            // M4: `net(sys)` is the network part of `sys` alone; http and tcp_connect take either
+            "net" => func(vec![con("Sys")], con("Net")),
+            "tcp_connect" => {
+                self.deferred.push((a.clone(), "Network".into(), sp));
+                func(vec![a.clone(), con("Str"), con("Int")], res_t(con("Conn")))
+            }
             "tcp_send" => func(vec![con("Conn"), con("Str")], res_t(con("Unit"))),
             "tcp_read_line" => func(vec![con("Conn")], res_t(Type::Con("Option".into(), Rc::new(vec![con("Str")])))),
             "tcp_read_all" => func(vec![con("Conn")], res_t(con("Str"))),
             "tcp_close" => func(vec![con("Conn")], con("Unit")),
-            "http" => func(
-                vec![con("Sys"), con("Str"), con("Str"), map_t(con("Str"), con("Str")), con("Str")],
+            "http" => {
+                self.deferred.push((a.clone(), "Network".into(), sp));
+                func(
+                vec![a.clone(), con("Str"), con("Str"), map_t(con("Str"), con("Str")), con("Str")],
                 res_t(Type::Con("#T3".into(), Rc::new(vec![con("Int"), map_t(con("Str"), con("Str")), con("Str")]))),
-            ),
+            )
+            }
             "eprint" => func(vec![a.clone()], con("Unit")),
             "exit" => func(vec![con("Int")], a),
             // scoped tasks (28b)
@@ -660,7 +669,7 @@ impl Checker {
             }
             TypeExpr::Named(n, args) => {
                 let arity = match n.as_str() {
-                    "Int" | "Float" | "Bool" | "Str" | "Unit" | "Sys" | "Dir" | "Py" | "Lines" | "Conn" => 0,
+                    "Int" | "Float" | "Bool" | "Str" | "Unit" | "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net" => 0,
                     "List" | "Set" | "Gen" | "Task" => 1,
                     "Map" => 2,
                     _ if args.is_empty() && tvars.contains_key(n) => return Ok(tvars[n].clone()), // `Self`, impl params
@@ -1691,6 +1700,48 @@ pub fn stmt_span(s: &Stmt) -> Span {
     }
 }
 
+/// What a task can do with a captured value (29)
+enum Reach {
+    /// data, or a Net: any number of tasks may hold it at once
+    Free,
+    /// a Conn or a Lines (state that changes as it is used): it moves into the task
+    Moved,
+    /// authority a task may not hold (what it is)
+    Forbidden(&'static str),
+}
+
+impl Checker {
+    fn task_reach(&self, t: &Type, seen: &mut Vec<String>) -> Reach {
+        let Type::Con(n, args) = self.resolve(t) else { return Reach::Free };
+        let mut r = match n.as_str() {
+            "Sys" => return Reach::Forbidden("the system capability"),
+            "Dir" => return Reach::Forbidden("a directory (files could race)"),
+            "Py" => return Reach::Forbidden("a Python process"),
+            "Fn" => return Reach::Forbidden("a function value"),
+            "Task" => return Reach::Forbidden("a task"),
+            "Conn" | "Lines" => Reach::Moved,
+            _ => Reach::Free,
+        };
+        let mut parts: Vec<Type> = args.iter().cloned().collect();
+        if let Some(cs) = self.adts.get(&n) {
+            if !seen.contains(&n) {
+                seen.push(n.clone());
+                for cn in cs {
+                    parts.extend(self.ctors[cn].fields.iter().cloned());
+                }
+            }
+        }
+        for x in &parts {
+            match self.task_reach(x, seen) {
+                Reach::Forbidden(w) => return Reach::Forbidden(w),
+                Reach::Moved => r = Reach::Moved,
+                Reach::Free => {}
+            }
+        }
+        r
+    }
+}
+
 /// How many times `check` ran in this process (for the compiler-throughput budget, P4).
 pub static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -1867,7 +1918,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
         };
         let expected = info.methods.clone();
         let TypeExpr::Named(head, targs) = &imp.ty else { unreachable!() };
-        if matches!(head.as_str(), "Sys" | "Dir" | "Py" | "Lines" | "Conn") {
+        if matches!(head.as_str(), "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net") {
             return Err(terr(imp.span, format!("`{}` is a capability and can't implement traits: what it can do is fixed by the language", head)));
         }
         let mut pnames = Vec::new();
@@ -2042,7 +2093,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
                         c.unify(&a[0], &list(a[1].clone()), *sp)?;
                     }
                 }
-                "Sized" | "Seq" | "Key" => {} // checked when the value exists
+                "Sized" | "Seq" | "Key" | "Network" => {} // checked when the value exists
                 _ => return Err(terr(*sp, format!("can't tell which `{}` impl to use here; add a type annotation", tr))),
             }
         }
@@ -2084,23 +2135,37 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
                 return Err(terr(f.span, format!("`{}` takes or returns a task: a task is waited for in the function that spawned it (pass the result instead)", f.name)));
             }
         }
+        // a list of tasks is fine (M4: start several, then wait for each); a task inside
+        // anything else is not
+        let list_of_tasks = |t: &Type| matches!(c.resolve(t), Type::Con(n, a) if n == "List" && matches!(c.resolve(&a[0]), Type::Con(m, b) if m == "Task" && !b.iter().any(|x| has_task(&c, x, true))));
         for (sp, t) in &c.task_exprs {
-            if has_task(&c, t, false) && !matches!(c.resolve(t), Type::Con(n, _) if n == "Fn") {
+            if has_task(&c, t, false) && !matches!(c.resolve(t), Type::Con(n, _) if n == "Fn") && !list_of_tasks(t) {
                 return Err(terr(*sp, format!("a task can't be stored in another value (this is {}): wait for it in the function that spawned it", c.show(t))));
             }
         }
         for (sp, v, t) in &c.lam_caps {
-            if matches!(c.resolve(t), Type::Con(n, _) if n == "Task") {
+            if has_task(&c, t, true) {
                 return Err(terr(*sp, format!("a lambda can't capture the task `{}`: wait for it in the function that spawned it", v)));
             }
         }
+        // the isolation rules (29): what a task may hold, so that tasks can't race
+        let mut moved = Vec::new();
         for (sp, v, t) in &c.spawn_caps {
-            let mut a = Authority::default();
-            c.authority_of(t, &mut a, &mut vec![]);
-            let what = if a.sys || a.dir || a.py || a.net { Some("a capability") } else if a.callbacks { Some("a function value") } else { None };
-            if let Some(w) = what {
-                return Err(terr(*sp, format!("a task can't use `{}`, which holds {}: tasks run alongside the rest of the program, so they get data, not authority", v, w)));
+            match c.task_reach(t, &mut vec![]) {
+                Reach::Forbidden(w) if v.starts_with("#x") => {
+                    return Err(terr(*sp, format!("an argument of this async call holds {}: an async function runs as a task alongside the rest of the program, so its arguments can be data, a Net (`net(sys)`), or a connection or line reader it takes over, not other authority", w)));
+                }
+                Reach::Forbidden(w) => {
+                    return Err(terr(*sp, format!("a task can't use `{}`, which holds {}: tasks run alongside the rest of the program, so they get data, a Net (`net(sys)`), or a connection or line reader of their own, not other authority", v, w)));
+                }
+                Reach::Moved => moved.push((*sp, v.clone())),
+                Reach::Free => {}
             }
+        }
+        if !moved.is_empty() {
+            let types: HashMap<usize, Type> = c.rec_exprs.iter().map(|(a, t)| (*a, t.clone())).collect();
+            let movable = |e: &Expr| types.get(&addr(e)).map_or(false, |t| matches!(c.task_reach(t, &mut vec![]), Reach::Moved));
+            crate::isolation::check_moves(prog, &moved, &movable)?;
         }
     }
     let ctors = c.ctors.iter().map(|(k, v)| (k.clone(), (v.adt.clone(), v.fields.len()))).collect();
@@ -2112,7 +2177,7 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
             if n == "List" {
                 info.list_exprs.insert(*a);
             }
-            if matches!(n.as_str(), "Str" | "List" | "Map" | "Set" | "Sys" | "Dir" | "Py" | "Lines" | "Conn") || c.adts.contains_key(&n) {
+            if matches!(n.as_str(), "Str" | "List" | "Map" | "Set" | "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net") || c.adts.contains_key(&n) {
                 info.heap_exprs.insert(*a);
             }
         }

@@ -1,0 +1,7 @@
+# an async function is called, not passed around (M4)
+async fn twice(x: Int) -> Int:
+  x * 2
+
+fn main():
+  let f = twice
+  print(await f(1))

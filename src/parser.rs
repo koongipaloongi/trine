@@ -98,6 +98,7 @@ pub fn finish(mut prog: Program) -> PResult<Program> {
     add_prelude(&mut prog);
     crate::records::resolve_names(&mut prog)?;
     add_dispatchers(&mut prog);
+    crate::asyncs::desugar(&mut prog)?;
     crate::hygiene::run(&mut prog);
     Ok(prog)
 }
@@ -334,9 +335,18 @@ impl Parser {
                     let f = self.externdef()?;
                     items.push(Item::Fn(f));
                 }
+                Tok::Ident(w) if w == "async" && matches!(self.peek_at(1), Tok::Fn) => {
+                    let f = self.asyncdef()?;
+                    items.push(Item::Fn(f));
+                }
                 Tok::Ident(w) if w == "pub" => {
                     self.advance();
                     match self.peek() {
+                        Tok::Ident(w) if w == "async" && matches!(self.peek_at(1), Tok::Fn) => {
+                            let f = self.asyncdef()?;
+                            self.public.push(f.name.clone());
+                            items.push(Item::Fn(f));
+                        }
                         Tok::Ident(w) if w == "const" => {
                             let f = self.constdef()?;
                             self.public.push(f.name.clone());
@@ -519,6 +529,16 @@ impl Parser {
         }
         self.advance();
         Ok(params)
+    }
+
+    /// `async fn ...` (20d): an ordinary function, marked; calls to it start tasks (asyncs.rs)
+    fn asyncdef(&mut self) -> PResult<FnDef> {
+        self.advance();
+        let mut f = self.fndef()?;
+        let sp = f.span;
+        let mark = Expr { kind: ExprKind::Var(crate::asyncs::MARK.into()), span: sp };
+        f.body.insert(0, Stmt::Expr(Expr { kind: ExprKind::Call(Box::new(mark), vec![]), span: sp }));
+        Ok(f)
     }
 
     fn fndef(&mut self) -> PResult<FnDef> {
@@ -1168,6 +1188,18 @@ impl Parser {
     }
 
     fn unary_expr(&mut self) -> PResult<Expr> {
+        // `await t` (20d): `wait(t)`
+        if matches!(self.peek(), Tok::Ident(w) if w == "await") && matches!(self.peek_at(1), Tok::Ident(_) | Tok::LParen) {
+            let sp = self.advance().span;
+            self.depth += 1;
+            if self.depth > MAX_NESTING {
+                return Err(self.err(format!("expression nested more than {} levels deep", MAX_NESTING)));
+            }
+            let e = self.unary_expr();
+            self.depth -= 1;
+            let wait = Expr { kind: ExprKind::Var("wait".into()), span: sp };
+            return Ok(Expr { kind: ExprKind::Call(Box::new(wait), vec![e?]), span: sp });
+        }
         if self.at(&Tok::Minus) || self.at(&Tok::Not) {
             // prefix chains (- - - x) recurse without passing through expr(): count them too
             self.depth += 1;

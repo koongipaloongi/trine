@@ -1329,6 +1329,7 @@ fn builtin_name(n: &str) -> &'static str {
         "http" => "http",
         "eprint" => "eprint",
         "exit" => "exit",
+        "net" => "net",
         "floor" => "floor",
         "ceil" => "ceil",
         "round" => "round",

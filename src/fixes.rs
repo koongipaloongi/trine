@@ -37,6 +37,11 @@ pub fn code(e: &Error) -> &'static str {
     let m = e.msg.as_str();
     let table: &[(&str, &str)] = &[
         ("is only allowed in a generator", "yield-outside-generator"),
+        ("moved into the task started at", "task-moved"),
+        ("a task started in a loop can't take", "task-moved"),
+        ("tasks run alongside the rest of the program", "task-authority"),
+        ("runs as a task alongside", "task-authority"),
+        ("is an async function: call it", "async-as-value"),
         ("outside a loop", "outside-loop"),
         ("can't return a value: its values come from `yield`", "generator-returns"),
         ("is never used", "unused-variable"),

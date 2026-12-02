@@ -138,10 +138,12 @@ patterns. Only names marked `pub` (`pub fn`, `pub type`, `pub trait`) are visibl
   `sum(xs)`, `min(xs)`, `max(xs)` (a non-empty list), `sum(xs, 0.0)` (any list),
   `sum(n, zero, fn(i) => term)` (adds `term` for i in 0..n-1)
 - **Lists:** `len`, `push`, `range(n)` / `range(a, b)`, `grid(rows, cols, fn(r, c) => v)`,
-  `par_map(f, xs)` (= `[f(x) for x in xs]`; native builds run pure number-crunching `f` on all cores)
+  `par_map(f, xs)` (= `[f(x) for x in xs]`; native builds run it on all cores when `f` and `xs` hold no capability)
 - **Tasks:** `let t = spawn(fn() => work(x))` ... `wait(t)`: runs alongside, behaves as if run
-  at the spawn (same output order and errors). A task captures data, not capabilities or
-  functions, and can't leave the function that spawned it.
+  at the spawn (same output order and errors). A task captures data or a `Net` (`net(sys)`);
+  a `Conn` moves into it; never a Sys, Dir or function. It stays in its function (a list of
+  tasks is fine). `async fn fetch(n: Net, url: Str) -> ...`: each call starts a task;
+  `await t` waits (`let ts = [fetch(n, u) for u in urls]`, then `await` each)
 - **C math:** `extern fn hypot(x: Float, y: Float) -> Float` declares a C function on numbers
   (libm math is always allowed; anything else needs `--allow-c`; see docs/FFI.md)
 - **Python:** `python(dir, "helper.py")` → `Result[Py, Str]` (needs `--allow-python`);

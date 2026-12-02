@@ -838,6 +838,11 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("typo", "unknown-name", true),
         ("break_outside_loop", "outside-loop", false),
         ("continue_in_lambda", "outside-loop", false),
+        ("task_conn_twice", "task-moved", false),
+        ("task_conn_loop", "task-moved", false),
+        ("task_sys", "task-authority", false),
+        ("task_dir", "task-authority", false),
+        ("async_as_value", "async-as-value", false),
     ];
     let dir = std::env::temp_dir().join(format!("trine-fix-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1542,8 +1547,8 @@ fn tasks_run_in_parallel_in_program_order_and_race_free() {
     }
     // the rules: data, not authority; a task stays in its function
     for (src, msg) in [
-        ("fn main(sys):\n  match dir(sys, \".\"):\n    Ok(d) =>\n      let t = spawn(fn() => read_file(d, \"x\"))\n      print(wait(t))\n    Err(e) => print(e)\n", "which holds a capability"),
-        ("fn main():\n  let ts = [spawn(fn() => 1)]\n  print(len(ts))\n", "a task can't be stored in another value"),
+        ("fn main(sys):\n  match dir(sys, \".\"):\n    Ok(d) =>\n      let t = spawn(fn() => read_file(d, \"x\"))\n      print(wait(t))\n    Err(e) => print(e)\n", "which holds a directory"),
+        ("fn main():\n  let ts = Some(spawn(fn() => 1))\n  print(ts)\n", "a task can't be stored in another value"),
         ("fn mk():\n  spawn(fn() => 1)\n\nfn main():\n  print(wait(mk()))\n", "takes or returns a task"),
         ("fn main():\n  let t = spawn(fn() => 1)\n  let f = fn() => wait(t)\n  print(f())\n", "a lambda can't capture the task"),
         ("fn main():\n  let g = fn(x) => x + 1\n  let t = spawn(fn() => g(1))\n  print(wait(t))\n", "which holds a function value"),
@@ -1873,4 +1878,76 @@ fn two_package_project_builds_reproducibly_from_a_clean_checkout() {
     assert!(ok, "{}", err);
     assert_eq!(out, "area 2400\n");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Roadmap M4: a parallel HTTP fetcher (examples/tools/fetch_all.tr, `async fn` over a `Net`)
+/// prints the same thing on every engine and on every run, whatever the timing; natively the
+/// requests overlap. par_map over closures and records runs in parallel and stays deterministic.
+#[test]
+fn parallel_fetcher_is_deterministic_and_concurrent() {
+    if cfg!(windows) || Command::new("python3").arg("--version").output().is_err() || !has_cc() {
+        eprintln!("skipping: needs python3 (the test server) and a C compiler");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("trine-m4-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let ports = tmp.join("ports");
+    let mut server = Command::new("python3").arg(root().join("tools/test_server.py")).arg(&ports).spawn().unwrap();
+    let mut waited = 0;
+    while !ports.exists() && waited < 100 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        waited += 1;
+    }
+    let hp = std::fs::read_to_string(&ports).expect("the test server didn't start").split_whitespace().next().unwrap().to_string();
+    let base = format!("http://localhost:{}", hp);
+    // five slow pages (1.5 s one after another), a fast one, a missing one, a refused connection
+    let urls: Vec<String> = vec![
+        format!("{}/slow/300/a", base),
+        format!("{}/slow/300/b", base),
+        format!("{}/json", base),
+        format!("{}/slow/300/c", base),
+        format!("{}/nope", base),
+        format!("{}/slow/300/d", base),
+        "http://localhost:1/refused".to_string(),
+        format!("{}/slow/300/e", base),
+    ];
+    let prog = root().join("examples/tools/fetch_all.tr");
+    let exe = tmp.join(format!("fetch_all{}", std::env::consts::EXE_SUFFIX));
+    let (ok, _, e) = trine(&["build", prog.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--debug"]);
+    assert!(ok, "{}", e);
+    let run = |cmd: &mut Command| -> (String, f64) {
+        let t = std::time::Instant::now();
+        let o = cmd.env("TRINE_NO_CACHE", "1").env("TRINE_LEAKCHECK", "1").output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        (String::from_utf8_lossy(&o.stdout).replace(&base, "BASE"), t.elapsed().as_secs_f64())
+    };
+    let mut args = vec!["--allow-net=localhost".to_string(), "--".to_string()];
+    args.extend(urls.iter().cloned());
+    let (want, _) = run(Command::new(env!("CARGO_BIN_EXE_trine")).arg("run").arg(&prog).arg("--interp").args(&args));
+    assert!(want.starts_with("200      6  BASE/slow/300/a  a\n200      6  BASE/slow/300/b  b\n200     77  BASE/json"), "{}", want);
+    assert!(want.contains("404      9  BASE/nope  not found\n") && want.contains("failed  can't connect to localhost:1\n") && want.ends_with("7 of 8 fetched, 116 bytes\n"), "{}", want);
+    let (vm, _) = run(Command::new(env!("CARGO_BIN_EXE_trine")).arg("run").arg(&prog).arg("--vm").args(&args));
+    assert_eq!(vm, want, "the VM");
+    let mut fastest = f64::MAX;
+    for delay in ["0", "0", "50000", "150000"] {
+        // TRINE_TASK_DELAY_US holds every task back, so output that depended on timing would show
+        let (out, secs) = run(Command::new(&exe).args(&args).env("TRINE_TASK_DELAY_US", delay));
+        assert_eq!(out, want, "native, task delay {} us", delay);
+        if delay == "0" {
+            fastest = fastest.min(secs);
+        }
+    }
+    assert!(fastest < 1.0, "the five 300 ms requests should overlap natively (took {:.2} s)", fastest);
+    // isolation: what would race doesn't compile
+    for (f, needle) in [
+        ("task_conn_twice.tr", "moved into the task started at line 8"),
+        ("task_conn_loop.tr", "every iteration's task would share it"),
+        ("task_sys.tr", "a Net (`net(sys)`)"),
+        ("task_dir.tr", "files could race"),
+    ] {
+        let (ok, _, err) = trine(&["check", root().join("tests/errors").join(f).to_str().unwrap()]);
+        assert!(!ok && err.contains(needle), "{}: {}", f, err);
+    }
+    let _ = server.kill();
+    let _ = std::fs::remove_dir_all(&tmp);
 }

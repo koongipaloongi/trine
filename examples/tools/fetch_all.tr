@@ -1,0 +1,34 @@
+# Fetch many URLs at once (M4): each fetch is an async task, so they all wait on the network
+# together, yet the output is in the order the URLs were given, every time.
+#
+#   trine run examples/tools/fetch_all.tr --native --allow-net=localhost -- http://localhost:8000/a http://localhost:8000/b
+#
+# Race-free by construction: a task gets a `Net` (network access to the granted hosts, nothing
+# else) and its own data; it can't write files, run programs, or share anything mutable.
+
+type Page = Page(url: Str, status: Int, size: Int, first: Str)
+
+async fn fetch(n: Net, url: Str) -> Result[Page, Str]:
+  let (status, _, body) = http(n, "GET", url, {}, "")?
+  let first = match find(body, "\n"):
+    Some(i) => body[:i]
+    None => body
+  Ok(Page(url: url, status: status, size: len(body), first: first))
+
+fn main(sys):
+  let urls = args(sys)
+  if len(urls) == 0:
+    eprint("usage: fetch_all URL...")
+    exit(2)
+  let n = net(sys)
+  let tasks = [fetch(n, u) for u in urls]
+  var ok = 0
+  var bytes = 0
+  for t in tasks:
+    match await t:
+      Ok(p) =>
+        print(f"{p.status} {p.size:>6}  {p.url}  {p.first}")
+        ok += 1
+        bytes += p.size
+      Err(e) => print(f"failed  {e}")
+  print(f"{ok} of {len(urls)} fetched, {bytes} bytes")

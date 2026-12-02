@@ -38,7 +38,10 @@ narrower integer storage (27b).
    package checkouts, native builds keyed by C + compiler + flags), the store keyed per module
    (`modules/geo.tr:area`), fmt/lint/doc across the project's modules (docs/PACKAGES.md). A test
    builds a two-package project from a clean checkout to the same bytes.
-5. **M4 Concurrency:** atomic RC in general (30), isolation checker (29), async/await (20d).
+5. **M4 Concurrency (done 2026-12-01):** `async fn`/`await` (calls start scoped tasks),
+   `net(sys)` → `Net`, the isolation checker (tasks hold data, a Net, or a Conn/Lines that moves
+   in; never Sys/Dir/Py/functions), par_map in parallel for any capability-free function;
+   `examples/tools/fetch_all.tr` is the deterministic parallel fetcher (docs/PARALLEL.md).
 6. **M7 Tooling:** incremental LSP (32d), ownership hints (33b), call stacks in runtime
    errors, `trine test`.
 7. **M8 Interop:** C strings/buffers (36b), `unsafe` blocks (36c), embedded Python (37b).

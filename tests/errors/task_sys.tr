@@ -1,0 +1,8 @@
+# an async function's arguments can't hold the system capability: pass `net(sys)` (M4)
+async fn get(s: Sys, url: Str) -> Result[Str, Str]:
+  let (_, _, body) = http(s, "GET", url, {}, "")?
+  Ok(body)
+
+fn main(sys):
+  let t = get(sys, "http://localhost/")
+  print(await t)

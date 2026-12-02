@@ -32,6 +32,8 @@ mod lsp;
 mod repl;
 mod modules;
 mod packages;
+mod asyncs;
+mod isolation;
 mod consts;
 mod lexer;
 mod mono;
@@ -664,7 +666,7 @@ fn fix_command(path: &str, apply: bool) -> Result<(), String> {
 fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
     const OPS: &[&str] = &[
         "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "now", "seed", "append_file", "open_lines", "next_line",
-        "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "read_lines", "each_line", "stdin_lines", "http_get", "http_post",
+        "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "net", "read_lines", "each_line", "stdin_lines", "http_get", "http_post",
     ];
     let types: HashMap<&str, &str> = checked.fn_types.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
     // (the library's own functions, line 0, aren't listed: `[uses ...]` names the ones called)
@@ -691,7 +693,7 @@ fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
             what.push("a running Python script (outside Trine's checks)");
         }
         if a.net {
-            what.push("network connections it is given");
+            what.push("the network (a Net or connections it is given)");
         }
         if a.callbacks {
             what.push("whatever the functions it is given can do");

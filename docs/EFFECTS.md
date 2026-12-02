@@ -11,7 +11,7 @@ reading the body:
 | effect | written | type of `f` | handled by |
 |---|---|---|---|
 | generator | `fn f(n) yields Int:` + `yield x` | `(Int) -> Gen[Int]` | `for x in f(n)` |
-| async | `async fn f(...)` + `await e` | `(..) -> Task[T]` | an executor, scoped (20d) |
+| async | `async fn f(...)` + `await e` | a call gives `Task[T]` | scoped tasks (20d, PARALLEL.md) |
 
 Design rules:
 
@@ -81,4 +81,6 @@ at run time (a function value, for example), the loop checks once whether it was
 generator, and otherwise loops over the value as a list.
 - 20c: VM and native (state-machine lowering: locals live across `yield` go into a heap frame;
   `for x in gen(...)` with a non-escaping generator inlines into a loop with no allocation).
-- 20d: `async`/`await`.
+- 20d: `async fn` / `await` (done, M4): a call to an async function starts a scoped task (the
+  arguments are evaluated first and follow the isolation rules), `await t` waits for it. No
+  colouring: async bodies are ordinary code. See PARALLEL.md.

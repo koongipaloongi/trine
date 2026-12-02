@@ -1,0 +1,8 @@
+# a task started in a loop can't take a connection from outside the loop (M4, isolation)
+fn main(sys):
+  match tcp_connect(sys, "localhost", 7):
+    Ok(conn) =>
+      for i in range(3):
+        let t = spawn(fn() => tcp_send(conn, f"line {i}"))
+        print(wait(t))
+    Err(e) => print(e)

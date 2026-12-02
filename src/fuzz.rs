@@ -838,6 +838,33 @@ impl Gen {
                 self.line(depth, &format!("let {} = wait({})", v, t));
                 self.bind(&v, Ty::Int, false);
             }
+            9 if self.rng.chance(25) => {
+                // M4: async calls (one, or a list of them awaited in order) and par_map over a
+                // closure that prints (natively: chunks on threads, output in list order)
+                let c = self.expr(Ty::Int, 1);
+                let l = self.expr(Ty::List, 1);
+                let v = self.fresh();
+                match self.rng.below(3) {
+                    0 => {
+                        let t = self.fresh();
+                        self.line(depth, &format!("let {} = atask({})", t, c));
+                        let n = self.rng.below(2) as usize;
+                        for _ in 0..n {
+                            self.stmt(depth, nest + 1);
+                        }
+                        self.line(depth, &format!("let {} = await {}", v, t));
+                    }
+                    1 => {
+                        let ts = self.fresh();
+                        self.line(depth, &format!("let {} = [atask(q + {}) for q in {}]", ts, c, l));
+                        self.line(depth, &format!("let {} = sum([await t for t in {}], 0)", v, ts));
+                    }
+                    _ => {
+                        self.line(depth, &format!("let {} = sum(par_map(fn(q) => tprint(q * 3 + {}), {}), 0)", v, c, l));
+                    }
+                }
+                self.bind(&v, Ty::Int, false);
+            }
             9 if self.rng.chance(40) => {
                 // a loop over a generator (20c): inlinable, recursive, early-returning, wrapped
                 let n = self.expr(Ty::Int, 1);
@@ -951,6 +978,7 @@ impl Gen {
         g.out.push_str("fn qdig(s: Str) -> Int:\n  var t = 0\n  for c in chars(s):\n    t = (t * 31 + ord(c)) % 1000003\n  t\n\n");
         g.out.push_str("fn qcount(xs):\n  var n = 0\n  for x in xs:\n    n = n + 1\n  n\n\n");
         g.out.push_str("fn tprint(x: Int) -> Int:\n  print(\"task \" + str(x))\n  x\n\n");
+        g.out.push_str("async fn atask(x: Int) -> Int:\n  print(\"async \" + str(x))\n  x % 1000\n\n");
         g.out.push_str("fn qid(x):\n  x\n\n");
         g.out.push_str("fn msum(m: Map[Int, Int]):\n  var t = 0\n  var i = 1\n  for k in m:\n    t = t + (k * 3 + m[k]) * i\n    i = i + 1\n  t\n\n");
         g.out.push_str("fn ssum(s: Set[Int]):\n  var t = 0\n  var i = 1\n  for x in s:\n    t = t + x * i\n    i = i + 1\n  t\n\n");

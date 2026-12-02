@@ -1,0 +1,7 @@
+# a task can't write files: two tasks could race on one (M4, isolation)
+fn main(sys):
+  match dir(sys, "out"):
+    Ok(d) =>
+      let t = spawn(fn() => write_file(d, "a.txt", "x"))
+      print(wait(t))
+    Err(e) => print(e)

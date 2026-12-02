@@ -144,10 +144,14 @@ patterns. Only names marked `pub` (`pub fn`, `pub type`, `pub trait`) are visibl
   a `Conn` moves into it; never a Sys, Dir or function. It stays in its function (a list of
   tasks is fine). `async fn fetch(n: Net, url: Str) -> ...`: each call starts a task;
   `await t` waits (`let ts = [fetch(n, u) for u in urls]`, then `await` each)
-- **C math:** `extern fn hypot(x: Float, y: Float) -> Float` declares a C function on numbers
-  (libm math is always allowed; anything else needs `--allow-c`; see docs/FFI.md)
-- **Python:** `python(dir, "helper.py")` → `Result[Py, Str]` (needs `--allow-python`);
-  `py_call(py, "fn", "[json args]")` → `Result[Str, Str]` (JSON result; see docs/PYTHON.md)
+- **C:** `extern fn hypot(x: Float, y: Float) -> Float` (libm math always allowed; anything else
+  needs `--allow-c`). `extern "z" fn crc32(crc: Int, buf: List[Int], n: Int) -> Int`: another
+  library; `Str` is a C string, `List[Int]` bytes, `var` a buffer C writes (the call assigns the
+  variable). Calls passing pointers go in an `unsafe:` block (docs/FFI.md)
+- **Python:** `py_start(sys)` → `Result[Py, Str]` (needs `--allow-python`); `py_import(py, "pandas")`,
+  `py_get(o, "name")`, `py_invoke(f, [Json args])`, `py_method(o, "m", args)`, `py_index(o, key)`,
+  `py_ref(o)` (an object as an argument), `py_json(o)` → `Result[Json, Str]`, `py_text(o)`
+  (docs/PYTHON.md); a script: `python(dir, "helper.py")` + `py_call(py, "fn", "[json]")`
 - **Strings:** `len` (characters), `chars`, `join(xs, sep)`, `split(s, sep)`, `trim`,
   `starts_with`, `ends_with`; `s[i]` is a one-character string; `ord(c)` / `chr(n)` convert a
   character to and from its code point

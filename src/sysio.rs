@@ -59,12 +59,64 @@ sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 out = sys.stdout
 sys.stdout = sys.stderr
 load_error = None
-try:
-    spec = importlib.util.spec_from_file_location("trine_script", sys.argv[1])
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-except BaseException as e:
-    load_error = "can't load the script: %s: %s" % (type(e).__name__, e)
+if sys.argv[1] == "--objects":
+    # 37b: any importable module, its objects kept here and named by number
+    import importlib, math, types
+    objs = {}
+    def keep(o):
+        k = len(objs) + 1
+        while k in objs:
+            k += 1
+        objs[k] = o
+        return k
+    def obj(k):
+        if k not in objs:
+            raise KeyError("no Python object %r (freed?)" % (k,))
+        return objs[k]
+    def arg(v):
+        if isinstance(v, dict):
+            if len(v) == 1 and "$py" in v:
+                return obj(v["$py"])
+            return {k: arg(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [arg(x) for x in v]
+        return v
+    def tojson(o, depth=0):
+        if depth > 100:
+            raise ValueError("nested too deeply to convert")
+        if o is None or isinstance(o, (bool, int, str)):
+            return o
+        if isinstance(o, float):
+            return None if math.isnan(o) or math.isinf(o) else o
+        if isinstance(o, (list, tuple)):
+            return [tojson(x, depth + 1) for x in o]
+        if isinstance(o, dict):
+            return {str(k): tojson(x, depth + 1) for k, x in o.items()}
+        for conv in ("to_dict", "tolist"):
+            f = getattr(o, conv, None)
+            if callable(f):
+                return tojson(f(), depth + 1)
+        f = getattr(o, "item", None)
+        if callable(f):
+            return tojson(f(), depth + 1)
+        raise TypeError("a %s can't be converted to JSON (keep it as an object, or call a method that gives numbers, text or lists)" % type(o).__name__)
+    m = types.SimpleNamespace(**{
+        "import": lambda name: keep(importlib.import_module(name)),
+        "attr": lambda k, name: keep(getattr(obj(k), name)),
+        "call": lambda k, args, kwargs: keep(obj(k)(*arg(args), **arg(kwargs))),
+        "item": lambda k, key: keep(obj(k)[arg(key)]),
+        "value": lambda v: keep(arg(v)),
+        "json": lambda k: tojson(obj(k)),
+        "str": lambda k: str(obj(k)),
+        "free": lambda k: objs.pop(k, None) and None,
+    })
+else:
+    try:
+        spec = importlib.util.spec_from_file_location("trine_script", sys.argv[1])
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+    except BaseException as e:
+        load_error = "can't load the script: %s: %s" % (type(e).__name__, e)
 while True:
     name = sys.stdin.readline()
     args = sys.stdin.readline()
@@ -101,7 +153,7 @@ fn json_str(s: &str) -> String {
     o
 }
 
-fn py_start(path: &Path, shown: &str) -> Result<PyProc, String> {
+fn py_start(path: &std::ffi::OsStr, shown: &str) -> Result<PyProc, String> {
     use std::process::{Command, Stdio};
     // Windows installs from python.org name it `python` (the Store's is `python3`)
     let start = |exe: &str| Command::new(exe).arg("-c").arg(PY_DRIVER).arg(path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
@@ -452,10 +504,25 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             match resolve(root, name, false) {
                 Err(m) => err(m),
                 Ok(p) if !p.is_file() => err(format!("'{}' is not a file", name)),
-                Ok(p) => match py_start(&p, name) {
+                Ok(p) => match py_start(p.as_os_str(), name) {
                     Ok(pp) => ok(Value::Cap(Rc::new(Cap::Py(pp)))),
                     Err(m) => err(m),
                 },
+            }
+        }
+        // 37b: Python with any importable module, objects kept by number (library python.tr)
+        ("py_start", [c]) => {
+            let c = cap(c)?;
+            if !matches!(&*c, Cap::Sys) {
+                return None;
+            }
+            effect();
+            if !grants().allow_python {
+                return Some(err("running Python needs permission (run with --allow-python)".to_string()));
+            }
+            match py_start(std::ffi::OsStr::new("--objects"), "objects") {
+                Ok(pp) => ok(Value::Cap(Rc::new(Cap::Py(pp)))),
+                Err(m) => err(m),
             }
         }
         ("py_call", [d, Value::Str(name), Value::Str(args)]) => {

@@ -37,6 +37,7 @@ mod isolation;
 mod hints;
 mod stack;
 mod testing;
+mod externs;
 mod consts;
 mod lexer;
 mod mono;
@@ -693,7 +694,7 @@ fn fix_command(path: &str, apply: bool) -> Result<(), String> {
 fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
     const OPS: &[&str] = &[
         "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "now", "seed", "append_file", "open_lines", "next_line",
-        "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "net", "read_lines", "each_line", "stdin_lines", "http_get", "http_post",
+        "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "net", "py_start", "read_lines", "each_line", "stdin_lines", "http_get", "http_post",
     ];
     let types: HashMap<&str, &str> = checked.fn_types.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
     // (the library's own functions, line 0, aren't listed: `[uses ...]` names the ones called)
@@ -702,6 +703,39 @@ fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
         _ => None,
     }).collect();
     let width = checked.authority.iter().filter(|(n, _)| !library.contains(n.as_str())).map(|(n, _)| n.len()).max().unwrap_or(0);
+    // C functions each function reaches, directly or through others (36): outside every check
+    let unchecked_c: HashSet<String> = prog.items.iter().filter_map(|it| match it {
+        ast::Item::Fn(f) => match &f.origin { ast::FnOrigin::Extern { symbol } if !ffi::is_pure(symbol) => Some(f.name.clone()), _ => None },
+        _ => None,
+    }).collect();
+    let calls: HashMap<String, Vec<String>> = prog.items.iter().filter_map(|it| match it {
+        ast::Item::Fn(f) => Some((f.name.clone(), graph::free_names(f).into_iter().collect())),
+        _ => None,
+    }).collect();
+    let mut reach_c: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for (f, ns) in &calls {
+            let mut s = reach_c.get(f).cloned().unwrap_or_default();
+            let before = s.len();
+            for n in ns {
+                if unchecked_c.contains(n) {
+                    s.insert(n.clone());
+                }
+                if let Some(t) = reach_c.get(n) {
+                    s.extend(t.iter().cloned());
+                }
+            }
+            if s.len() != before {
+                reach_c.insert(f.clone(), s);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let unsafe_fns = externs::unsafe_functions();
     let mut out = String::new();
     let (mut pure, mut total) = (0, 0);
     for (name, a) in &checked.authority {
@@ -724,6 +758,12 @@ fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
         }
         if a.callbacks {
             what.push("whatever the functions it is given can do");
+        }
+        let c_note;
+        if let Some(cs) = reach_c.get(name).filter(|c| !c.is_empty()) {
+            let marks = if unsafe_fns.contains(name) { ", in an `unsafe:` block here" } else { "" };
+            c_note = format!("UNCHECKED C code (calls {}{})", cs.iter().cloned().collect::<Vec<_>>().join(", "), marks);
+            what.push(c_note.as_str());
         }
         let used: Vec<&str> = prog
             .items
@@ -756,12 +796,12 @@ fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
     }).collect();
     if !externs.is_empty() {
         let (math, other): (Vec<&str>, Vec<&str>) = externs.iter().partition(|s| ffi::is_pure(s));
-        out += "\nC functions (extern fn; only numbers cross):\n";
+        out += "\nC functions (extern fn):\n";
         if !math.is_empty() {
             out += &format!("  pure math, always allowed: {}\n", math.join(", "));
         }
         if !other.is_empty() {
-            out += &format!("  UNCHECKED, need --allow-c to run: {} (C code can do anything; the lines above can't account for it)\n", other.join(", "));
+            out += &format!("  UNCHECKED, need --allow-c to run: {} (C code can do anything: the functions marked UNCHECKED above rely on it)\n", other.join(", "));
         }
     }
     // per module (#47a): a module has no authority of its own; it can only use what its

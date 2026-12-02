@@ -124,6 +124,100 @@ pub fn lookup(symbol: &str) -> Option<usize> {
     is_pure(symbol).then_some(1)
 }
 
+/// A library's handle (`z` -> libz), opened once per process
+#[cfg(any(unix, windows))]
+fn library(lib: &str) -> Option<usize> {
+    static OPEN: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
+    let mut open = OPEN.lock().unwrap();
+    if let Some((_, h)) = open.iter().find(|(l, _)| l == lib) {
+        return (*h != 0).then_some(*h);
+    }
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{}.dll", lib), format!("lib{}.dll", lib), format!("{}1.dll", lib)]
+    } else if cfg!(target_os = "macos") {
+        vec![format!("lib{}.dylib", lib)]
+    } else {
+        // the versioned name first: it is what a native build loads at run time (`-lz` records
+        // `libz.so.1`), which may be a different file from the development link `libz.so`
+        vec![format!("lib{}.so.1", lib), format!("lib{}.so", lib), format!("lib{}.so.0", lib), format!("lib{}.so.2", lib), format!("lib{}.so.3", lib)]
+    };
+    let mut h = 0usize;
+    for n in names {
+        let c = CString::new(n).ok()?;
+        #[cfg(unix)]
+        let p = unsafe { dlopen(c.as_ptr(), 1 /* RTLD_LAZY */) };
+        #[cfg(windows)]
+        let p = unsafe { LoadLibraryA(c.as_ptr()) };
+        if !p.is_null() {
+            h = p as usize;
+            break;
+        }
+    }
+    open.push((lib.to_string(), h));
+    (h != 0).then_some(h)
+}
+
+/// The address of `symbol` in library `lib` (36b), or in the C library and libm
+pub fn lookup_in(symbol: &str, lib: Option<&str>) -> Option<usize> {
+    #[cfg(any(unix, windows))]
+    if let Some(l) = lib {
+        let h = library(l)?;
+        let c = CString::new(symbol).ok()?;
+        #[cfg(unix)]
+        let p = unsafe { dlsym(h as *mut c_void, c.as_ptr()) };
+        #[cfg(windows)]
+        let p = unsafe { GetProcAddress(h as *mut c_void, c.as_ptr()) };
+        return (!p.is_null()).then_some(p as usize);
+    }
+    #[cfg(not(any(unix, windows)))]
+    if lib.is_some() {
+        return None;
+    }
+    lookup(symbol)
+}
+
+/// `available`, for a function of a named library
+pub fn available_in(symbol: &str, params: &str, ret: u8, lib: Option<&str>) -> bool {
+    match lib {
+        None => available(symbol, params, ret),
+        Some(_) => lookup_in(symbol, lib).is_some(),
+    }
+}
+
+/// The letter of an extern parameter's type (36b): `i` Int, `f` Float, `b` Bool, `s` Str
+/// (const char *), `y` List[Int] as bytes (const uint8_t *), `Y` var List[Int] (uint8_t *, the
+/// C function writes the bytes), `P` var Int (int64_t *)
+pub fn param_letter(t: &crate::ast::TypeExpr, var: bool) -> Option<u8> {
+    use crate::ast::TypeExpr::Named;
+    match (t, var) {
+        (Named(n, a), false) if a.is_empty() => match n.as_str() {
+            "Str" => Some(b's'),
+            n => type_letter(n, false),
+        },
+        (Named(n, a), _) if n == "List" && a.len() == 1 && matches!(&a[0], Named(m, b) if m == "Int" && b.is_empty()) => Some(if var { b'Y' } else { b'y' }),
+        (Named(n, a), true) if n == "Int" && a.is_empty() => Some(b'P'),
+        _ => None,
+    }
+}
+
+/// The letter of an extern result's type: also `s` Str (a C string, copied) and `o` Option[Str]
+/// (NULL is None)
+pub fn result_letter(t: &crate::ast::TypeExpr) -> Option<u8> {
+    use crate::ast::TypeExpr::Named;
+    match t {
+        Named(n, a) if n == "Str" && a.is_empty() => Some(b's'),
+        Named(n, a) if n == "Option" && a.len() == 1 && matches!(&a[0], Named(m, b) if m == "Str" && b.is_empty()) => Some(b'o'),
+        Named(n, a) if a.is_empty() => type_letter(n, true),
+        _ => None,
+    }
+}
+
+/// Does this signature pass pointers (into Trine memory, or C strings)? Then a call needs an
+/// `unsafe:` block (36c).
+pub fn takes_pointers(params: &[u8], ret: u8) -> bool {
+    params.iter().any(|l| matches!(l, b's' | b'y' | b'Y' | b'P')) || matches!(ret, b's' | b'o')
+}
+
 /// Can `symbol` be called with this signature (parameter letters, result letter)?
 pub fn available(symbol: &str, params: &str, ret: u8) -> bool {
     #[cfg(not(any(unix, windows)))]
@@ -158,6 +252,8 @@ pub struct Sig<'a> {
     pub symbol: &'a str,
     pub params: &'a [u8],
     pub ret: u8,
+    /// the library (`z`), when not the C library or libm
+    pub lib: Option<&'a str>,
 }
 
 pub fn parse_sig(s: &str) -> Option<Sig<'_>> {
@@ -165,7 +261,8 @@ pub fn parse_sig(s: &str) -> Option<Sig<'_>> {
     let symbol = it.next()?;
     let params = it.next()?.as_bytes();
     let ret = *it.next()?.as_bytes().first()?;
-    Some(Sig { symbol, params, ret })
+    let lib = it.next();
+    Some(Sig { symbol, params, ret, lib })
 }
 
 pub fn type_letter(t: &str, result: bool) -> Option<u8> {
@@ -183,8 +280,104 @@ pub fn c_type(l: u8) -> &'static str {
         b'i' => "int64_t",
         b'f' => "double",
         b'b' => "int",
+        b's' => "const char *",
+        b'o' => "const char *",
+        b'y' => "const uint8_t *",
+        b'Y' => "uint8_t *",
+        b'P' => "int64_t *",
         _ => "void",
     }
+}
+
+/// An argument of an extern call (36b), as the interpreter and VM pass it
+pub enum Arg {
+    N(Num),
+    /// a C string (copied, NUL-terminated)
+    Str(CString),
+    /// bytes the function reads
+    Bytes(Vec<u8>),
+    /// bytes the function writes (given back after the call)
+    BytesMut(Vec<u8>),
+    /// an Int the function writes (given back after the call)
+    IntMut(i64),
+}
+
+/// The result of an extern call: the value, and the new contents of the `var` arguments
+pub enum Out {
+    N(Num),
+    Str(Option<String>),
+}
+
+/// Guard bytes after every buffer handed to C: written over, they mean the function wrote past
+/// the end of the buffer (a bug that would otherwise corrupt memory silently)
+pub const GUARD: usize = 256;
+
+#[cfg(any(unix, windows))]
+pub fn call_args(sig: &str, args: &mut [Arg]) -> Result<Out, String> {
+    let s = parse_sig(sig).ok_or("bad extern signature")?;
+    if args.len() > MAX_ARGS {
+        return Err("extern arguments are at most 6".into());
+    }
+    let addr = lookup_in(s.symbol, s.lib).ok_or_else(|| format!("C function `{}` not found", s.symbol))?;
+    // buffers with guard bytes, then the words passed
+    let mut bufs: Vec<Vec<u8>> = Vec::new();
+    for a in args.iter() {
+        if let Arg::Bytes(b) | Arg::BytesMut(b) = a {
+            let mut v = b.clone();
+            v.extend(std::iter::repeat_n(0xA5u8, GUARD));
+            bufs.push(v);
+        }
+    }
+    let mut nums = Vec::new();
+    let mut bi = 0;
+    for a in args.iter_mut() {
+        nums.push(match a {
+            Arg::N(n) => *n,
+            Arg::Str(c) => Num::I(c.as_ptr() as i64),
+            Arg::Bytes(_) | Arg::BytesMut(_) => {
+                let p = bufs[bi].as_mut_ptr() as i64;
+                bi += 1;
+                Num::I(p)
+            }
+            Arg::IntMut(x) => Num::I(x as *mut i64 as i64),
+        });
+    }
+    let float_ret = s.ret == b'f';
+    let (v, f) = unsafe { raw_call(addr, &nums, float_ret) };
+    // the buffers back, checked
+    let mut bi = 0;
+    for a in args.iter_mut() {
+        if let Arg::Bytes(b) | Arg::BytesMut(b) = a {
+            let buf = &bufs[bi];
+            bi += 1;
+            if buf[b.len()..].iter().any(|&g| g != 0xA5) {
+                return Err(format!("the C function `{}` wrote past the end of a {}-byte buffer: memory may be corrupted", s.symbol, b.len()));
+            }
+            if let Arg::BytesMut(b) = a {
+                let n = b.len();
+                b.copy_from_slice(&buf[..n]);
+            }
+        }
+    }
+    Ok(match s.ret {
+        b'f' => Out::N(Num::F(f)),
+        b'i' => Out::N(Num::I(v)),
+        b'b' => Out::N(Num::B(v as i32 != 0)),
+        b's' | b'o' => {
+            if v == 0 {
+                Out::Str(None)
+            } else {
+                let c = unsafe { std::ffi::CStr::from_ptr(v as *const c_char) };
+                Out::Str(Some(c.to_string_lossy().into_owned()))
+            }
+        }
+        _ => Out::N(Num::Unit),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn call_args(_sig: &str, _args: &mut [Arg]) -> Result<Out, String> {
+    Err("C strings and buffers aren't available in WebAssembly".into())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,7 +417,7 @@ fn dispatch(s: &Sig<'_>, args: &[Num]) -> Result<Num, String> {
 /// Unix and Windows: through a function pointer.
 #[cfg(any(unix, windows))]
 fn dispatch(s: &Sig<'_>, args: &[Num]) -> Result<Num, String> {
-    let addr = lookup(s.symbol).ok_or_else(|| format!("C function `{}` not found", s.symbol))?;
+    let addr = lookup_in(s.symbol, s.lib).ok_or_else(|| format!("C function `{}` not found", s.symbol))?;
     let (v, f) = unsafe { raw_call(addr, args, s.ret == b'f') };
     Ok(match s.ret {
         b'f' => Num::F(f),

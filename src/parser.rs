@@ -119,6 +119,7 @@ pub fn finish(mut prog: Program) -> PResult<Program> {
     add_prelude(&mut prog);
     crate::records::resolve_names(&mut prog)?;
     add_dispatchers(&mut prog);
+    crate::externs::desugar(&mut prog)?;
     crate::asyncs::desugar(&mut prog)?;
     crate::hygiene::run(&mut prog);
     Ok(prog)
@@ -606,25 +607,51 @@ impl Parser {
     fn externdef(&mut self) -> PResult<FnDef> {
         let span = self.span();
         self.advance();
+        // `extern "z" fn ...` (36b): a function of another C library (libz)
+        let lib = if let Tok::Str(l) = self.peek().clone() {
+            self.advance();
+            if l.is_empty() || !l.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.') {
+                return Err(self.err("a C library is named like \"z\" (libz) or \"sqlite3\""));
+            }
+            Some(l)
+        } else {
+            None
+        };
         if !self.at(&Tok::Fn) {
             return Err(self.err("expected `fn` after `extern`, like `extern fn hypot(x: Float, y: Float) -> Float`"));
         }
         self.advance();
         let nspan = self.span();
         let name = self.ident("C function name")?;
-        let params = self.params()?;
-        if !self.param_pats.is_empty() {
-            return Err(Error::new(nspan, "an extern fn's parameters are names (C has no tuples)").kind("syntax error"));
+        // parameters: `name: Type` or `name: var Type` (C writes through a pointer to it)
+        self.expect(Tok::LParen, "'('")?;
+        let mut params = Vec::new();
+        let mut vars = Vec::new();
+        while !self.at(&Tok::RParen) {
+            let pname = self.ident("parameter name")?;
+            self.expect(Tok::Colon, "':' and the parameter's type (C has no type inference)")?;
+            let var = self.at(&Tok::Var);
+            if var {
+                self.advance();
+            }
+            let ty = self.type_expr()?;
+            vars.push(var);
+            params.push(Param { name: pname, ty: Some(ty) });
+            if !self.at(&Tok::RParen) {
+                self.expect(Tok::Comma, "',' or ')'")?;
+            }
         }
-        let letter = |t: &Option<TypeExpr>, result: bool| match t {
-            Some(TypeExpr::Named(n, a)) if a.is_empty() => crate::ffi::type_letter(n, result),
-            _ => None,
-        };
+        self.advance();
         let mut sig = String::new();
-        for p in &params {
-            match letter(&p.ty, false) {
+        for (p, var) in params.iter().zip(&vars) {
+            match crate::ffi::param_letter(p.ty.as_ref().unwrap(), *var) {
                 Some(l) => sig.push(l as char),
-                None => return Err(Error::new(nspan, format!("parameter `{}` of extern fn `{}` needs a type: Int, Float or Bool (C int64_t, double, int)", p.name, name))),
+                None => {
+                    return Err(Error::new(
+                        nspan,
+                        format!("parameter `{}` of extern fn `{}`: C takes Int, Float, Bool (int64_t, double, int), Str (const char *), List[Int] (bytes: const uint8_t *), var List[Int] (uint8_t *, written) or var Int (int64_t *)", p.name, name),
+                    ))
+                }
             }
         }
         let ret = if self.at(&Tok::Arrow) {
@@ -635,7 +662,7 @@ impl Parser {
         };
         let rl = match &ret {
             None => b'v',
-            r => letter(r, true).ok_or_else(|| Error::new(nspan, format!("extern fn `{}` returns a C number: Int, Float, Bool or Unit", name)))?,
+            Some(r) => crate::ffi::result_letter(r).ok_or_else(|| Error::new(nspan, format!("extern fn `{}` returns Int, Float, Bool, Unit, Str (a C string, copied) or Option[Str] (NULL is None)", name)))?,
         };
         if sig.len() > crate::ffi::MAX_ARGS {
             return Err(Error::new(nspan, format!("extern fn `{}` takes too many arguments (at most {})", name, crate::ffi::MAX_ARGS)));
@@ -643,18 +670,35 @@ impl Parser {
         if !crate::ffi::supported_arch() {
             return Err(Error::new(span, "extern fn needs an x86-64 or arm64 machine"));
         }
-        if !crate::ffi::available(&name, &sig, rl) {
-            return Err(Error::new(nspan, format!("no C function `{}` in the C library or libm", name)));
+        if !crate::ffi::available_in(&name, &sig, rl, lib.as_deref()) {
+            return Err(Error::new(nspan, match &lib {
+                Some(l) => format!("no C function `{}` in the library `{}` (or the library isn't installed)", name, l),
+                None => format!("no C function `{}` in the C library or libm (another library: `extern \"z\" fn ...`)", name),
+            }));
         }
         if !self.at(&Tok::Eof) {
             self.expect(Tok::Newline, "end of line after the extern declaration")?;
         }
         let mk = |kind| Expr { kind, span: nspan };
-        let mut args = vec![mk(ExprKind::Str(format!("{}:{}:{}", name, sig, rl as char)))];
+        let sigtext = match &lib {
+            Some(l) => format!("{}:{}:{}:{}", name, sig, rl as char, l),
+            None => format!("{}:{}:{}", name, sig, rl as char),
+        };
+        let mut args = vec![mk(ExprKind::Str(sigtext))];
         args.extend(params.iter().map(|p| mk(ExprKind::Var(p.name.clone()))));
         let body = vec![Stmt::Expr(mk(ExprKind::Call(Box::new(mk(ExprKind::Var("#extern".into()))), args)))];
-        let ret = Some(ret.unwrap_or(TypeExpr::Named("Unit".into(), vec![])));
-        Ok(FnDef { name: name.clone(), params, ret, body, span, where_: WhereClause::default(), origin: FnOrigin::Extern { symbol: name }, yields: None })
+        let ret = ret.unwrap_or(TypeExpr::Named("Unit".into(), vec![]));
+        // with `var` parameters the call gives back their new values too: (result, var1, ...),
+        // which each call site assigns to its variables (externs.rs)
+        let var_tys: Vec<TypeExpr> = params.iter().zip(&vars).filter(|(_, v)| **v).map(|(p, _)| p.ty.clone().unwrap()).collect();
+        let ret = if var_tys.is_empty() {
+            ret
+        } else {
+            let mut all = vec![ret];
+            all.extend(var_tys);
+            TypeExpr::Named(tuple_name(all.len()), all)
+        };
+        Ok(FnDef { name: name.clone(), params, ret: Some(ret), body, span, where_: WhereClause::default(), origin: FnOrigin::Extern { symbol: name }, yields: None })
     }
 
     /// `where a: Show, b: Ord` (optional).
@@ -964,6 +1008,16 @@ impl Parser {
 
     fn stmt(&mut self) -> PResult<Stmt> {
         let span = self.span();
+        // `unsafe:` (36c): a block that may call C functions taking pointers (externs.rs)
+        if matches!(self.peek(), Tok::Ident(w) if w == "unsafe") && matches!(self.peek_at(1), Tok::Colon) {
+            self.advance();
+            self.advance();
+            let mut body = self.block()?;
+            let mark = Expr { kind: ExprKind::Var(crate::externs::UNSAFE.into()), span };
+            body.insert(0, Stmt::Expr(Expr { kind: ExprKind::Call(Box::new(mark), vec![]), span }));
+            let unit = Expr { kind: ExprKind::Unit, span };
+            return Ok(Stmt::Expr(Expr { kind: ExprKind::Match(Box::new(unit), vec![Arm { pattern: Pattern::Wildcard, body, span }]), span }));
+        }
         match self.peek() {
             Tok::Let | Tok::Var => {
                 let mutable = self.at(&Tok::Var);
@@ -1843,6 +1897,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("json.tr", include_str!("std/json.tr")),
     ("time.tr", include_str!("std/time.tr")),
     ("io.tr", include_str!("std/io.tr")),
+    ("python.tr", include_str!("std/python.tr")),
 ];
 
 /// The names a library group defines (functions, types, constructors)
@@ -1934,17 +1989,40 @@ fn library_group(g: usize, k: u32) -> PResult<Vec<Item>> {
     Ok(raw.prog.items)
 }
 
-fn library_names(g: usize) -> PResult<Vec<String>> {
-    if let Some(Some(n)) = LIB_CACHE.lock().unwrap().as_ref().map(|c| c.names[g].clone()) {
-        return Ok(n);
+/// The names a library group defines, read off its text (functions, types, constructors at the
+/// left margin) without parsing it: every load asks, so this stays cheap
+fn scan_names(src: &str) -> Vec<String> {
+    let ident = |t: &str| -> String { t.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect() };
+    let mut out = Vec::new();
+    for l in src.lines() {
+        if let Some(r) = l.strip_prefix("fn ") {
+            out.push(ident(r));
+        } else if let Some(r) = l.strip_prefix("type ") {
+            out.push(ident(r));
+            if let Some((_, ctors)) = r.split_once('=') {
+                out.extend(ctors.split('|').map(ident).filter(|n| !n.is_empty()));
+            }
+        } else if let Some(r) = l.trim_start().strip_prefix("| ") {
+            if l.starts_with("  ") {
+                out.push(ident(r));
+            }
+        }
     }
-    let toks = crate::lexer::lex(LIBRARY[g].1)?;
-    // (only the names: the tuple sizes it asks for are dropped)
-    let (raw, _) = with_tuple_sizes(|| parse_raw(toks));
-    let names = group_names(&raw?.prog);
-    let mut c = LIB_CACHE.lock().unwrap();
-    let c = c.get_or_insert_with(|| LibCache { names: vec![None; LIBRARY.len()], items: HashMap::new() });
-    c.names[g] = Some(names.clone());
+    out
+}
+
+fn library_names(g: usize) -> PResult<Vec<String>> {
+    let names = scan_names(LIBRARY[g].1);
+    #[cfg(debug_assertions)]
+    {
+        let toks = crate::lexer::lex(LIBRARY[g].1)?;
+        let (raw, _) = with_tuple_sizes(|| parse_raw(toks));
+        let mut a = group_names(&raw?.prog);
+        let mut b = names.clone();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "library {}: scanned names differ from parsed ones", LIBRARY[g].0);
+    }
     Ok(names)
 }
 

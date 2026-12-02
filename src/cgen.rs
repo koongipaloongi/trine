@@ -19,7 +19,7 @@ pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
 /// The operating-system layer the runtime includes (M0 P1).
 pub const PLATFORM: &str = include_str!("../runtime/rt_platform.h");
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start"];
 
 fn c_string(bytes: &[u8]) -> String {
     // octal escapes for every byte: safe against hex-digit runs and trigraphs
@@ -472,6 +472,23 @@ impl<'a> Gen<'a> {
                     }
                 }
                 let (e, r) = match (*name, a.len()) {
+                    (n, _) if n.starts_with("#extern:") && {
+                        let s = crate::ffi::parse_sig(&n["#extern:".len()..]).unwrap();
+                        crate::ffi::takes_pointers(s.params, s.ret)
+                    } => {
+                        // 36b: through a wrapper that converts strings and byte lists
+                        let sig = crate::ffi::parse_sig(&n["#extern:".len()..]).unwrap();
+                        let xs: Vec<String> = args.iter().zip(sig.params).map(|(x, l)| match l {
+                            b'i' => self.get(x, Repr::Int),
+                            b'f' => self.get(x, Repr::Float),
+                            b'b' => self.get(x, Repr::Bool),
+                            b'P' => self.get(x, Repr::Int),
+                            _ => self.get(x, Repr::Any),
+                        }).collect();
+                        let mut all = xs;
+                        all.push(at.to_string());
+                        (format!("trine_xw_{}({})", sig.symbol, all.join(", ")), Repr::Any)
+                    }
                     (n, _) if n.starts_with("#extern:") => {
                         // `extern fn` (36a): a direct C call on unboxed numbers
                         let sig = crate::ffi::parse_sig(&n["#extern:".len()..]).unwrap();
@@ -1064,10 +1081,64 @@ static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i
             continue;
         }
         let _ = writeln!(c, "extern {} trine_x_{}({}) __asm__(TRINE_LABEL \"{}\");", crate::ffi::c_type(sig.ret), sig.symbol, ps, name);
+        if let Some(l) = sig.lib {
+            // (read back by build_checked: link the library)
+            let _ = writeln!(c, "/* trine-link: {} */", l);
+        }
+        if crate::ffi::takes_pointers(sig.params, sig.ret) {
+            // 36b: the wrapper: C strings and guarded byte buffers in, `var`s and strings back
+            let mut params = Vec::new();
+            let mut pre = String::new();
+            let mut pass = Vec::new();
+            let mut post = String::new();
+            let mut outs = Vec::new();
+            for (i, l) in sig.params.iter().enumerate() {
+                match l {
+                    b'i' => { params.push(format!("int64_t a{}", i)); pass.push(format!("a{}", i)); }
+                    b'f' => { params.push(format!("double a{}", i)); pass.push(format!("a{}", i)); }
+                    b'b' => { params.push(format!("int a{}", i)); pass.push(format!("a{}", i)); }
+                    b's' => { params.push(format!("V a{}", i)); pass.push(format!("rt_ffi_cstr(a{}, line, col)", i)); }
+                    b'y' | b'Y' => {
+                        params.push(format!("V a{}", i));
+                        let _ = write!(pre, "    int64_t n{i}; uint8_t *b{i} = rt_ffi_bytes(a{i}, &n{i}, line, col);\n");
+                        pass.push(format!("b{}", i));
+                        let _ = write!(post, "    rt_ffi_check(b{i}, n{i}, \"{s}\", line, col);\n", s = sig.symbol);
+                        if *l == b'Y' { outs.push(format!("rt_ffi_list(b{}, n{})", i, i)); } else { let _ = write!(post, "    free(b{});\n", i); }
+                    }
+                    _ => {
+                        params.push(format!("int64_t a{}", i));
+                        pass.push(format!("&a{}", i));
+                        outs.push(format!("mk_int(a{})", i));
+                    }
+                }
+            }
+            params.push("int line".into());
+            params.push("int col".into());
+            let call = format!("trine_x_{}({})", sig.symbol, pass.join(", "));
+            let (rdecl, rval) = match sig.ret {
+                b'v' => (format!("{};", call), "UNIT".to_string()),
+                b'i' => (format!("int64_t r_ = {};", call), "mk_int(r_)".into()),
+                b'f' => (format!("double r_ = {};", call), "mk_float(r_)".into()),
+                b'b' => (format!("int r_ = {};", call), "mk_bool(r_ != 0)".into()),
+                l => (format!("const char *r_ = {};", call), format!("rt_ffi_str(r_, {}, \"{}\", line, col)", (l == b'o') as i32, sig.symbol)),
+            };
+            let result = if outs.is_empty() {
+                format!("    return {};\n", rval)
+            } else {
+                let tn = crate::parser::tuple_name(outs.len() + 1);
+                let ti = ctor_names.iter().position(|n| *n == tn).unwrap_or(0);
+                let mut s = format!("    Ctor *t_ = ctor_new({}, {});\n    t_->f[0] = {};\n", ti, outs.len() + 1, rval);
+                for (j, o) in outs.iter().enumerate() {
+                    let _ = write!(s, "    t_->f[{}] = {};\n", j + 1, o);
+                }
+                s + "    return mk_obj(t_);\n"
+            };
+            let _ = write!(c, "static V trine_xw_{}({}) {{\n    rt_need_c(\"{}\", line, col);\n{}    {}\n{}{}}}\n", sig.symbol, params.join(", "), sig.symbol, pre, rdecl, post, result);
+        }
     }
 
     // the Python bridge's driver (37a): one copy of the protocol, shared with the interpreter
-    if ir.fns.iter().any(|f| uses_builtin(&f.body, "python")) {
+    if ir.fns.iter().any(|f| uses_builtin(&f.body, "python") || uses_builtin(&f.body, "py_start")) {
         let _ = writeln!(c, "static const char *trine_py_driver = {};", c_string(crate::sysio::PY_DRIVER.as_bytes()));
     } else {
         c.push_str("static const char *trine_py_driver = \"\";\n");
@@ -1244,6 +1315,13 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     if std::env::var_os("TRINE_TSAN").is_some() {
         // testing: data races between tasks (28b) abort
         cmd.args(["-g", "-fsanitize=thread", "-fno-omit-frame-pointer"]);
+    }
+    // libraries of `extern "z" fn` declarations (36b)
+    let mut libs: Vec<&str> = c.lines().filter_map(|l| l.strip_prefix("/* trine-link: ").and_then(|r| r.strip_suffix(" */"))).collect();
+    libs.sort();
+    libs.dedup();
+    for l in libs {
+        cmd.arg(format!("-l{}", l));
     }
     cmd.args(crate::toolchain::target_link_flags());
     // 35c: the shared build cache. The same C, runtime, compiler and flags make the same

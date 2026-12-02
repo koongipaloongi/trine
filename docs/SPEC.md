@@ -69,7 +69,9 @@ traitdef  = 'trait' Ident ':' NEWLINE INDENT (sig NEWLINE)+ DEDENT
 sig       = 'fn' ident '(' 'self' (',' param)* ')' ('->' type)?
 impldef   = 'impl' name 'for' type where? ':' NEWLINE INDENT fndef+ DEDENT
 constdef  = 'const' UPPER (':' type)? '=' expr NEWLINE
-externdef = 'extern' 'fn' ident params ('->' type)? NEWLINE
+externdef = 'extern' string? 'fn' ident '(' (xparam (',' xparam)*)? ')' ('->' type)? NEWLINE
+xparam    = ident ':' 'var'? type     -- string: the C library ("z"); see docs/FFI.md
+unsafe    = 'unsafe' ':' block        -- a statement: may call externs that take pointers
 type      = name ('[' type (',' type)* ']')?
           | '(' (type (',' type)*)? ')' '->' type
 name      = ident ('.' ident)?        -- `mod.Name` for an imported module's names
@@ -193,7 +195,7 @@ value (in place when not shared). Records are single-variant types with named fi
 ### 3.6 Capabilities
 
 `main(sys)` receives the only `Sys`; no expression can create one. Outside-world operations
-take a capability: `args env read_line read_all now seed dir run run_input net tcp_connect http`
+take a capability: `args env read_line read_all now seed dir run run_input net tcp_connect http py_start`
 (`net(sys)` gives a `Net`: http and tcp_connect take a `Sys` or a `Net`)
 take `Sys`; `read_file write_file append_file list_dir subdir readonly open_lines python` take
 a `Dir`; `next_line` takes the `Lines` that `open_lines` gives; `tcp_send tcp_read_line

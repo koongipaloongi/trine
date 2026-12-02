@@ -1173,9 +1173,9 @@ fn extern_c_functions_on_numbers() {
     std::fs::write(&p, "extern fn no_such_fn(x: Int) -> Int\n\nfn main():\n  print(no_such_fn(1))\n").unwrap();
     let (ok, _, err) = trine(&["check", ps]);
     assert!(!ok && err.contains("no C function `no_such_fn`"), "{}", err);
-    std::fs::write(&p, "extern fn hypot(x: Str, y: Float) -> Float\n\nfn main():\n  print(1)\n").unwrap();
+    std::fs::write(&p, "extern fn hypot(x: Map[Str, Int], y: Float) -> Float\n\nfn main():\n  print(1)\n").unwrap();
     let (ok, _, err) = trine(&["check", ps]);
-    assert!(!ok && err.contains("needs a type: Int, Float or Bool"), "{}", err);
+    assert!(!ok && err.contains("C takes Int, Float, Bool"), "{}", err);
 }
 
 #[test]
@@ -2136,5 +2136,104 @@ fn hints_show_ownership_copies_and_checks() {
     assert!(at(13, "may copy"), "{}", out);
     assert!(at(15, "share"), "{}", out);
     assert!(at(16, "bounds check"), "{}", out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// M8 (36b, 36c): zlib from Trine: C strings, byte buffers C writes into (`var` parameters),
+/// guard bytes, and calls that hand C pointers only inside `unsafe:` blocks. The same on the
+/// interpreter, the VM and native code.
+#[test]
+fn zlib_through_c_strings_buffers_and_unsafe_blocks() {
+    if !has_cc() || cfg!(windows) {
+        eprintln!("skipping: needs a C compiler and libz");
+        return;
+    }
+    let prog = root().join("examples/ffi/zlib.tr");
+    let p = prog.to_str().unwrap();
+    let (ok, _, err) = trine(&["check", p]);
+    if !ok && err.contains("isn't installed") {
+        eprintln!("skipping: no libz here");
+        return;
+    }
+    assert!(ok, "{}", err);
+    let want = std::fs::read_to_string(root().join("examples/ffi/zlib.out")).unwrap();
+    let body = |s: &str| s.lines().skip(1).collect::<Vec<_>>().join("\n"); // (the first line is zlib's version)
+    let mut first = None;
+    for engine in [&["--interp"][..], &["--vm"], &["--native"], &["--native", "--debug"]] {
+        let mut args = vec!["run", p, "--allow-c"];
+        args.extend_from_slice(engine);
+        let (ok, out, err) = trine(&args);
+        assert!(ok, "{:?}: {}", engine, err);
+        assert!(out.starts_with("zlib 1."), "{:?}: {}", engine, out);
+        assert_eq!(body(&out), body(&want), "{:?}", engine);
+        match &first {
+            None => first = Some(out),
+            Some(f) => assert_eq!(&out, f, "{:?} differs", engine),
+        }
+    }
+    let (ok, _, err) = trine(&["run", p]);
+    assert!(!ok && err.contains("needs permission (run with --allow-c)"), "{}", err);
+    // what the checks catch
+    let dir = std::env::temp_dir().join(format!("trine-ffi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let case = |name: &str, src: &str| -> PathBuf {
+        let f = dir.join(name);
+        std::fs::write(&f, src).unwrap();
+        f
+    };
+    let outside = case("outside.tr", "extern fn strlen(s: Str) -> Int\n\nfn main():\n  print(strlen(\"abc\"))\n");
+    let (ok, _, err) = trine(&["check", outside.to_str().unwrap()]);
+    assert!(!ok && err.contains("call it inside an `unsafe:` block"), "{}", err);
+    let notvar = case("notvar.tr", "extern fn memset(dest: var List[Int], c: Int, n: Int)\n\nfn main():\n  unsafe:\n    memset([1, 2], 7, 2)\n");
+    let (ok, _, err) = trine(&["check", notvar.to_str().unwrap()]);
+    assert!(!ok && err.contains("is a `var` parameter (C writes it): pass a `var` variable"), "{}", err);
+    let runs = case(
+        "runs.tr",
+        "extern fn memset(dest: var List[Int], c: Int, n: Int)\nextern fn getenv(name: Str) -> Option[Str]\nextern fn strlen(s: Str) -> Int\n\nfn main():\n  var b = [1, 2, 3]\n  unsafe:\n    memset(b, 7, 2)\n    print(b)\n    print(getenv(\"TRINE_SURELY_UNSET_VARIABLE\"))\n    print(strlen(\"héllo\"))\n    memset(b, 9, 40)\n",
+    );
+    let mut first = None;
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", runs.to_str().unwrap(), engine, "--allow-c"]);
+        assert!(!ok && out == "[7, 7, 3]\nNone\n6\n", "{}: {}", engine, out);
+        assert!(err.contains("wrote past the end of a 3-byte buffer"), "{}: {}", engine, err);
+        let e1 = err.lines().next().unwrap_or("").to_string();
+        match &first {
+            None => first = Some(e1),
+            Some(f) => assert_eq!(&e1, f),
+        }
+    }
+    let (ok, out, _) = trine(&["caps", p]);
+    assert!(ok && out.contains("UNCHECKED C code (calls compress, compressBound, in an `unsafe:` block here)"), "{}", out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// M8 (37b): pandas from Trine, objects by handle, values as JSON; the same on every engine
+#[test]
+fn pandas_from_python_by_handle() {
+    let has_pandas = Command::new("python3").args(["-c", "import pandas"]).output().map_or(false, |o| o.status.success());
+    if !has_pandas || !has_cc() {
+        eprintln!("skipping: needs python3 with pandas, and a C compiler");
+        return;
+    }
+    let prog = root().join("examples/python/pandas_report.tr");
+    let p = prog.to_str().unwrap();
+    let want = std::fs::read_to_string(root().join("examples/python/pandas_report.out")).unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p, engine, "--allow-python"]);
+        assert!(ok, "{}: {}", engine, err);
+        assert_eq!(out, want, "{}", engine);
+    }
+    let (_, out, _) = trine(&["run", p]);
+    assert_eq!(out, "no Python: running Python needs permission (run with --allow-python)\n");
+    // errors come back as values; freed objects are gone
+    let dir = std::env::temp_dir().join(format!("trine-py-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("objs.tr");
+    std::fs::write(&f, "fn demo(py: Py) -> Result[Unit, Str]:\n  let m = py_import(py, \"math\")?\n  print(py_json(py_invoke(py_get(m, \"sqrt\")?, [JNum(16.0)])?))\n  let l = py_value(py, JArr([JNum(3.0), JNum(1.0), JNum(2.0)]))?\n  let sorted = py_get(py_import(py, \"builtins\")?, \"sorted\")?\n  print(py_json(py_invoke_kw(sorted, [py_ref(l)], {\"reverse\": JBool(true)})?))\n  py_free(l)?\n  print(py_text(l))\n  Ok(())\n\nfn main(sys):\n  match py_start(sys):\n    Err(e) => print(e)\n    Ok(py) =>\n      print(py_import(py, \"no_such_module_xyz\"))\n      print(demo(py))\n").unwrap();
+    for engine in ["--interp", "--native"] {
+        let (ok, out, err) = trine(&["run", f.to_str().unwrap(), engine, "--allow-python"]);
+        assert!(ok, "{}", err);
+        assert_eq!(out, "Err(\"ModuleNotFoundError: No module named 'no_such_module_xyz'\")\nOk(JNum(4.0))\nOk(JArr([JNum(3.0), JNum(2.0), JNum(1.0)]))\nErr(\"KeyError: 'no Python object 4 (freed?)'\")\nOk(())\n", "{}", engine);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

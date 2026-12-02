@@ -75,6 +75,12 @@ for line in stdin_lines(sys):
   if "ERROR" in line: errors += 1
 ```
 
+## Python objects (`python.tr`, 37b)
+
+`PyObj` (a handle to an object in the Python process `py_start(sys)` started), `py_import`,
+`py_get`, `py_invoke`, `py_invoke_kw`, `py_method`, `py_index`, `py_value`, `py_ref`, `py_json`,
+`py_text`, `py_free`: written in Trine over `py_call` and the JSON library. See docs/PYTHON.md.
+
 ## Lists (`enumerate.tr`, `zip.tr`)
 
 `enumerate(xs)` is `[(0, x0), (1, x1), ...]`; `zip(xs, ys)` pairs elements up to the shorter

@@ -1,0 +1,74 @@
+# Python objects, by handle (37b): any importable module, called directly. Part of Trine's
+# library: added to a program that uses one of these names. See docs/PYTHON.md.
+#
+#   match py_start(sys):                         # needs --allow-python
+#     Ok(py) =>
+#       let pd = py_import(py, "pandas")?
+#       let df = py_invoke(py_get(pd, "DataFrame")?, [JObj({"x": JArr([JNum(1.0), JNum(2.0)])})])?
+#       print(py_text(py_method(df, "describe", [])?)?)
+#
+# Objects stay in the Python process, named by number; values cross as JSON (Json, from the JSON
+# library). An object is passed back to Python with `py_ref(o)`.
+
+type PyObj = PyObj(py: Py, id: Int)
+
+# one request to the bridge: the answer as JSON
+fn py_rpc(py: Py, op: Str, args: List[Json]) -> Result[Json, Str]:
+  let text = py_call(py, op, to_json(JArr(args)))?
+  parse_json(text)
+
+fn py_object(py: Py, answer: Json) -> Result[PyObj, Str]:
+  match json_int(answer):
+    Some(id) => Ok(PyObj(py: py, id: id))
+    None => Err("the Python bridge didn't answer with an object")
+
+fn py_id(o: PyObj) -> Json:
+  JNum(float(o.id))
+
+# `import name`
+fn py_import(py: Py, module: Str) -> Result[PyObj, Str]:
+  py_object(py, py_rpc(py, "import", [JStr(module)])?)
+
+# `o.name`
+fn py_get(o: PyObj, name: Str) -> Result[PyObj, Str]:
+  py_object(o.py, py_rpc(o.py, "attr", [py_id(o), JStr(name)])?)
+
+# `f(*args)` (an argument that is `py_ref(x)` is the object x)
+fn py_invoke(f: PyObj, args: List[Json]) -> Result[PyObj, Str]:
+  py_object(f.py, py_rpc(f.py, "call", [py_id(f), JArr(args), JObj({})])?)
+
+# `f(*args, **kwargs)`
+fn py_invoke_kw(f: PyObj, args: List[Json], kwargs: Map[Str, Json]) -> Result[PyObj, Str]:
+  py_object(f.py, py_rpc(f.py, "call", [py_id(f), JArr(args), JObj(kwargs)])?)
+
+# `o.name(*args)`
+fn py_method(o: PyObj, name: Str, args: List[Json]) -> Result[PyObj, Str]:
+  py_invoke(py_get(o, name)?, args)
+
+# `o[key]`
+fn py_index(o: PyObj, key: Json) -> Result[PyObj, Str]:
+  py_object(o.py, py_rpc(o.py, "item", [py_id(o), key])?)
+
+# a value made in Python from JSON (a list, a dict, ...), as an object
+fn py_value(py: Py, v: Json) -> Result[PyObj, Str]:
+  py_object(py, py_rpc(py, "value", [v])?)
+
+# the object, as an argument of another call
+fn py_ref(o: PyObj) -> Json:
+  JObj({"$py": py_id(o)})
+
+# the object's value as JSON (numbers, text, lists, dicts; numpy and pandas values through
+# their `to_dict`/`tolist`)
+fn py_json(o: PyObj) -> Result[Json, Str]:
+  py_rpc(o.py, "json", [py_id(o)])
+
+# `str(o)`
+fn py_text(o: PyObj) -> Result[Str, Str]:
+  match json_str(py_rpc(o.py, "str", [py_id(o)])?):
+    Some(s) => Ok(s)
+    None => Err("the Python bridge didn't answer with text")
+
+# let Python free the object (objects otherwise live as long as the Python process)
+fn py_free(o: PyObj) -> Result[Unit, Str]:
+  py_rpc(o.py, "free", [py_id(o)])?
+  Ok(())

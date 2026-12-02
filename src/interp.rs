@@ -975,21 +975,77 @@ fn call_extern(b: &str, args: &[Value], sp: Span) -> Result<Value, Error> {
             }
             crate::sysio::c_effect();
         }
-        let mut ns = Vec::new();
-        for a in rest {
-            ns.push(match a {
-                Value::Int(i) => crate::ffi::Num::I(*i),
-                Value::Float(f) => crate::ffi::Num::F(*f),
-                Value::Bool(x) => crate::ffi::Num::B(*x),
-                _ => return Err(rt(sp, "extern arguments are numbers")),
+        let parsed = crate::ffi::parse_sig(&sig).ok_or_else(|| rt(sp, "bad extern signature"))?;
+        let (letters, ret) = (parsed.params.to_vec(), parsed.ret);
+        if !crate::ffi::takes_pointers(&letters, ret) {
+            let mut ns = Vec::new();
+            for a in rest {
+                ns.push(match a {
+                    Value::Int(i) => crate::ffi::Num::I(*i),
+                    Value::Float(f) => crate::ffi::Num::F(*f),
+                    Value::Bool(x) => crate::ffi::Num::B(*x),
+                    _ => return Err(rt(sp, "extern arguments are numbers")),
+                });
+            }
+            return Ok(match crate::ffi::call(&sig, &ns).map_err(|m| rt(sp, m))? {
+                crate::ffi::Num::I(i) => Value::Int(i),
+                crate::ffi::Num::F(f) => Value::Float(f),
+                crate::ffi::Num::B(x) => Value::Bool(x),
+                crate::ffi::Num::Unit => Value::Unit,
             });
         }
-        Ok(match crate::ffi::call(&sig, &ns).map_err(|m| rt(sp, m))? {
-            crate::ffi::Num::I(i) => Value::Int(i),
-            crate::ffi::Num::F(f) => Value::Float(f),
-            crate::ffi::Num::B(x) => Value::Bool(x),
-            crate::ffi::Num::Unit => Value::Unit,
-        })
+        // 36b: strings, bytes and `var`s
+        let bytes = |v: &Value| -> Result<Vec<u8>, Error> {
+            let Value::List(xs) = v else { return Err(rt(sp, "expected a List[Int] of bytes")) };
+            xs.iter()
+                .map(|x| match x {
+                    Value::Int(b) if (0..=255).contains(b) => Ok(*b as u8),
+                    Value::Int(b) => Err(rt(sp, format!("{} isn't a byte (0 to 255): a List[Int] passed to C holds bytes", b))),
+                    _ => Err(rt(sp, "expected a List[Int] of bytes")),
+                })
+                .collect()
+        };
+        let mut cargs = Vec::new();
+        for (a, l) in rest.iter().zip(&letters) {
+            cargs.push(match (l, a) {
+                (b'i', Value::Int(i)) => crate::ffi::Arg::N(crate::ffi::Num::I(*i)),
+                (b'f', Value::Float(f)) => crate::ffi::Arg::N(crate::ffi::Num::F(*f)),
+                (b'b', Value::Bool(x)) => crate::ffi::Arg::N(crate::ffi::Num::B(*x)),
+                (b's', Value::Str(t)) => crate::ffi::Arg::Str(std::ffi::CString::new(t.as_bytes()).map_err(|_| rt(sp, "a string passed to C can't contain a NUL character (C strings end at the first one)"))?),
+                (b'y', v) => crate::ffi::Arg::Bytes(bytes(v)?),
+                (b'Y', v) => crate::ffi::Arg::BytesMut(bytes(v)?),
+                (b'P', Value::Int(i)) => crate::ffi::Arg::IntMut(*i),
+                _ => return Err(rt(sp, "bad extern argument")),
+            });
+        }
+        let out = crate::ffi::call_args(&sig, &mut cargs).map_err(|m| rt(sp, m))?;
+        let r = match (ret, out) {
+            (b's', crate::ffi::Out::Str(Some(t))) => Value::Str(t.into()),
+            (b's', crate::ffi::Out::Str(None)) => return Err(rt(sp, format!("the C function `{}` returned NULL (declare the result `Option[Str]` if it can)", symbol))),
+            (_, crate::ffi::Out::Str(Some(t))) => Value::Ctor("Some".into(), Rc::new(vec![Value::Str(t.into())])),
+            (_, crate::ffi::Out::Str(None)) => Value::Ctor("None".into(), Rc::new(vec![])),
+            (_, crate::ffi::Out::N(n)) => match n {
+                crate::ffi::Num::I(i) => Value::Int(i),
+                crate::ffi::Num::F(f) => Value::Float(f),
+                crate::ffi::Num::B(x) => Value::Bool(x),
+                crate::ffi::Num::Unit => Value::Unit,
+            },
+        };
+        // with `var` parameters: (result, their new values)
+        let vars: Vec<Value> = cargs
+            .into_iter()
+            .filter_map(|a| match a {
+                crate::ffi::Arg::BytesMut(b) => Some(Value::List(Rc::new(b.into_iter().map(|x| Value::Int(x as i64)).collect()))),
+                crate::ffi::Arg::IntMut(i) => Some(Value::Int(i)),
+                _ => None,
+            })
+            .collect();
+        if vars.is_empty() {
+            return Ok(r);
+        }
+        let mut all = vec![r];
+        all.extend(vars);
+        Ok(Value::Ctor(crate::parser::tuple_name(all.len()).into(), Rc::new(all)))
     }
 }
 
@@ -1357,6 +1413,7 @@ fn builtin_name(n: &str) -> &'static str {
         "eprint" => "eprint",
         "exit" => "exit",
         "net" => "net",
+        "py_start" => "py_start",
         "floor" => "floor",
         "ceil" => "ceil",
         "round" => "round",

@@ -590,7 +590,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -1371,6 +1371,51 @@ static void rt_need_c(const char *sym, int line, int col) {
     if (!rt_allow_c) rt_errorf(line, col, "calling the C function `%s` needs permission (run with --allow-c)", sym);
     rt_effect_barrier();
 }
+/* C strings and buffers (36b): what an extern call hands C */
+#define RT_FFI_GUARD 256
+static const char *rt_ffi_cstr(V s, int line, int col) {
+    Str *x = AS_STR(s);
+    if ((int64_t)strlen(x->data) != x->len) rt_error(line, col, "a string passed to C can't contain a NUL character (C strings end at the first one)");
+    return x->data;
+}
+/* a List[Int] as bytes, followed by guard bytes */
+static uint8_t *rt_ffi_bytes(V v, int64_t *n, int line, int col) {
+    List *l = AS_LIST(v);
+    uint8_t *b = malloc((size_t)l->len + RT_FFI_GUARD);
+    if (!b) rt_oom();
+    for (int64_t i = 0; i < l->len; i++) {
+        V x = list_get(l, i);
+        if (x.tag != T_INT || x.u.i < 0 || x.u.i > 255) {
+            free(b);
+            char m[160];
+            snprintf(m, sizeof m, "%lld isn't a byte (0 to 255): a List[Int] passed to C holds bytes", (long long)(x.tag == T_INT ? x.u.i : 0));
+            rt_error(line, col, m);
+        }
+        b[i] = (uint8_t)x.u.i;
+    }
+    memset(b + l->len, 0xA5, RT_FFI_GUARD);
+    *n = l->len;
+    return b;
+}
+static void rt_ffi_check(uint8_t *b, int64_t n, const char *sym, int line, int col) {
+    for (int i = 0; i < RT_FFI_GUARD; i++)
+        if (b[n + i] != 0xA5) rt_errorf(line, col, "the C function `%s` wrote past the end of a %lld-byte buffer: memory may be corrupted", sym, (long long)n);
+}
+/* the bytes back as a List[Int] (the buffer freed) */
+static V rt_ffi_list(uint8_t *b, int64_t n) {
+    List *l = list_new(n);
+    for (int64_t i = 0; i < n; i++) list_push_raw(l, mk_int(b[i]));
+    free(b);
+    return mk_obj(l);
+}
+static V rt_ffi_str(const char *s, int opt, const char *sym, int line, int col) {
+    if (!s) {
+        if (opt) return cap_none();
+        rt_errorf(line, col, "the C function `%s` returned NULL (declare the result `Option[Str]` if it can)", sym);
+    }
+    V r = str_v(s, (int64_t)strlen(s));
+    return opt ? cap_some(r) : r;
+}
 static void rt_parse_grants(int argc, char **argv) {
     g_read = calloc(argc + 1, sizeof(char *)); g_write = calloc(argc + 1, sizeof(char *));
     g_env = calloc(argc + 1, sizeof(char *)); g_args = calloc(argc + 1, sizeof(char *));
@@ -1599,6 +1644,16 @@ static V rt_python(Cap *d, const char *name) {
     rt_proc pr; char err[256];
     if (!rt_proc_python(trine_py_driver, p, &pr, err, sizeof err)) return cap_errf("can't start python3: %s", err);
     Cap *c = cap_new(0, 0, NULL, name);
+    c->py = 1; c->pid = pr.pid; c->to = pr.to; c->from = pr.from;
+    return cap_ok(mk_obj(c));
+}
+/* 37b: Python with any importable module, its objects kept by number (library python.tr) */
+static V rt_py_objects(void) {
+    if (!rt_allow_python) return cap_errf("running Python needs permission (run with --allow-python)");
+    fflush(stdout);
+    rt_proc pr; char err[256];
+    if (!rt_proc_python(trine_py_driver, "--objects", &pr, err, sizeof err)) return cap_errf("can't start python3: %s", err);
+    Cap *c = cap_new(0, 0, NULL, "objects");
     c->py = 1; c->pid = pr.pid; c->to = pr.to; c->from = pr.from;
     return cap_ok(mk_obj(c));
 }
@@ -1970,6 +2025,7 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
             } break;
     case 89: if (c && c->sys && n == 2 && IS_OBJ(a[1], K_LIST)) return rt_run_v(AS_LIST(a[1]), NULL); break;
     case 90: if (c && c->sys && n == 3 && IS_OBJ(a[1], K_LIST) && IS_OBJ(a[2], K_STR)) return rt_run_v(AS_LIST(a[1]), AS_STR(a[2])); break;
+    case 100: if (c && c->sys && n == 1) return rt_py_objects(); break; /* py_start */
     case 99: if (c && c->sys && n == 1) { Cap *k = cap_new(0, 0, NULL, NULL); k->net = 1; return mk_obj(k); } break; /* net */
     case 91: if (c && (c->sys || c->net) && n == 3 && IS_OBJ(a[1], K_STR) && a[2].tag == T_INT) {               /* tcp_connect */
                 const char *host = AS_STR(a[1])->data; V e = UNIT;
@@ -2250,7 +2306,7 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id == 67 && n == 1) return rt_reverse(a[0], line, col);
     if ((id == 55 || id == 56) && n >= 2) rt_effect_barrier();
     if (id == 55 && n == 2 && IS_OBJ(a[0], K_CAP) && CAP_IS_DIR(AS_CAP(a[0])) && IS_OBJ(a[1], K_STR)) return rt_python(AS_CAP(a[0]), AS_STR(a[1])->data);
-    if (id >= 86 && id <= 99) return rt_m2_builtin(id, a, n, line, col);
+    if (id >= 86 && id <= 100) return rt_m2_builtin(id, a, n, line, col);
     if (id == 56 && n == 3 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->py && IS_OBJ(a[1], K_STR) && IS_OBJ(a[2], K_STR)) return rt_py_call(AS_CAP(a[0]), AS_STR(a[1]), AS_STR(a[2]));
     if (id >= 31 && id <= 40) return rt_cap_builtin(id, a, n, line, col);
     if (id >= 41 && id <= 46) return rt_text_builtin(id, a, n, line, col);

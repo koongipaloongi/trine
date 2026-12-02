@@ -84,6 +84,14 @@ pub fn header_name(l: &str) -> Option<String> {
     let t = l.trim_start();
     let t = t.strip_prefix("pub ").unwrap_or(t);
     let t = t.strip_prefix("async ").unwrap_or(t);
+    // `extern fn f`, `extern "z" fn f`
+    let t = match t.strip_prefix("extern ") {
+        Some(r) => match r.trim_start().strip_prefix('"') {
+            Some(q) => q.split_once('"').map_or(r, |(_, rest)| rest.trim_start()),
+            None => r.trim_start(),
+        },
+        None => t,
+    };
     if let Some(r) = t.strip_prefix("fn ") {
         let n: String = r.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
         return (!n.is_empty()).then_some(n);

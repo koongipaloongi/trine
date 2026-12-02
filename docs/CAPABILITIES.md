@@ -77,6 +77,7 @@ from elsewhere: you review the signature, not the body.
 | `next_line(r)`            | `(Lines) -> Option[Str]`            | the next line without its `\n`/`\r\n` (invalid UTF-8 replaced); `None` at the end, which closes the file |
 | `run(sys, cmd)`           | `(Sys, List[Str]) -> Result[(Int, Str, Str), Str]` | runs `cmd[0]` (found on the PATH; no shell) with the rest as arguments and empty input; (exit status, output, error output). A signal gives 128 + its number |
 | `run_input(sys, cmd, s)`  | `(Sys, List[Str], Str) -> Result[(Int, Str, Str), Str]` | the same, with `s` as its standard input |
+| `py_start(sys)`           | `(Sys) -> Result[Py, Str]`           | a Python process for any importable module (needs `--allow-python`; library `python.tr`, docs/PYTHON.md) |
 | `net(sys)`                | `(Sys) -> Net`                       | the network part of `sys` alone: a `Net` can do `http` and `tcp_connect` (to granted hosts) and nothing else, so tasks may hold one (M4) |
 | `tcp_connect(sys, h, p)`  | `(Sys, Str, Int) -> Result[Conn, Str]` | a TCP connection to host `h`, port `p`; reads and writes give up after 60 seconds |
 | `tcp_send(c, s)`          | `(Conn, Str) -> Result[Unit, Str]`  | sends `s` (UTF-8) |

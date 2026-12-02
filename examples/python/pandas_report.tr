@@ -1,0 +1,51 @@
+# pandas from Trine (M8): a DataFrame built from Trine data, grouped and summarized in Python,
+# the numbers brought back as JSON.
+#
+#   trine run examples/python/pandas_report.tr --allow-python
+#
+# Python runs as a child process (started by `py_start`, which needs the --allow-python grant);
+# its objects stay there, named by handles (PyObj), and values cross as JSON.
+
+type Sale = Sale(region: Str, product: Str, units: Int, price: Float)
+
+fn sales() -> List[Sale]:
+  [
+    Sale(region: "north", product: "tea", units: 12, price: 3.5),
+    Sale(region: "north", product: "coffee", units: 7, price: 4.25),
+    Sale(region: "south", product: "tea", units: 20, price: 3.0),
+    Sale(region: "south", product: "coffee", units: 15, price: 4.0),
+    Sale(region: "east", product: "tea", units: 5, price: 3.75),
+  ]
+
+# the sales as a dict of columns, pandas' favourite input
+fn columns(ss: List[Sale]) -> Json:
+  JObj({
+    "region": JArr([JStr(s.region) for s in ss]),
+    "product": JArr([JStr(s.product) for s in ss]),
+    "units": JArr([JNum(float(s.units)) for s in ss]),
+    "revenue": JArr([JNum(float(s.units) * s.price) for s in ss]),
+  })
+
+fn report(py: Py) -> Result[Unit, Str]:
+  let pd = py_import(py, "pandas")?
+  let df = py_invoke(py_get(pd, "DataFrame")?, [columns(sales())])?
+  let by_region = py_method(py_method(py_index(df, JArr([JStr("units"), JStr("revenue")]))?, "groupby", [py_ref(py_index(df, JStr("region"))?)])?, "sum", [])?
+  print("revenue by region:")
+  match py_json(py_get(by_region, "revenue")?)?:
+    JObj(m) =>
+      for region in sort(keys(m)):
+        print(f"  {region:<6} {format_float(json_num(m[region]) ?? 0.0, 2):>7}")
+    _ => print("  (unexpected answer)")
+  let total = py_json(py_method(py_index(df, JStr("units"))?, "sum", [])?)?
+  print(f"units sold: {json_int(total) ?? 0}")
+  let mean = py_json(py_method(py_index(df, JStr("revenue"))?, "mean", [])?)?
+  print(f"mean revenue per sale: {format_float(json_num(mean) ?? 0.0, 3)}")
+  Ok(())
+
+fn main(sys):
+  match py_start(sys):
+    Err(e) => print(f"no Python: {e}")
+    Ok(py) =>
+      match report(py):
+        Ok(_) => print("done")
+        Err(e) => print(f"Python said: {e}")

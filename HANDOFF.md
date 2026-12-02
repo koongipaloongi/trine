@@ -47,7 +47,9 @@ narrower integer storage (27b).
    check hints (`trine hints`, inlay hints after 300 ms idle), call stacks in runtime errors
    (interp, VM, native debug; not native release), `test "name":` blocks + `assert`/`assert_eq`
    + `trine test` (docs/TESTING.md, docs/EDITOR.md).
-7. **M8 Interop:** C strings/buffers (36b), `unsafe` blocks (36c), embedded Python (37b).
+7. **M8 Interop (done 2026-12-02):** `extern "lib" fn` with `Str`, byte lists and `var`
+   parameters (guarded buffers), `unsafe:` blocks for pointer-passing calls, Python objects by
+   handle (`py_start` + library `python.tr`); zlib and pandas examples (docs/FFI.md, PYTHON.md).
 8. **M9 Stability:** spec freeze, compatibility policy + editions, migrations via semdiff (39b).
 9. **M10 Release:** capability-model security review, tutorial/tour/gallery, repo basics
    (history, LICENSE, CONTRIBUTING), 1.0 notes + tag.

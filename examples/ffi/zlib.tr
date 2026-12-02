@@ -1,0 +1,61 @@
+# Calling zlib from Trine (M8): C strings, byte buffers C writes into, and `unsafe:` blocks.
+#
+#   trine run examples/ffi/zlib.tr --allow-c
+#
+# A List[Int] passed to C is a byte buffer (each element 0 to 255); `var` parameters are
+# written by C, so the call updates those variables. Calls that hand C pointers into Trine's
+# memory are allowed only inside `unsafe:` blocks: the few places where Trine trusts C.
+
+extern "z" fn zlibVersion() -> Str
+extern "z" fn compressBound(source_len: Int) -> Int
+extern "z" fn compress(dest: var List[Int], dest_len: var Int, source: List[Int], source_len: Int) -> Int
+extern "z" fn uncompress(dest: var List[Int], dest_len: var Int, source: List[Int], source_len: Int) -> Int
+extern "z" fn crc32(crc: Int, buf: List[Int], len: Int) -> Int
+
+fn bytes(s: Str) -> List[Int]:
+  [ord(c) for c in s]
+
+fn text(bs: List[Int]) -> Str:
+  join([chr(b) for b in bs], "")
+
+# zlib's compress: Ok(the compressed bytes) or Err(zlib's code)
+fn deflate(data: List[Int]) -> Result[List[Int], Int]:
+  var out = [0] * compressBound(len(data))
+  var n = len(out)
+  var rc = 0
+  unsafe:
+    rc = compress(out, n, data, len(data))
+  if rc != 0:
+    return Err(rc)
+  Ok(out[:n])
+
+fn inflate(data: List[Int], size: Int) -> Result[List[Int], Int]:
+  var out = [0] * size
+  var n = size
+  var rc = 0
+  unsafe:
+    rc = uncompress(out, n, data, len(data))
+  if rc != 0:
+    return Err(rc)
+  Ok(out[:n])
+
+fn checksum(data: List[Int]) -> Int:
+  var c = 0
+  unsafe:
+    c = crc32(0, data, len(data))
+  c
+
+fn main():
+  unsafe:
+    print(f"zlib {zlibVersion()}")
+  let message = "Trine calls C. " * 20
+  let data = bytes(message)
+  match deflate(data):
+    Err(rc) => print(f"compress failed: {rc}")
+    Ok(packed) =>
+      print(f"{len(data)} bytes -> {len(packed)} compressed")
+      match inflate(packed, len(data)):
+        Err(rc) => print(f"uncompress failed: {rc}")
+        Ok(back) =>
+          print(f"round trip: {text(back) == message}")
+          print(f"crc32: {checksum(data)} (again: {checksum(back)})")

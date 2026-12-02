@@ -204,6 +204,8 @@ All of these return `Result`/`Option`: failures are values. Limits for untrusted
 | `trine lint f.tr` | warnings: unused variables/functions, `var` never reassigned (fixable with `trine fix`) |
 | `trine doc f.tr` | Markdown reference with every function's inferred type |
 | `trine caps f.tr` | which functions can reach the outside world |
+| `trine test [files or dirs]` | runs the `test "name":` blocks (`assert(c)`, `assert_eq(a, b)` inside); output shown for failures, with the call stack |
+| `trine hints f.tr` | where native code borrows, shares, may copy, and still checks bounds |
 | `trine build f.tr -o exe` | native executable |
 | `trine bounds f.tr` | which index and overflow checks are proven unnecessary |
 

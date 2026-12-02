@@ -154,8 +154,10 @@ impl<'a> Gen<'a> {
             let _ = writeln!(self.out, "{}{{ {} {} {} }}", "    ".repeat(d), pre.join(" "), s, post.join(" "));
         }
     }
+    /// a position for the runtime: the column also carries the call depth (`DPC`), so an error
+    /// knows how much of the call-site record (`rt_cs`) is its stack
     fn sp(sp: &Span) -> String {
-        format!("{}, {}", sp.line, sp.col)
+        format!("{}, {} | DPC", sp.line, sp.col)
     }
 
     fn pat_cond(&self, p: &Pat, e: &str) -> String {
@@ -440,10 +442,12 @@ impl<'a> Gen<'a> {
                 let mut all = vec!["dp + 1".to_string()];
                 all.extend(a);
                 let call = format!("f{}({})", func, all.join(", "));
+                // the call site, for a runtime error's stack (a dispatcher's own calls aren't frames)
+                let site = if self.ir.fns[self.fi].uncounted || callee.name.contains('$') { "-1".to_string() } else { format!("{}LL", ((sp.line as i64) << 16) | (sp.col as i64 & 0xffff)) };
                 let line = if callee.uncounted || !COUNT_STEPS.load(std::sync::atomic::Ordering::Relaxed) {
-                    format!("if (dp >= TRINE_MAX_DEPTH) rt_error({}, STACK_MSG); {}", Self::sp(sp), self.set(*dst, &call, callee.ret))
+                    format!("if (dp >= TRINE_MAX_DEPTH) rt_error({}, STACK_MSG); RT_SITE(dp, {}); {}", Self::sp(sp), site, self.set(*dst, &call, callee.ret))
                 } else {
-                    format!("if (__builtin_expect(dp >= TRINE_MAX_DEPTH || --rt_steps < 0, 0)) rt_call_limit(dp, {}); {}", Self::sp(sp), self.set(*dst, &call, callee.ret))
+                    format!("if (__builtin_expect(dp >= TRINE_MAX_DEPTH || --rt_steps < 0, 0)) rt_call_limit(dp, {}); RT_SITE(dp, {}); {}", Self::sp(sp), site, self.set(*dst, &call, callee.ret))
                 };
                 self.line(d, &line);
             }
@@ -964,10 +968,38 @@ static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i
     let rc: Vec<String> = g.ir.float_recs.iter().map(|(k, _)| g.ctor_id.get(k).copied().unwrap_or(0).to_string()).collect();
     let _ = writeln!(c, "static const int rec_n_[] = {{{}}};\nstatic const int rec_ctor_[] = {{{}}};\n", if rn.is_empty() { "0".into() } else { rn.join(", ") }, if rc.is_empty() { "0".into() } else { rc.join(", ") });
 
+    // call stacks in runtime errors (stack.rs): module paths, and the function each line is in
+    {
+        let mods = crate::modules::sources();
+        let mut paths = vec![c_string(path.as_bytes())];
+        paths.extend(mods.iter().map(|(p, _)| c_string(p.as_bytes())));
+        let _ = writeln!(c, "static const char *const mod_paths_[] = {{{}}};", paths.join(", "));
+        let mut starts: Vec<(i64, String)> = Vec::new();
+        let main_src = crate::stack::main_src();
+        let main_src = if main_src.is_empty() { std::fs::read_to_string(path).unwrap_or_default() } else { main_src };
+        for (l, n) in crate::stack::fn_starts(&main_src, None) {
+            starts.push((l as i64, n));
+        }
+        for (k, (p, s)) in mods.iter().enumerate() {
+            let module = if p.starts_with('<') { None } else { std::path::Path::new(p).file_stem().map(|x| x.to_string_lossy().into_owned()) };
+            for (l, n) in crate::stack::fn_starts(s, module.as_deref()) {
+                starts.push(((k as i64 + 1) * crate::modules::LINE_BASE as i64 + l as i64, n));
+            }
+        }
+        starts.sort();
+        if starts.is_empty() {
+            starts.push((0, "?".into()));
+        }
+        let ls: Vec<String> = starts.iter().map(|(l, _)| format!("{}LL", l)).collect();
+        let ns: Vec<String> = starts.iter().map(|(_, n)| c_string(n.as_bytes())).collect();
+        let _ = writeln!(c, "static const int64_t fn_at_line_[] = {{{}}};\nstatic const char *const fn_at_name_[] = {{{}}};\n", ls.join(", "), ns.join(", "));
+    }
     // literals and nullary constructors are immortal objects created once
     c.push_str("static void trine_init_literals(void) {\n");
     let _ = writeln!(c, "    trine_path = {};", c_string(path.as_bytes()));
     c.push_str("    trine_ctor_names = ctor_names_;\n    trine_fn_names = fn_names_;\n");
+    c.push_str("    trine_mod_paths = mod_paths_; trine_n_mods = sizeof mod_paths_ / sizeof *mod_paths_;\n");
+    c.push_str("    trine_fn_at_line = fn_at_line_; trine_fn_at_name = fn_at_name_; trine_n_fn_at = sizeof fn_at_line_ / sizeof *fn_at_line_;\n");
     c.push_str("    trine_rec_n = rec_n_; trine_rec_ctor = rec_ctor_;\n");
     for (var, name) in [("ok", "Ok"), ("err", "Err"), ("some", "Some"), ("none", "None"), ("t3", "#T3")] {
         if let Some(i) = ctor_names.iter().position(|n| n == name) {
@@ -1082,7 +1114,18 @@ static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i
     c.push_str("    }\n    return UNIT;\n}\n\n");
     let main = ir.index.get("main").copied().unwrap_or(0);
     let main_ret = ir.fns.get(main).map(|f| f.ret).unwrap_or(Repr::Any);
+    let tests = TEST_ENTRY.lock().unwrap().clone();
     match ir.fns.get(main) {
+        // `trine test --native` (M7): the test numbered by $TRINE_TEST instead of main
+        _ if tests.is_some() => {
+            c.push_str("static V trine_main(void) {\n    const char *t_ = getenv(\"TRINE_TEST\");\n    switch (t_ ? atoi(t_) : -1) {\n");
+            for (k, name) in tests.unwrap().iter().enumerate() {
+                if let Some(&fi) = ir.index.get(name) {
+                    let _ = writeln!(c, "    case {}: {{ V r_ = {}; drop(r_); break; }}", k, conv(&format!("f{}(1)", fi), ir.fns[fi].ret, Repr::Any));
+                }
+            }
+            c.push_str("    }\n    return UNIT;\n}\n\n");
+        }
         // `main(sys)`: the root capability, created once here and nowhere else
         Some(f) if f.n_params == 1 => {
             let drop_sys = if f.borrowed[0] { " drop(s_);" } else { "" };
@@ -1178,7 +1221,7 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     // interpreter bit for bit, and schedules must not change them either.
     cmd.arg(&c_path).arg("-o").arg(&exe).arg("-std=gnu11").arg("-w").arg("-ffp-contract=off").arg("-I").arg(&dir);
     if debug {
-        cmd.args(["-O1", "-g", "-DTRINE_VERIFY_BOUNDS"]);
+        cmd.args(["-O1", "-g", "-DTRINE_VERIFY_BOUNDS", "-DTRINE_STACKS"]);
     } else if RELEASE.load(std::sync::atomic::Ordering::Relaxed) {
         cmd.args(["-O3", "-fno-semantic-interposition"]);
     } else {
@@ -1233,6 +1276,9 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     }
     Ok((exe, report))
 }
+
+/// `trine test --native`: build a program whose entry runs one of these functions (by $TRINE_TEST)
+pub static TEST_ENTRY: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 
 /// Builds served from the shared cache (tests)
 pub static BUILD_CACHE_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

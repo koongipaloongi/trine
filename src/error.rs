@@ -11,12 +11,23 @@ pub struct Error {
     pub span: Span,
     pub msg: String,
     pub kind: &'static str,
+    /// a runtime error's call stack, innermost first (stack.rs). Boxed: errors travel in every
+    /// `Result` of the engines, so their size is paid on every return
+    pub stack: Option<Box<crate::stack::Stack>>,
 }
 
 impl Error {
     pub fn new(span: Span, msg: impl Into<String>) -> Self {
-        Error { span, msg: msg.into(), kind: "error" }
+        Error { span, msg: msg.into(), kind: "error", stack: None }
     }
+    /// A runtime error leaving a call (from `sp`): the call is a frame of its stack. Errors
+    /// collect their stack as they unwind, so a call that returns normally costs nothing.
+    pub fn unwound(&mut self, sp: Span) {
+        if self.kind == "runtime error" {
+            self.stack.get_or_insert_with(Default::default).calls.push(sp);
+        }
+    }
+
     pub fn kind(mut self, kind: &'static str) -> Self {
         self.kind = kind;
         self
@@ -43,6 +54,9 @@ impl Error {
                 let gutter = format!("{:>4} | ", self.span.line);
                 s.push_str(&format!("\n{}{}\n{}{}^", gutter, line, " ".repeat(gutter.len()), " ".repeat(self.span.col.saturating_sub(1) as usize)));
             }
+        }
+        if let Some(st) = &self.stack {
+            s.push_str(&crate::stack::render(&st.frames));
         }
         s
     }

@@ -31,6 +31,8 @@ An error:
 ```
 
 - `line`/`col` are 1-based; `col` counts bytes.
+- A runtime error also has `stack`: `[{"function","file","line","col","times"}, ...]`,
+  innermost first (docs/TESTING.md); native release builds don't record it.
 - `kind` is `syntax error`, `type error`, `error` or `runtime error`. Runtime errors from
   native code are converted to the same form.
 - **Edits** replace the text from (`line`, `col`) up to but not including (`end_line`,
@@ -120,6 +122,9 @@ JSON gives the code, the position, the source line and the message.
   tokens and formatting it again changes nothing, so it can't change what a program means.
 - `trine lint f.tr` prints warnings (`--json` as above, severity `warning`; `--strict` exits
   non-zero). `trine fix --apply` applies their fixes once the program has no errors.
+- `trine test` runs `test "name":` blocks (exit status 1 on a failure); `trine hints f.tr`
+  says where native code borrows, shares, may copy and still checks bounds (docs/TESTING.md,
+  docs/EDITOR.md).
 - `trine doc f.tr` prints a Markdown reference: the file's opening comment, then each type,
   trait, impl and function with the comment above it and the function's inferred type.
 - All three cover the modules the file imports from the same project (not packages): see

@@ -23,6 +23,9 @@ pub struct Vm<'a> {
     pool: Vec<Vec<Vec<Option<Value>>>>,
     /// per function, per slot: a reuse token (`reuse.*`)
     reuse_slots: Vec<Vec<bool>>,
+    /// per function: whether a call to it is a frame of a runtime error's stack (not a trait
+    /// dispatcher, not a generator's machinery)
+    framed: Vec<bool>,
 }
 
 enum Flow {
@@ -215,13 +218,28 @@ impl<'a> Vm<'a> {
         let alias_slots = p.fns.iter().map(|f| (0..f.n_slots as usize).filter(|&s| (s < f.n_params && f.borrowed[s]) || f.borrowed_slots[s]).collect()).collect();
         OUTER.with(|o| o.borrow_mut().clear());
         let reuse_slots = p.fns.iter().map(|f| f.slot_names.iter().map(|n| n.starts_with("reuse.")).collect()).collect();
-        Vm { p, naive, depth: 0, alias_slots, pool: vec![Vec::new(); p.fns.len()], reuse_slots }
+        let framed = p.fns.iter().map(|f| !f.uncounted && !f.name.contains('$')).collect();
+        Vm { p, naive, depth: 0, alias_slots, pool: vec![Vec::new(); p.fns.len()], reuse_slots, framed }
+    }
+
+    /// Run one function that takes nothing (a test, M7)
+    pub fn run_fn(&mut self, name: &str) -> VR<()> {
+        let fi = *self.p.index.get(name).ok_or_else(|| rt(Span { line: 1, col: 1 }, format!("no function `{}`", name)))?;
+        let v = self.call(fi, vec![], Span::default()).map_err(|mut e| {
+            crate::stack::resolve(&mut e);
+            e
+        })?;
+        count_drop(&v);
+        Ok(())
     }
 
     pub fn run_main(&mut self) -> VR<()> {
         let main = *self.p.index.get("main").ok_or_else(|| rt(Span { line: 1, col: 1 }, "no `main` function to run"))?;
         let args = if self.p.fns[main].n_params == 1 { vec![crate::sysio::sys()] } else { vec![] };
-        let v = self.call(main, args, Span::default())?;
+        let v = self.call(main, args, Span::default()).map_err(|mut e| {
+            crate::stack::resolve(&mut e);
+            e
+        })?;
         count_drop(&v);
         Ok(())
     }
@@ -325,7 +343,17 @@ impl<'a> Vm<'a> {
         }
         let p = self.p;
         let f = &p.fns[fi];
-        let flow = self.exec(&f.body, &mut frame, fi)?;
+        // (a call left recorded by an error is part of the stack at the error: stack.rs). The
+        // machinery of generators (`walk$gen`, loop bodies `f$for1`) isn't a frame.
+        let flow = match self.exec(&f.body, &mut frame, fi) {
+            Ok(fl) => fl,
+            Err(mut e) => {
+                if self.framed[fi] {
+                    e.unwound(sp);
+                }
+                return Err(e);
+            }
+        };
         let ret = match flow {
             Flow::Return(v) => v,
             _ => Value::Unit,

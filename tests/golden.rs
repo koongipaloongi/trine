@@ -1951,3 +1951,190 @@ fn parallel_fetcher_is_deterministic_and_concurrent() {
     let _ = server.kill();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Roadmap M7 done criterion: an editor session on a 5k-line project (a main file and four
+/// modules) stays under 100 ms per keystroke (diagnostics and inlay hints, 95th percentile).
+#[test]
+fn editor_session_on_a_5k_line_project_stays_fast() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipping: needs python3");
+        return;
+    }
+    let o = Command::new("python3").arg(root().join("tools/lsp_bench.py")).arg(format!("--trine={}", env!("CARGO_BIN_EXE_trine"))).args(["--keys=40", "--budget-ms=100"]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{}{}", out, String::from_utf8_lossy(&o.stderr));
+    assert!(out.contains("\"lines\": 50") || out.contains("\"lines\": 49"), "{}", out);
+}
+
+fn lsp_session() -> (std::process::Child, impl FnMut(&str), impl FnMut() -> String) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("lsp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut inp = p.stdin.take().unwrap();
+    let mut out = BufReader::new(p.stdout.take().unwrap());
+    let send = move |m: &str| {
+        write!(inp, "Content-Length: {}\r\n\r\n{}", m.len(), m).unwrap();
+        inp.flush().unwrap();
+    };
+    let recv = move || -> String {
+        let mut n = 0;
+        loop {
+            let mut l = String::new();
+            out.read_line(&mut l).unwrap();
+            let l = l.trim();
+            if l.is_empty() {
+                break;
+            }
+            if let Some(v) = l.strip_prefix("Content-Length:") {
+                n = v.trim().parse().unwrap();
+            }
+        }
+        let mut b = vec![0; n];
+        out.read_exact(&mut b).unwrap();
+        String::from_utf8(b).unwrap()
+    };
+    (p, send, recv)
+}
+
+fn json_esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+}
+
+/// 32d and 33b: the server re-checks a module that changed on disk (and reuses it while it
+/// doesn't), and shows ownership, copy and check hints once the buffer is still.
+#[test]
+fn language_server_is_incremental_and_shows_ownership_hints() {
+    let dir = std::env::temp_dir().join(format!("trine-lsp-inc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    std::fs::write(dir.join("util.tr"), "pub fn twice(x: Int) -> Int:\n  x * 2\n").unwrap();
+    let main = dir.join("main.tr");
+    let good = "import \"util.tr\"\n\nfn total(xs: List[Int]) -> Int:\n  var t = 0\n  for x in xs:\n    t += x\n  t\n\nfn main():\n  var a = [1, 2, 3]\n  let b = a\n  a[0] = util.twice(5)\n  print(total(a), b, a[2])\n";
+    std::fs::write(&main, good).unwrap();
+    let shown = main.display().to_string().replace('\\', "/");
+    let uri = if shown.starts_with('/') { format!("file://{}", shown) } else { format!("file:///{}", shown.trim_start_matches("//?/")) };
+    let (mut p, mut send, mut recv) = lsp_session();
+    send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"workspace":{"inlayHint":{"refreshSupport":true}}}}}"#);
+    recv();
+    let diags = |send: &mut dyn FnMut(&str), recv: &mut dyn FnMut() -> String, text: &str, version: u32| -> String {
+        send(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"textDocument":{{"uri":"{}","version":{}}},"contentChanges":[{{"text":"{}"}}]}}}}"#, uri, version, json_esc(text)));
+        loop {
+            let m = recv();
+            if m.contains("publishDiagnostics") {
+                return m;
+            }
+        }
+    };
+    send(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","text":"{}"}}}}}}"#, uri, json_esc(good)));
+    assert!(recv().contains(r#""diagnostics":[]"#));
+    // the hints come once the buffer has been still for a moment, and the client is asked to refresh
+    let refresh = recv();
+    assert!(refresh.contains("workspace/inlayHint/refresh"), "{}", refresh);
+    send(r#"{"jsonrpc":"2.0","id":"trine-refresh-1","result":null}"#);
+    send(&format!(r#"{{"jsonrpc":"2.0","id":7,"method":"textDocument/inlayHint","params":{{"textDocument":{{"uri":"{}"}}}}}}"#, uri));
+    let hints = recv();
+    for want in [r#""label":"borrowed""#, r#""label":"may copy""#, r#""label":": List[Int]""#] {
+        assert!(hints.contains(want), "{} missing in {}", want, hints);
+    }
+    // an error in the main file, then fixed (the module's types are reused meanwhile)
+    let bad = good.replace("print(total(a), b, a[2])", "print(total(a) + \"x\")");
+    let d = diags(&mut send, &mut recv, &bad, 2);
+    assert!(d.contains(r#""severity":1"#), "{}", d);
+    assert!(diags(&mut send, &mut recv, good, 4).contains(r#""diagnostics":[]"#));
+    // the module changes on disk: its new type shows at the next keystroke
+    std::fs::write(dir.join("util.tr"), "pub fn twice(x: Int) -> Str:\n  str(x * 2)\n").unwrap();
+    let d = diags(&mut send, &mut recv, &format!("{}\n", good), 5);
+    assert!(d.contains(r#""severity":1"#) && d.contains("Str"), "{}", d);
+    send(r#"{"jsonrpc":"2.0","id":9,"method":"shutdown"}"#);
+    loop {
+        if recv().contains(r#""id":9"#) {
+            break;
+        }
+    }
+    send(r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    assert!(p.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// M7: runtime errors show the call stack, the same on the interpreter, the VM and a native
+/// debug build (release native code leaves it out: recording it costs optimizations)
+#[test]
+fn runtime_errors_show_call_stacks_on_every_engine() {
+    let dir = std::env::temp_dir().join(format!("trine-stacks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("util.tr"), "pub fn bad(n):\n  10 / n\n").unwrap();
+    std::fs::write(dir.join("main.tr"), "import \"util.tr\"\n\nfn helper(k):\n  util.bad(k - 3)\n\nfn a(n):\n  if n == 0: helper(3) else: b(n - 1)\n\nfn b(n):\n  a(n)\n\nfn main():\n  print(helper(5))\n  print(a(30))\n").unwrap();
+    let main = dir.join("main.tr");
+    let m = main.to_str().unwrap();
+    let mut first: Option<String> = None;
+    for engine in [&["--interp"][..], &["--vm"], &["--native", "--debug"]] {
+        let mut args = vec!["run", m];
+        args.extend_from_slice(engine);
+        let (ok, out, err) = trine(&args);
+        assert!(!ok && out == "5\n", "{:?}: {}", engine, out);
+        let err = err.replace('\\', "/");
+        assert!(err.contains("util.tr:2:6: runtime error: division by zero") && err.contains("  in `util.bad`") && err.contains("  called from `helper` at "), "{:?}: {}", engine, err);
+        assert!(err.contains("  ... ") && err.contains("  called from `main` at "), "{:?}: deep recursion is shortened: {}", engine, err);
+        match &first {
+            None => first = Some(err),
+            Some(f) => assert_eq!(&err, f, "{:?} differs from the interpreter", engine),
+        }
+    }
+    let (_, _, err) = trine(&["run", m, "--native"]);
+    assert!(err.contains("division by zero") && !err.contains("called from"), "{}", err);
+    let (_, _, err) = trine(&["run", m, "--vm", "--json"]);
+    assert!(err.contains(r#""stack":[{"function":"util.bad""#), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// M7: `test "name":` blocks and `trine test`
+#[test]
+fn trine_test_runs_test_blocks_on_every_engine() {
+    let dir = std::env::temp_dir().join(format!("trine-testcmd-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("lib/math.tr"),
+        "fn mean(xs: List[Int]) -> Int:\n  sum(xs) / len(xs)\n\ntest \"mean of a few numbers\":\n  assert_eq(mean([1, 2, 3]), 2)\n\ntest \"pairs\":\n  assert(mean([4]) == 4, \"one number is its own mean\")\n\ntest \"mean of nothing\":\n  print(\"about to divide\")\n  assert_eq(mean([]), 0)\n\ntest \"wrong expectation\":\n  assert_eq(mean([1, 2]), 2)\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("notes.tr"), "fn main():\n  print(1)\n").unwrap(); // no tests: not run
+    for engine in ["--vm", "--interp", "--native"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).arg("test").arg(engine).current_dir(&dir).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace('\\', "/");
+        assert!(!o.status.success(), "{}", out);
+        for want in [
+            "test lib/math.tr: mean of a few numbers ... ok",
+            "test lib/math.tr: pairs ... ok",
+            "test lib/math.tr: mean of nothing ... FAILED",
+            "---- lib/math.tr: wrong expectation ----",
+            "lib/math.tr:15:12: runtime error: assertion failed: 1 != 2",
+            "about to divide\nlib/math.tr:2:6: runtime error: sum of an empty list",
+            "  called from `test \"mean of nothing\"` at lib/math.tr:12:17",
+            "2 passed, 2 failed",
+        ] {
+            assert!(out.contains(want), "{}: `{}` missing in\n{}", engine, want, out);
+        }
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["test", "lib/math.tr", "--filter", "pairs"]).current_dir(&dir).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed, 0 failed"));
+    let (ok, out, _) = trine(&["check", dir.join("lib/math.tr").to_str().unwrap()]);
+    assert!(ok && out.contains("ok: 1 function(s) checked, 4 test(s)"), "{}", out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 33b: `trine hints` shows ownership, copies and remaining checks
+#[test]
+fn hints_show_ownership_copies_and_checks() {
+    let dir = std::env::temp_dir().join(format!("trine-hints-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("h.tr");
+    std::fs::write(&p, "fn total(xs: List[Int]) -> Int:\n  var t = 0\n  for x in xs:\n    t += x\n  t\n\nfn grow(xs: List[Int], n: Int) -> List[Int]:\n  push(xs, n)\n\nfn main():\n  var a = [1, 2, 3]\n  let b = a\n  a[0] = 10\n  print(total(a), b)\n  let c = grow(a, 5)\n  print(c[2], a)\n").unwrap();
+    let (ok, out, err) = trine(&["hints", p.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let at = |line: u32, label: &str| out.lines().any(|l| l.contains(&format!(":{}:", line)) && l.contains(&format!(": {} (", label)));
+    assert!(at(1, "borrowed"), "{}", out);
+    assert!(at(7, "owned"), "{}", out);
+    assert!(at(13, "may copy"), "{}", out);
+    assert!(at(15, "share"), "{}", out);
+    assert!(at(16, "bounds check"), "{}", out);
+    let _ = std::fs::remove_dir_all(&dir);
+}

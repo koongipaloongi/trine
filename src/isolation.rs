@@ -212,63 +212,72 @@ impl<'a> Walk<'a> {
 
 /// every expression under `e` (statements in blocks included), `e` first
 fn each_var(e: &Expr, f: &mut dyn FnMut(&Expr)) {
-    f(e);
-    let blk = |b: &Block, f: &mut dyn FnMut(&Expr)| {
-        for s in b {
-            match s {
-                Stmt::Let { value, .. } => each_var(value, f),
-                Stmt::Assign { index, value, .. } => {
-                    if let Some(i) = index {
-                        each_var(i, f);
-                    }
-                    each_var(value, f);
+    visit_expr(e, f)
+}
+
+/// A read-only walk: `f` on every expression in the block, parents before children
+pub fn visit_block(b: &Block, f: &mut dyn FnMut(&Expr)) {
+    for s in b {
+        match s {
+            Stmt::Let { value, .. } => visit_expr(value, f),
+            Stmt::Assign { index, value, .. } => {
+                if let Some(i) = index {
+                    visit_expr(i, f);
                 }
-                Stmt::While { cond, body, .. } => {
-                    each_var(cond, f);
-                    for s in body {
-                        if let Stmt::Expr(x) = s {
-                            each_var(x, f);
-                        }
-                    }
-                }
-                Stmt::For { iter, .. } => each_var(iter, f),
-                Stmt::Return { value: Some(v), .. } => each_var(v, f),
-                Stmt::Expr(x) => each_var(x, f),
-                _ => {}
+                visit_expr(value, f);
             }
+            Stmt::While { cond, body, .. } => {
+                visit_expr(cond, f);
+                visit_block(body, f);
+            }
+            Stmt::For { iter, body, .. } => {
+                visit_expr(iter, f);
+                visit_block(body, f);
+            }
+            Stmt::Return { value: Some(v), .. } => visit_expr(v, f),
+            Stmt::Expr(x) => visit_expr(x, f),
+            _ => {}
         }
-    };
+    }
+}
+
+pub fn visit_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
     match &e.kind {
-        ExprKind::List(xs) => xs.iter().for_each(|x| each_var(x, f)),
+        ExprKind::List(xs) => xs.iter().for_each(|x| visit_expr(x, f)),
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
-            each_var(a, f);
-            each_var(b, f);
+            visit_expr(a, f);
+            visit_expr(b, f);
         }
-        ExprKind::Unary(_, a) | ExprKind::Try(a) | ExprKind::Field(a, _) | ExprKind::Lambda(_, a) => each_var(a, f),
+        ExprKind::Unary(_, a) | ExprKind::Try(a) | ExprKind::Field(a, _) | ExprKind::Lambda(_, a) => visit_expr(a, f),
         ExprKind::Call(c, args) => {
-            each_var(c, f);
-            args.iter().for_each(|x| each_var(x, f));
+            visit_expr(c, f);
+            args.iter().for_each(|x| visit_expr(x, f));
         }
         ExprKind::Map(kvs) => kvs.iter().for_each(|(k, v)| {
-            each_var(k, f);
-            each_var(v, f);
+            visit_expr(k, f);
+            visit_expr(v, f);
         }),
         ExprKind::With(a, fs) => {
-            each_var(a, f);
-            fs.iter().for_each(|(_, v)| each_var(v, f));
+            visit_expr(a, f);
+            fs.iter().for_each(|(_, v)| visit_expr(v, f));
+        }
+        ExprKind::CallNamed(c, args) => {
+            visit_expr(c, f);
+            args.iter().for_each(|(_, v)| visit_expr(v, f));
         }
         ExprKind::If(bs, els) => {
             for (c, b) in bs {
-                each_var(c, f);
-                blk(b, f);
+                visit_expr(c, f);
+                visit_block(b, f);
             }
             if let Some(b) = els {
-                blk(b, f);
+                visit_block(b, f);
             }
         }
         ExprKind::Match(sc, arms) => {
-            each_var(sc, f);
-            arms.iter().for_each(|a| blk(&a.body, f));
+            visit_expr(sc, f);
+            arms.iter().for_each(|a| visit_block(&a.body, f));
         }
         _ => {}
     }

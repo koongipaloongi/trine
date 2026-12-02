@@ -108,26 +108,54 @@ pub fn run_exe_skipping(exe: &Path, skip: u64, path: &str) -> Option<i32> {
     w.flush().ok();
     let status = child.wait().ok()?;
     let errs = String::from_utf8_lossy(&err_reader.join().unwrap_or_default()).into_owned();
-    let src = std::fs::read_to_string(path).unwrap_or_default();
-    for line in errs.lines() {
-        eprintln!("{}", rerender(line, path, &src));
-    }
+    eprint!("{}", render_native_stderr(&errs, path));
     Some(status.code().unwrap_or(1))
 }
 
-/// `path:L:C: kind: msg` from native code, rendered with the source line and caret.
-fn rerender(line: &str, path: &str, src: &str) -> String {
-    let parse = || -> Option<crate::error::Error> {
-        let rest = line.strip_prefix(path)?.strip_prefix(':')?;
-        let mut it = rest.splitn(3, ':');
-        let l: u32 = it.next()?.parse().ok()?;
+/// A native program's error output, as the other engines show it (rerender)
+pub fn render_native_stderr(errs: &str, path: &str) -> String {
+    let src = std::fs::read_to_string(path).ok().filter(|s| !s.is_empty()).unwrap_or_else(crate::stack::main_src);
+    let lines: Vec<&str> = errs.lines().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < lines.len() {
+        // an error line, then its stack (stack.rs)
+        let mut j = i + 1;
+        while j < lines.len() && (lines[j].starts_with("  in `") || lines[j].starts_with("  called from `") || lines[j].starts_with("  ... ")) {
+            j += 1;
+        }
+        out += &rerender(lines[i], &lines[i + 1..j], path, &src);
+        out.push('\n');
+        i = j;
+    }
+    out
+}
+
+/// `file:L:C: runtime error: msg` from native code (and the stack lines under it), rendered as
+/// the other engines render it: with the source line and caret, or as JSON
+fn rerender(line: &str, stack: &[&str], path: &str, src: &str) -> String {
+    let parse = || -> Option<(String, crate::error::Error)> {
+        let (head, msg) = line.split_once(": runtime error: ")?;
+        let mut it = head.rsplitn(3, ':');
         let c: u32 = it.next()?.parse().ok()?;
-        let msg = it.next()?.strip_prefix(" runtime error: ")?;
-        Some(crate::error::Error::new(crate::ast::Span { line: l, col: c }, msg).kind("runtime error"))
+        let l: u32 = it.next()?.parse().ok()?;
+        let file = it.next()?.to_string();
+        let mut e = crate::error::Error::new(crate::ast::Span { line: l, col: c }, msg).kind("runtime error");
+        let mut frames = crate::stack::parse_lines(stack);
+        if let Some(f) = frames.first_mut() {
+            f.file = file.clone();
+            f.line = l;
+            f.col = c;
+        }
+        e.stack = Some(Box::new(crate::stack::Stack { calls: vec![], frames }));
+        Some((file, e))
     };
     match parse() {
-        Some(e) => e.render(path, src),
-        None => line.to_string(),
+        Some((file, e)) => {
+            let fsrc = if file == path { src.to_string() } else { crate::modules::sources().into_iter().find(|(p, _)| *p == file).map(|(_, s)| s).unwrap_or_default() };
+            e.render(&file, &fsrc)
+        }
+        None => std::iter::once(line).chain(stack.iter().copied()).collect::<Vec<_>>().join("\n"),
     }
 }
 

@@ -1,4 +1,4 @@
-# Editor support: `trine lsp` (32a, 32b, 33a)
+# Editor support: `trine lsp` (32a-d, 33a-b)
 
 `trine lsp` is a language server on stdin/stdout (LSP, full-document sync). It gives:
 
@@ -44,4 +44,31 @@ command = "trine"
 args = ["lsp"]
 ```
 
-Not yet: incremental re-checking (32d), ownership/copy hints (33b).
+## Incremental (32d)
+
+The server keeps its work between keystrokes: each file's parse is kept by its content, and while
+the imported modules haven't changed (their paths and texts are fingerprinted at every check) their
+functions' types are reused instead of their bodies being checked again (a module can't see the
+file that imports it, so its types can't depend on it). Only the open file is linted, and a burst
+of changes is checked once, at its end. A module edited on disk is picked up at the next keystroke.
+
+`python3 tools/lsp_bench.py` types into a generated 5,000-line project (a main file and four
+modules) and reports the time from each keystroke to its diagnostics and inlay hints; a test holds
+the 95th percentile under 100 ms (on the development machine: ~3 ms typical, ~20 ms at worst, against
+~50 ms for a full check). `TRINE_LSP_TIMING=1` prints the phases to stderr.
+
+## Ownership, copy and check hints (33b)
+
+Once the buffer has been still for 300 ms the server runs `trine hints` on it in another process
+(the same pipeline native code is compiled with: borrow inference, drop-reuse, the bounds
+verifier) and asks the editor to refresh its inlay hints:
+
+- `borrowed` / `owned` after a heap-valued parameter: the function borrows it (no reference
+  counting) or takes it over;
+- `share` where a use takes another reference to a heap value: from there two owners hold it, so
+  updating either one copies it;
+- `may copy` at an update (`xs[i] = v`, `push`) of a value shared earlier in the function;
+- `bounds check` where an index check is still done at run time (`trine hints --overflow` adds
+  overflow checks).
+
+Each hint's tooltip says why. `trine hints f.tr` prints them on the command line.

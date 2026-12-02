@@ -34,6 +34,9 @@ mod modules;
 mod packages;
 mod asyncs;
 mod isolation;
+mod hints;
+mod stack;
+mod testing;
 mod consts;
 mod lexer;
 mod mono;
@@ -159,6 +162,9 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     }
     sysio::set_grants(grants);
     interp::start_clock();
+    if args.first().map(|a| a.as_str()) == Some("test") {
+        return testing::run(&args[1..]);
+    }
     if args.first().map(|a| a.as_str()) == Some("update") {
         // `trine update [file.tr or dir] [names...]`: re-resolve git dependencies, rewrite trine.lock
         let (target, names) = match args.get(1) {
@@ -259,7 +265,15 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     if cmd == "fix" {
         return fix_command(path, args.iter().any(|a| a == "--apply"));
     }
-    let (src, prog) = load(path).map_err(|msg| {
+    let loaded = if args.iter().any(|a| a == "--stdin") {
+        // (the language server: the buffer's text, resolved as if it were the file)
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| e.to_string())?;
+        modules::load_src(path, text)
+    } else {
+        load(path)
+    };
+    let (src, prog) = loaded.map_err(|msg| {
         // `geo.total` after `total` was renamed in geometry.tr: the store remembers
         match modules::MISSING.lock().unwrap().take() {
             Some((file, alias, name)) => match hash::module_rename_hint(&root, &file, &alias, &name) {
@@ -303,11 +317,13 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             println!("{{\"ok\":true,\"functions\":[{}]}}", fns.join(","));
         }
         "check" => {
-            let width = checked.fn_types.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
-            for (n, t) in &checked.fn_types {
+            let fns: Vec<&(String, String)> = checked.fn_types.iter().filter(|(n, _)| parser::test_name(n).is_none()).collect();
+            let tests = checked.fn_types.len() - fns.len();
+            let width = fns.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+            for (n, t) in &fns {
                 println!("{:<width$} : {}", n, t, width = width);
             }
-            println!("ok: {} function(s) checked", checked.fn_types.len());
+            println!("ok: {} function(s) checked{}", fns.len(), if tests > 0 { format!(", {} test(s)", tests) } else { String::new() });
         }
         "caps" => print!("{}", caps_report(&source, &checked)),
         "doc" => print!("{}", doc_report(path, &src, &source, &checked)),
@@ -400,6 +416,17 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         "bounds" => {
             let smt_path = args.iter().position(|a| a == "--smt").and_then(|i| args.get(i + 1)).cloned();
             print!("{}", bounds_report(prog, smt_path.as_deref()).map_err(|e| e.render(path, &src))?);
+        }
+        "hints" => {
+            // 33b: ownership, copies and remaining checks
+            let hs = hints::hints(prog, exec, &src, args.iter().any(|a| a == "--overflow"));
+            if error::JSON.load(std::sync::atomic::Ordering::Relaxed) {
+                for h in &hs {
+                    println!("{{\"line\":{},\"col\":{},\"label\":{},\"tip\":{}}}", h.line, h.col, fixes::json_str(&h.label), fixes::json_str(&h.tip));
+                }
+            } else {
+                print!("{}", hints::render(path, &hs));
+            }
         }
         "ir" => {
             let mut ir = perceus::prepare(&ir::lower_checked(prog, exec), strategy(&args));
@@ -578,7 +605,7 @@ fn doc_file(path: &std::path::Path, k: u32, src: &str, items: &[&ast::Item], che
                 let head = lines[(i.span.line - base) as usize - 1].trim().trim_end_matches(':').to_string();
                 (format!("`{}`", head), i.span.line - base, String::new())
             }
-            ast::Item::Fn(f) if f.origin == ast::FnOrigin::User && shown(&f.name) => {
+            ast::Item::Fn(f) if f.origin == ast::FnOrigin::User && shown(&f.name) && parser::test_name(&f.name).is_none() => {
                 let ty = types.get(f.name.as_str()).copied().unwrap_or("?");
                 (format!("fn `{}`", f.name), f.span.line - base, format!("`{} : {}`\n", f.name, ty))
             }
@@ -671,7 +698,7 @@ fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
     let types: HashMap<&str, &str> = checked.fn_types.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
     // (the library's own functions, line 0, aren't listed: `[uses ...]` names the ones called)
     let library: HashSet<&str> = prog.items.iter().filter_map(|it| match it {
-        ast::Item::Fn(f) if f.span.line == 0 => Some(f.name.as_str()),
+        ast::Item::Fn(f) if f.span.line == 0 || parser::test_name(&f.name).is_some() => Some(f.name.as_str()),
         _ => None,
     }).collect();
     let width = checked.authority.iter().filter(|(n, _)| !library.contains(n.as_str())).map(|(n, _)| n.len()).max().unwrap_or(0);

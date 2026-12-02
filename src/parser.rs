@@ -1,5 +1,6 @@
 //! Recursive-descent parser for Trine v0.
 
+use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::error::Error;
 use crate::lexer::{Tok, Token};
@@ -35,6 +36,16 @@ pub fn tuple_name(n: usize) -> String {
     format!("#T{}", n)
 }
 
+/// Parse with `f`, returning also the tuple sizes the parse asked for (a cached parse must ask
+/// for them again when it is reused)
+pub fn with_tuple_sizes<T>(f: impl FnOnce() -> T) -> (T, Vec<usize>) {
+    let saved = TUPLE_SIZES.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    let r = f();
+    let mine: Vec<usize> = TUPLE_SIZES.with(|t| t.borrow().iter().copied().collect());
+    TUPLE_SIZES.with(|t| t.borrow_mut().extend(saved));
+    (r, mine)
+}
+
 /// `#T3` -> Some(3)
 pub fn tuple_size(name: &str) -> Option<usize> {
     name.strip_prefix("#T").and_then(|d| d.parse().ok())
@@ -67,6 +78,7 @@ pub struct Import {
 }
 
 /// A file parsed but not yet completed (no prelude, names not resolved): what modules.rs merges.
+#[derive(Clone)]
 pub struct RawFile {
     pub prog: Program,
     pub imports: Vec<Import>,
@@ -79,6 +91,14 @@ fn parser(toks: Vec<Token>, depth: usize) -> Parser {
     Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0, param_pats: vec![] }
 }
 
+/// a test's function name: `#test:` and the test's name (M7)
+pub const TEST_PREFIX: &str = "#test:";
+
+/// the test's name, if `fname` (possibly module-qualified) is a test function
+pub fn test_name(fname: &str) -> Option<&str> {
+    fname.find(TEST_PREFIX).map(|i| &fname[i + TEST_PREFIX.len()..])
+}
+
 pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
     let mut p = parser(toks, 0);
     let prog = p.program()?;
@@ -89,7 +109,8 @@ pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
 pub fn finish(mut prog: Program) -> PResult<Program> {
     add_library(&mut prog)?;
     // builtins that return triples (M2)
-    if ["run", "run_input", "http"].iter().any(|n| crate::types::mentions(&prog, n)) {
+    let used = crate::types::names_used(&prog);
+    if ["run", "run_input", "http"].iter().any(|n| used.contains(*n)) {
         tuple_name(3);
     }
     let mut tuples = tuple_types(&prog);
@@ -338,6 +359,18 @@ impl Parser {
                 Tok::Ident(w) if w == "async" && matches!(self.peek_at(1), Tok::Fn) => {
                     let f = self.asyncdef()?;
                     items.push(Item::Fn(f));
+                }
+                // `test "name":` (M7): a function `trine test` runs; nothing else calls it
+                Tok::Ident(w) if w == "test" && matches!(self.peek_at(1), Tok::Str(_)) => {
+                    let span = self.advance().span;
+                    let Tok::Str(name) = self.advance().tok.clone() else { unreachable!() };
+                    let fname = format!("{}{}", TEST_PREFIX, name);
+                    if items.iter().any(|i| matches!(i, Item::Fn(f) if f.name == fname)) {
+                        return Err(Error::new(span, format!("two tests are named \"{}\"", name)).kind("syntax error"));
+                    }
+                    self.expect(Tok::Colon, "':' after the test's name")?;
+                    let body = self.block()?;
+                    items.push(Item::Fn(FnDef { name: fname, params: vec![], ret: None, body, span, where_: vec![], origin: FnOrigin::User, yields: None }));
                 }
                 Tok::Ident(w) if w == "pub" => {
                     self.advance();
@@ -1873,6 +1906,48 @@ fn list_fold(which: &str, mut args: Vec<Expr>, span: Span, fresh: &mut usize) ->
     ExprKind::Match(Box::new(list), vec![Arm { pattern: Pattern::Bind(xs), body, span }])
 }
 
+/// Library groups parsed once per process (the language server loads programs again and
+/// again): the names each group defines, and its items for a given module number
+struct LibCache {
+    names: Vec<Option<Vec<String>>>,
+    items: HashMap<(usize, u32), (Vec<Item>, Vec<usize>)>,
+}
+static LIB_CACHE: std::sync::Mutex<Option<LibCache>> = std::sync::Mutex::new(None);
+
+fn library_group(g: usize, k: u32) -> PResult<Vec<Item>> {
+    let mut c = LIB_CACHE.lock().unwrap();
+    let c = c.get_or_insert_with(|| LibCache { names: vec![None; LIBRARY.len()], items: HashMap::new() });
+    if let Some((items, sizes)) = c.items.get(&(g, k)) {
+        for n in sizes {
+            tuple_name(*n);
+        }
+        return Ok(items.clone());
+    }
+    let mut toks = crate::lexer::lex(LIBRARY[g].1)?;
+    for t in &mut toks {
+        t.span.line += k * crate::modules::LINE_BASE;
+    }
+    let (raw, sizes) = with_tuple_sizes(|| parse_raw(toks));
+    let raw = raw?;
+    c.names[g] = Some(group_names(&raw.prog));
+    c.items.insert((g, k), (raw.prog.items.clone(), sizes));
+    Ok(raw.prog.items)
+}
+
+fn library_names(g: usize) -> PResult<Vec<String>> {
+    if let Some(Some(n)) = LIB_CACHE.lock().unwrap().as_ref().map(|c| c.names[g].clone()) {
+        return Ok(n);
+    }
+    let toks = crate::lexer::lex(LIBRARY[g].1)?;
+    // (only the names: the tuple sizes it asks for are dropped)
+    let (raw, _) = with_tuple_sizes(|| parse_raw(toks));
+    let names = group_names(&raw?.prog);
+    let mut c = LIB_CACHE.lock().unwrap();
+    let c = c.get_or_insert_with(|| LibCache { names: vec![None; LIBRARY.len()], items: HashMap::new() });
+    c.names[g] = Some(names.clone());
+    Ok(names)
+}
+
 fn add_library(prog: &mut Program) -> PResult<()> {
     let defined = |prog: &Program, n: &str| {
         prog.items.iter().any(|i| match i {
@@ -1884,21 +1959,33 @@ fn add_library(prog: &mut Program) -> PResult<()> {
     let mut added = vec![false; LIBRARY.len()];
     loop {
         let mut changed = false;
+        // every name the program (as it grows) uses, and defines: one walk per round
+        let used_names = crate::types::names_used(prog);
+        let mut own: HashSet<&str> = HashSet::new();
+        for i in &prog.items {
+            match i {
+                Item::Fn(f) => {
+                    own.insert(&f.name);
+                }
+                Item::Type(t) => {
+                    own.insert(&t.name);
+                    own.extend(t.variants.iter().map(|v| v.name.as_str()));
+                }
+                _ => {}
+            }
+        }
+        let mut new_items = Vec::new();
         for (g, (file, src)) in LIBRARY.iter().enumerate() {
             if added[g] {
                 continue;
             }
-            let mut toks = crate::lexer::lex(src)?;
-            let k = crate::modules::register_library(&format!("<library>/{}", file), src);
-            for t in &mut toks {
-                t.span.line += k * crate::modules::LINE_BASE;
-            }
-            let raw = parse_raw(toks)?;
-            let names = group_names(&raw.prog);
-            let used = names.iter().any(|n| !defined(prog, n) && crate::types::mentions(prog, n));
+            let names = library_names(g)?;
+            let used = names.iter().any(|n| !own.contains(n.as_str()) && used_names.contains(n));
             if !used {
                 continue;
             }
+            let k = crate::modules::register_library(&format!("<library>/{}", file), src);
+            let items = library_group(g, k)?;
             if let Some(n) = names.iter().find(|n| defined(prog, n)) {
                 let at = prog.items.iter().find_map(|i| match i {
                     Item::Fn(f) if &f.name == n => Some(f.span),
@@ -1916,18 +2003,19 @@ fn add_library(prog: &mut Program) -> PResult<()> {
                     ),
                 ));
             }
-            for mut item in raw.prog.items {
+            for mut item in items {
                 match &mut item {
                     // (line 0: not the program's own code, for docs, lint and the editor)
                     Item::Fn(f) => f.span = Span::default(),
                     Item::Type(t) => t.span = Span::default(),
                     _ => {}
                 }
-                prog.items.push(item);
+                new_items.push(item);
             }
             added[g] = true;
             changed = true;
         }
+        prog.items.append(&mut new_items);
         if !changed {
             break;
         }
@@ -1937,6 +2025,7 @@ fn add_library(prog: &mut Program) -> PResult<()> {
     // `min(a, b)`) keep their arity
     let mut fresh = 0;
     let own: Vec<&str> = ["sum", "min", "max"].into_iter().filter(|n| defined(prog, n)).collect();
+    let own_assert = (defined(prog, "assert"), defined(prog, "assert_eq"));
     for item in prog.items.iter_mut() {
         if let Item::Fn(f) = item {
             crate::consts::walk_block(&mut f.body, &mut |e: &mut Expr| {
@@ -1955,6 +2044,36 @@ fn add_library(prog: &mut Program) -> PResult<()> {
                         .reduce(|x, y| ex(ExprKind::Binary(BinOp::Add, Box::new(ex(ExprKind::Binary(BinOp::Add, Box::new(x), Box::new(ex(ExprKind::Str(" ".into())))))), Box::new(y))))
                         .unwrap_or_else(|| ex(ExprKind::Str(String::new())));
                     *args = vec![text];
+                    return;
+                }
+                // `assert(c)`, `assert(c, "why")`, `assert_eq(a, b)` (M7): checks at the call, so a
+                // failure points there
+                if (name == "assert" && (args.len() == 1 || args.len() == 2) && !own_assert.0) || (name == "assert_eq" && args.len() == 2 && !own_assert.1) {
+                    let sp = e.span;
+                    let ex = |k: ExprKind| Expr { kind: k, span: sp };
+                    let var = |n: &str| ex(ExprKind::Var(n.into()));
+                    let call = |f: &str, a: Vec<Expr>| ex(ExprKind::Call(Box::new(var(f)), a));
+                    let fail = |m: Expr| Stmt::Expr(call("#fail", vec![m]));
+                    let add = |a: Expr, b: Expr| ex(ExprKind::Binary(BinOp::Add, Box::new(a), Box::new(b)));
+                    let lit = |s: &str| ex(ExprKind::Str(s.into()));
+                    let mut a = std::mem::take(args);
+                    let body = if name == "assert" {
+                        let msg = if a.len() == 2 { add(lit("assertion failed: "), a.pop().unwrap()) } else { lit("assertion failed") };
+                        let c = a.pop().unwrap();
+                        vec![Stmt::Expr(ex(ExprKind::If(vec![(ex(ExprKind::Unary(UnOp::Not, Box::new(c))), vec![fail(msg)])], None)))]
+                    } else {
+                        let r = a.pop().unwrap();
+                        let l = a.pop().unwrap();
+                        let (lv, rv) = (format!("#al{}", fresh), format!("#ar{}", fresh));
+                        fresh += 1;
+                        let msg = add(add(add(lit("assertion failed: "), call("#b.str", vec![var(&lv)])), lit(" != ")), call("#b.str", vec![var(&rv)]));
+                        vec![
+                            Stmt::Let { name: lv.clone(), mutable: false, ty: None, value: l, span: sp },
+                            Stmt::Let { name: rv.clone(), mutable: false, ty: None, value: r, span: sp },
+                            Stmt::Expr(ex(ExprKind::If(vec![(ex(ExprKind::Binary(BinOp::Ne, Box::new(var(&lv)), Box::new(var(&rv)))), vec![fail(msg)])], None))),
+                        ]
+                    };
+                    e.kind = ExprKind::Match(Box::new(ex(ExprKind::Unit)), vec![Arm { pattern: Pattern::Wildcard, body, span: sp }]);
                     return;
                 }
                 let which = match (name.as_str(), args.len()) {

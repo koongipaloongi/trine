@@ -328,6 +328,19 @@ impl Interp {
         Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None }
     }
 
+    /// Run one function that takes nothing (a test, M7)
+    pub fn run_fn(&mut self, name: &str) -> Result<(), Error> {
+        let f = self.fns.get(name).cloned().ok_or_else(|| Error::new(Span { line: 1, col: 1 }, format!("no function `{}`", name)))?;
+        match self.call_fn(&f, vec![], f.span) {
+            Ok(_) | Err(Ctrl::Return(_)) => Ok(()),
+            Err(c) => {
+                let mut e: Error = c.into();
+                crate::stack::resolve(&mut e);
+                Err(e)
+            }
+        }
+    }
+
     pub fn run_main(&mut self) -> Result<(), Error> {
         let main = match self.fns.get("main") {
             Some(f) => f.clone(),
@@ -337,7 +350,11 @@ impl Interp {
         match self.call_fn(&main, args, main.span) {
             Ok(_) => Ok(()),
             Err(Ctrl::Return(_)) => Ok(()),
-            Err(c) => Err(c.into()),
+            Err(c) => {
+                let mut e: Error = c.into();
+                crate::stack::resolve(&mut e);
+                Err(e)
+            }
         }
     }
 
@@ -403,6 +420,13 @@ impl Interp {
         match r {
             Ok(v) => Ok(v),
             Err(Ctrl::Return(v)) => Ok(v),
+            // an error collects the calls it leaves, for its stack (stack.rs)
+            Err(Ctrl::Err(mut e)) => {
+                if !matches!(f.origin, crate::ast::FnOrigin::Dispatch { .. }) {
+                    e.unwound(span);
+                }
+                Err(Ctrl::Err(e))
+            }
             Err(e) => Err(e),
         }
     }
@@ -431,9 +455,12 @@ impl Interp {
                     frame.insert(p.clone(), a);
                 }
                 let saved = std::mem::replace(&mut self.scopes, vec![frame]);
-                let r = self.expr(&c.body);
+                let mut r = self.expr(&c.body);
                 self.scopes = saved;
                 self.depth -= 1;
+                if let Err(Ctrl::Err(e)) = &mut r {
+                    e.unwound(span);
+                }
                 // `return` / `?` inside a lambda leaves the lambda (as in the IR engines)
                 match r {
                     Err(Ctrl::Return(v)) => Ok(v),

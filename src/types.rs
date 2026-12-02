@@ -89,6 +89,8 @@ pub struct CtorInfo {
 
 /// Result of checking a program.
 pub struct Checked {
+    /// The module functions' types (fully resolved), for `check_incremental`
+    pub module_schemes: HashMap<String, Scheme>,
     /// Function name -> pretty-printed generalized type, in source order.
     pub fn_types: Vec<(String, String)>,
     /// Function name -> what outside-world authority its parameters can carry (`trine caps`).
@@ -455,6 +457,31 @@ impl Checker {
             }
         }
         (Type::Con(adt, Rc::new(args)), fields.iter().map(|f| go(f, &m)).collect())
+    }
+
+    /// A scheme from another check, in this checker's variables: every variable in it is fresh
+    fn renumber(&mut self, s: &Scheme) -> Scheme {
+        let mut map: HashMap<u32, Type> = HashMap::new();
+        fn go(c: &mut Checker, t: &Type, m: &mut HashMap<u32, Type>) -> Type {
+            match t {
+                Type::Var(v) => {
+                    if let Some(x) = m.get(v) {
+                        return x.clone();
+                    }
+                    let f = c.fresh();
+                    m.insert(*v, f.clone());
+                    f
+                }
+                Type::Con(n, args) => Type::Con(n.clone(), Rc::new(args.iter().map(|a| go(c, a, m)).collect())),
+            }
+        }
+        let ty = go(self, &s.ty, &mut map);
+        let preds = s.preds.iter().map(|(t, n)| (go(self, t, &mut map), n.clone())).collect();
+        let vars = s.vars.iter().map(|v| match map.get(v) {
+            Some(Type::Var(x)) => *x,
+            _ => *v,
+        }).collect();
+        Scheme { vars, ty, preds }
     }
 
     fn instantiate(&mut self, s: &Scheme, sp: Span) -> Type {
@@ -1745,7 +1772,38 @@ impl Checker {
 /// How many times `check` ran in this process (for the compiler-throughput budget, P4).
 pub static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+thread_local! {
+    /// 32d: the types of the modules' functions from the last check, by the modules' fingerprint
+    /// (`modules::modules_fingerprint`): while the modules are unchanged, their bodies aren't
+    /// checked again (they can't see the main file, so their types can't change)
+    static MODULE_TYPES: std::cell::RefCell<Option<(u64, HashMap<String, Scheme>)>> = std::cell::RefCell::new(None);
+}
+
+/// `check`, reusing the modules' function types when `key` (the modules' fingerprint) is the
+/// one they were found under. For the language server: the module bodies' own errors were
+/// reported when they were checked, and only the main file's are shown.
+pub fn check_incremental(prog: &Program, key: u64) -> Result<Checked, Error> {
+    let reuse = MODULE_TYPES.with(|m| m.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, s)| s.clone()));
+    let fresh = reuse.is_none();
+    let r = check_with(prog, reuse);
+    if let Ok(c) = &r {
+        if fresh {
+            MODULE_TYPES.with(|m| *m.borrow_mut() = Some((key, c.module_schemes.clone())));
+        }
+    }
+    r
+}
+
 pub fn check(prog: &Program) -> Result<Checked, Error> {
+    check_with(prog, None)
+}
+
+/// a function whose type depends only on module code
+fn reusable(f: &FnDef) -> bool {
+    f.span.line >= crate::modules::LINE_BASE && matches!(f.origin, FnOrigin::User | FnOrigin::Impl { .. })
+}
+
+fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<Checked, Error> {
     CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let uses_spawn = mentions(prog, "spawn");
     let mut c = Checker {
@@ -1991,6 +2049,16 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
         })
         .collect();
     for comp in graph::scc(fns.len(), &edges) {
+        // 32d: module functions whose types are known: no need to look inside them again
+        if let Some(known) = &reuse {
+            if comp.iter().all(|&i| reusable(fns[i]) && known.contains_key(&fns[i].name)) {
+                for &i in &comp {
+                    let s = c.renumber(&known[&fns[i].name]);
+                    c.globals.insert(fns[i].name.clone(), s);
+                }
+                continue;
+            }
+        }
         let tys: Vec<Type> = comp.iter().map(|_| c.fresh()).collect();
         for (k, &i) in comp.iter().enumerate() {
             c.globals.insert(fns[i].name.clone(), Scheme::mono(tys[k].clone()));
@@ -2270,7 +2338,12 @@ pub fn check(prog: &Program) -> Result<Checked, Error> {
         info.fn_ret.insert(n.clone(), r);
     }
     let locals = c.local_tys.iter().map(|(sp, n, t)| (*sp, n.clone(), c.show(t))).collect();
-    Ok(Checked { fn_types, authority, ctors, info, locals })
+    let module_schemes = fns
+        .iter()
+        .filter(|f| reusable(f))
+        .filter_map(|f| c.globals.get(&f.name).map(|s| (f.name.clone(), Scheme { vars: s.vars.clone(), ty: c.resolve(&s.ty), preds: s.preds.iter().map(|(t, n)| (c.resolve(t), n.clone())).collect() })))
+        .collect();
+    Ok(Checked { fn_types, authority, ctors, info, locals, module_schemes })
 }
 
 /// The `Iter` requirement for `for x in c`: `c` is a List, Map, Set or Gen whose elements are `x`.
@@ -2280,6 +2353,37 @@ fn iter_req(c: &Type, x: &Type) -> Type {
 }
 
 /// Does the program name `n` anywhere (cheap pre-check for features with extra rules)?
+/// Every name a program's functions use (variables, called functions, constructors in patterns):
+/// one walk, for the passes that ask about many names
+pub fn names_used(prog: &Program) -> HashSet<String> {
+    let mut out = HashSet::new();
+    fn pat(p: &Pattern, out: &mut HashSet<String>) {
+        match p {
+            Pattern::Ctor(c, ps, _) => {
+                out.insert(c.clone());
+                ps.iter().for_each(|q| pat(q, out));
+            }
+            Pattern::CtorNamed(c, ps, _) => {
+                out.insert(c.clone());
+                ps.iter().for_each(|(_, q)| pat(q, out));
+            }
+            _ => {}
+        }
+    }
+    for i in &prog.items {
+        if let Item::Fn(f) = i {
+            crate::isolation::visit_block(&f.body, &mut |e: &Expr| match &e.kind {
+                ExprKind::Var(v) => {
+                    out.insert(v.clone());
+                }
+                ExprKind::Match(_, arms) => arms.iter().for_each(|a| pat(&a.pattern, &mut out)),
+                _ => {}
+            });
+        }
+    }
+    out
+}
+
 pub fn mentions(prog: &Program, n: &str) -> bool {
     fn e(x: &Expr, n: &str) -> bool {
         match &x.kind {

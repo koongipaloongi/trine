@@ -63,6 +63,30 @@ struct Buf;
 static const char *trine_path = "program.tr";
 static const char *const *trine_ctor_names;
 static const char *const *trine_fn_names;
+/* call stacks in runtime errors (M7, stack.rs): module k's path, and the line each function
+   starts at (absolute: module lines are offset by 1000000 * k) */
+static const char *const *trine_mod_paths;
+static int trine_n_mods;
+static const int64_t *trine_fn_at_line;
+static const char *const *trine_fn_at_name;
+static int trine_n_fn_at;
+/* rt_cs[d]: the call site (line << 16 | col) of the call made at depth d that is in progress;
+   -1: not a frame (a trait dispatcher). Positions passed to the runtime carry the depth in the
+   column's upper bits (DPC), so an error knows its depth, and so its stack.
+   Recorded in debug builds (TRINE_STACKS): a store per call costs little, but it stops the C
+   compiler from reshaping recursion (fib: 6 -> 45 ms), so release builds leave it out. */
+#if defined(TRINE_STACKS)
+#define DPC ((int)(dp << 16))
+#define RT_SITE(d, s) (rt_cs[d] = (s))
+#else
+#define DPC 0
+#define RT_SITE(d, s) ((void)0)
+#endif
+#if defined(TRINE_STACKS) && defined(TRINE_ONE_THREAD)
+static int64_t rt_cs[20002];
+#elif defined(TRINE_STACKS)
+static __thread int64_t rt_cs[20002];
+#endif
 /* live objects, per thread (tasks allocate on their own threads); threads add theirs to
    rt_live_done when they finish */
 static __thread int64_t trine_live = 0;
@@ -102,16 +126,75 @@ static __thread jmp_buf *rt_task_jb;
 static void rt_task_error(const char *text);
 static int rt_tasks_pending(void);
 static void rt_main_error(const char *text);
+/* "path:line" of an absolute line */
+static void rt_where(char *b, size_t n, int64_t line) {
+    int64_t k = line / 1000000;
+    const char *p = (k > 0 && k < trine_n_mods) ? trine_mod_paths[k] : trine_path;
+    snprintf(b, n, "%s:%lld", p, (long long)(k > 0 && k < trine_n_mods ? line % 1000000 : line));
+}
+/* the function a line is in: the last one starting at or before it, in the same file */
+static const char *rt_fn_at(int64_t line) {
+    int lo = 0, hi = trine_n_fn_at - 1, best = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (trine_fn_at_line[mid] <= line) { best = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    if (best < 0 || trine_fn_at_line[best] / 1000000 != line / 1000000) return "?";
+    return trine_fn_at_name[best];
+}
+typedef struct { const char *fn; int64_t line; int col; int64_t times; } RtFrame;
+/* the stack under an error line, as stack.rs renders it: empty for an error in `main` */
+static void rt_stack_text(char *out, size_t cap, int depth, int64_t line, int col) {
+    out[0] = 0;
+#if !defined(TRINE_STACKS)
+    (void)depth; (void)line; (void)col;
+    return;
+#else
+    if (depth < 2 || !trine_n_fn_at) return;
+    RtFrame *fs = malloc(sizeof(RtFrame) * (size_t)(depth + 1));
+    if (!fs) return;
+    int n = 0;
+    fs[n++] = (RtFrame){rt_fn_at(line), line, col, 1};
+    for (int k = depth - 1; k >= 1 && k < 20002; k--) {
+        int64_t v = rt_cs[k];
+        if (v == -1) continue;
+        if (v == 0) break;
+        RtFrame f = {rt_fn_at(v >> 16), v >> 16, (int)(v & 0xffff), 1};
+        RtFrame *l = &fs[n - 1];
+        if (n > 1 && l->line == f.line && l->col == f.col) l->times++;
+        else fs[n++] = f;
+    }
+    if (n < 2) { free(fs); return; }
+    size_t at = 0;
+#define RT_PUT(...) do { if (at < cap) at += (size_t)snprintf(out + at, cap - at, __VA_ARGS__); } while (0)
+    RT_PUT("  in `%s`\n", fs[0].fn);
+    int callers = n - 1;
+    for (int i = 1; i < n; i++) {
+        if (callers > 12 && i == 7) { RT_PUT("  ... %d more\n", callers - 11); i = n - 5; }
+        char w[600];
+        rt_where(w, sizeof w, fs[i].line);
+        if (fs[i].times > 1) RT_PUT("  called from `%s` at %s:%d, %lld times\n", fs[i].fn, w, fs[i].col, (long long)fs[i].times);
+        else RT_PUT("  called from `%s` at %s:%d\n", fs[i].fn, w, fs[i].col);
+    }
+#undef RT_PUT
+    free(fs);
+#endif
+}
 static void rt_error(int line, int col, const char *msg) {
     if (rt_worker_jb) longjmp(*rt_worker_jb, 1);
+    int depth = (int)((unsigned)col >> 16);
+    col &= 0xffff;
+    char w[600], st[4096];
+    rt_where(w, sizeof w, line);
+    rt_stack_text(st, sizeof st, depth, line, col);
     if (rt_task_jb || rt_tasks_pending()) {
-        char t[1024];
-        snprintf(t, sizeof t, "%s:%d:%d: runtime error: %s\n", trine_path, line, col, msg);
+        char t[5120];
+        snprintf(t, sizeof t, "%s:%d: runtime error: %s\n%s", w, col, msg, st);
         if (rt_task_jb) rt_task_error(t); /* does not return */
         rt_main_error(t);                 /* does not return */
     }
     fflush(stdout);
-    fprintf(stderr, "%s:%d:%d: runtime error: %s\n", trine_path, line, col, msg);
+    fprintf(stderr, "%s:%d: runtime error: %s\n%s", w, col, msg, st);
     exit(1);
 }
 static void rt_errorf(int line, int col, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -2787,6 +2870,13 @@ static V rt_par_map(int64_t dp, V f, V xs, int line, int col) {
 /* calling a function value at call depth dp: arguments are owned */
 static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
     V r = UNIT;
+#if defined(TRINE_STACKS)
+    /* (a generator's machinery, `f$for1`, isn't a frame) */
+    if (dp < 20002) {
+        int fnx = f.tag == T_FN ? (int)f.aux : IS_OBJ(f, K_CLOSURE) ? AS_CLO(f)->fn : -1;
+        rt_cs[dp] = !line ? 0 : (fnx >= 0 && strchr(trine_fn_names[fnx], '$')) ? -1 : (((int64_t)line << 16) | (col & 0xffff));
+    }
+#endif
     switch (f.tag) {
     case T_FN:
         if (__builtin_expect(dp >= TRINE_MAX_DEPTH || STEP_CALL(), 0)) rt_call_limit(dp, line, col);

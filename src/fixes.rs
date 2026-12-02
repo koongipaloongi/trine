@@ -579,7 +579,7 @@ pub fn to_json(e: &Error, path: &str, src: &str) -> String {
         .collect();
     let source_line = src.lines().nth((e.span.line as usize).saturating_sub(1)).unwrap_or("");
     format!(
-        "{{\"file\":{},\"line\":{},\"col\":{},\"severity\":\"{}\",\"kind\":{},\"code\":\"{}\",\"message\":{},\"source\":{},\"fixes\":[{}]}}",
+        "{{\"file\":{},\"line\":{},\"col\":{},\"severity\":\"{}\",\"kind\":{},\"code\":\"{}\",\"message\":{},\"source\":{},\"fixes\":[{}]{}}}",
         esc(path),
         e.span.line,
         e.span.col,
@@ -588,7 +588,11 @@ pub fn to_json(e: &Error, path: &str, src: &str) -> String {
         code(e),
         esc(&e.msg),
         esc(source_line),
-        fixes.join(",")
+        fixes.join(","),
+        match &e.stack {
+            Some(st) if st.frames.len() > 1 => format!(",\"stack\":{}", crate::stack::json(&st.frames)),
+            _ => String::new(),
+        }
     )
 }
 

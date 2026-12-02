@@ -42,8 +42,11 @@ narrower integer storage (27b).
    `net(sys)` → `Net`, the isolation checker (tasks hold data, a Net, or a Conn/Lines that moves
    in; never Sys/Dir/Py/functions), par_map in parallel for any capability-free function;
    `examples/tools/fetch_all.tr` is the deterministic parallel fetcher (docs/PARALLEL.md).
-6. **M7 Tooling:** incremental LSP (32d), ownership hints (33b), call stacks in runtime
-   errors, `trine test`.
+6. **M7 Tooling (done 2026-12-02):** incremental LSP (parse cache, module types reused by
+   fingerprint, debounced; 5k lines: ~3 ms per keystroke, `tools/lsp_bench.py`), ownership/copy/
+   check hints (`trine hints`, inlay hints after 300 ms idle), call stacks in runtime errors
+   (interp, VM, native debug; not native release), `test "name":` blocks + `assert`/`assert_eq`
+   + `trine test` (docs/TESTING.md, docs/EDITOR.md).
 7. **M8 Interop:** C strings/buffers (36b), `unsafe` blocks (36c), embedded Python (37b).
 8. **M9 Stability:** spec freeze, compatibility policy + editions, migrations via semdiff (39b).
 9. **M10 Release:** capability-model security review, tutorial/tour/gallery, repo basics

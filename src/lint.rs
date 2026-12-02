@@ -165,11 +165,17 @@ fn function(f: &FnDef, out: &mut Vec<Error>) {
 }
 
 /// Warnings for a parsed program, in source order.
+/// Lint only the main file (the language server shows the open file's warnings)
+pub static ONLY_MAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn lint(prog: &Program) -> Vec<Error> {
     let mut out = Vec::new();
     let mut used = std::collections::BTreeSet::new();
+    let only_main = ONLY_MAIN.load(std::sync::atomic::Ordering::Relaxed);
     for it in &prog.items {
         match it {
+            // (modules can't call the main file's functions)
+            Item::Fn(f) if only_main && f.span.line >= crate::modules::LINE_BASE => {}
             Item::Fn(f) => {
                 function(f, &mut out);
                 // a recursive call doesn't make a function used
@@ -187,9 +193,11 @@ pub fn lint(prog: &Program) -> Vec<Error> {
             if f.origin == crate::ast::FnOrigin::User
                 && f.name != "main"
                 && !local.starts_with('_')
+                && !local.starts_with('#')
                 && !local.contains('@')
                 && !used.contains(&f.name)
                 && f.span.line > 0
+                && !(only_main && f.span.line >= crate::modules::LINE_BASE)
                 && !(module_fn && (crate::modules::PUBLIC.lock().unwrap().contains(&f.name) || f.span.line < crate::modules::LINE_BASE))
             {
                 out.push(Error::new(f.span, format!("function `{}` is never called", local)).kind("warning"));

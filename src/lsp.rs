@@ -208,6 +208,73 @@ struct Analysis {
 struct Doc {
     text: String,
     last_good: Option<Analysis>,
+    /// ownership/copy/check hints (33b) for the text with this hash, from `trine hints`
+    owned_hints: Option<(u64, Vec<J>)>,
+    /// the text these were last asked for
+    hints_for: Option<u64>,
+}
+
+fn text_hash(t: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    t.hash(&mut h);
+    h.finish()
+}
+
+/// 33b: the ownership, copy and check hints come from the same pipeline native code is
+/// compiled by (borrow inference, the bounds verifier), which takes longer than a keystroke on
+/// a big project; so they are computed by `trine hints` in another process once the buffer has
+/// been still for a moment, and shown when they arrive (the client is asked to refresh).
+fn start_hints(uri: &str, path: &str, text: &str, tx: std::sync::mpsc::Sender<J>) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let (uri, text, path) = (uri.to_string(), text.to_string(), path.to_string());
+    std::thread::spawn(move || {
+        let hash = text_hash(&text);
+        let child = std::process::Command::new(exe)
+            .args(["hints", &path, "--stdin", "--json"])
+            .env("TRINE_NO_STORE", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let mut hints = Vec::new();
+        if let Ok(mut c) = child {
+            if let Some(mut i) = c.stdin.take() {
+                let _ = i.write_all(text.as_bytes());
+            }
+            if let Ok(o) = c.wait_with_output() {
+                for l in String::from_utf8_lossy(&o.stdout).lines() {
+                    if let Some(h) = parse(l) {
+                        hints.push(h);
+                    }
+                }
+            }
+        }
+        let msg = obj(vec![("method", s("$/trine/hints")), ("params", obj(vec![("uri", s(&uri)), ("hash", s(&hash.to_string())), ("hints", J::Arr(hints))]))]);
+        let _ = tx.send(msg);
+    });
+}
+
+/// the hints as LSP inlay hints (positions converted to UTF-16)
+fn owned_inlays(hints: &[J], text: &str) -> Vec<J> {
+    let lines: Vec<&str> = text.lines().collect();
+    hints
+        .iter()
+        .filter_map(|h| {
+            let line = h.get("line").num()? as usize;
+            let col = h.get("col").num()? as usize;
+            let lt = lines.get(line.checked_sub(1)?)?;
+            let byte = (col.saturating_sub(1)).min(lt.len());
+            let ch: usize = lt.get(..byte).unwrap_or(lt).chars().map(|c| c.len_utf16()).sum();
+            Some(obj(vec![
+                ("position", obj(vec![("line", num(line - 1)), ("character", num(ch))])),
+                ("label", s(h.get("label").str()?)),
+                ("tooltip", s(h.get("tip").str().unwrap_or(""))),
+                ("paddingLeft", J::Bool(true)),
+                ("paddingRight", J::Bool(true)),
+            ]))
+        })
+        .collect()
 }
 
 /// `file:///home/x/a.tr` → `/home/x/a.tr`; on Windows `file:///C:/x/a.tr` → `C:/x/a.tr`.
@@ -311,6 +378,13 @@ fn analyze(path: &str, text: &str) -> (Vec<J>, Option<Analysis>) {
             diags.push(obj(vec![("range", range(text, line.max(1), col.max(1))), ("severity", num(sev)), ("code", s(&code)), ("source", s("trine")), ("message", s(&msg))]));
         }
     };
+    let timing = std::env::var_os("TRINE_LSP_TIMING").is_some();
+    let t0 = std::time::Instant::now();
+    let lap = |what: &str| {
+        if timing {
+            eprintln!("lsp: {:<8} {:>7.2} ms", what, t0.elapsed().as_secs_f64() * 1000.0);
+        }
+    };
     let prog = match crate::modules::load_src(path, text.to_string()) {
         Ok((_, p)) => p,
         Err(r) => {
@@ -318,10 +392,15 @@ fn analyze(path: &str, text: &str) -> (Vec<J>, Option<Analysis>) {
             return (diags, None);
         }
     };
+    lap("load");
     for w in crate::lint::lint(&prog) {
         diag_from(&w.render(path, text), &mut diags);
     }
-    match crate::types::check(&prog) {
+    lap("lint");
+    // 32d: the modules' types are reused while the modules are unchanged
+    let checked = crate::types::check_incremental(&prog, crate::modules::modules_fingerprint());
+    lap("check");
+    match checked {
         Err(e) => {
             diag_from(&e.render(path, text), &mut diags);
             (diags, None)
@@ -333,7 +412,7 @@ fn analyze(path: &str, text: &str) -> (Vec<J>, Option<Analysis>) {
                 .items
                 .iter()
                 .filter_map(|it| match it {
-                    Item::Fn(f) if f.origin == FnOrigin::User && f.span.line < base && (f.ret.is_none() || f.params.iter().any(|p| p.ty.is_none())) => Some((f.span.line, f.name.clone())),
+                    Item::Fn(f) if f.origin == FnOrigin::User && f.span.line < base && crate::parser::test_name(&f.name).is_none() && (f.ret.is_none() || f.params.iter().any(|p| p.ty.is_none())) => Some((f.span.line, f.name.clone())),
                     _ => None,
                 })
                 .collect();
@@ -508,25 +587,90 @@ fn read_msg(inp: &mut impl BufRead) -> Option<J> {
 }
 
 pub fn serve() -> Result<(), String> {
-    let stdin = std::io::stdin();
-    let mut inp = stdin.lock();
+    // 32d: files are parsed once per version, module types reused, only the open file linted
+    crate::modules::INCREMENTAL.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::lint::ONLY_MAIN.store(true, std::sync::atomic::Ordering::Relaxed);
+    // messages are read on their own thread, so a burst of keystrokes is checked once, at its end
+    let (tx, rx) = std::sync::mpsc::channel::<J>();
+    let hints_tx = tx.clone();
+    let mut hints_running = false;
+    let mut refresh_ok = false;
+    let mut next_id = 0usize;
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut inp = stdin.lock();
+        while let Some(m) = read_msg(&mut inp) {
+            if tx.send(m).is_err() {
+                break;
+            }
+        }
+    });
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut docs: HashMap<String, Doc> = HashMap::new();
     let mut shutdown = false;
-    while let Some(m) = read_msg(&mut inp) {
+    let mut queue: std::collections::VecDeque<J> = std::collections::VecDeque::new();
+    let changes_uri = |m: &J| -> Option<String> {
+        match m.get("method").str() {
+            Some("textDocument/didOpen") | Some("textDocument/didChange") => m.get("params").get("textDocument").get("uri").str().map(|s| s.to_string()),
+            _ => None,
+        }
+    };
+    loop {
+        if queue.is_empty() {
+            // idle for a moment: compute the hints of a document whose text has none yet
+            let wait = if hints_running { None } else { docs.iter().find(|(_, d)| d.last_good.is_some() && d.hints_for != Some(text_hash(&d.text))).map(|(u, _)| u.clone()) };
+            let got = match &wait {
+                Some(_) => rx.recv_timeout(std::time::Duration::from_millis(300)),
+                None => rx.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+            };
+            match got {
+                Ok(m) => queue.push_back(m),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let uri = wait.unwrap();
+                    let d = docs.get_mut(&uri).unwrap();
+                    d.hints_for = Some(text_hash(&d.text));
+                    hints_running = true;
+                    start_hints(&uri, &uri_to_path(&uri), &d.text, hints_tx.clone());
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+        while let Ok(m) = rx.try_recv() {
+            queue.push_back(m);
+        }
+        let m = queue.pop_front().unwrap();
+        // superseded: a later change to the same document is already waiting
+        let stale = changes_uri(&m).map_or(false, |u| queue.iter().any(|n| changes_uri(n).as_deref() == Some(u.as_str())));
         let method = m.get("method").str().unwrap_or("").to_string();
         let id = m.get("id").clone();
         let params = m.get("params").clone();
         let reply = |out: &mut std::io::StdoutLock, result: J| send(out, &obj(vec![("jsonrpc", s("2.0")), ("id", id.clone()), ("result", result)]));
         match method.as_str() {
-            "initialize" => reply(
+            "$/trine/hints" => {
+                hints_running = false;
+                let uri = params.get("uri").str().unwrap_or("").to_string();
+                let hash: u64 = params.get("hash").str().and_then(|h| h.parse().ok()).unwrap_or(0);
+                if let (Some(d), J::Arr(hs)) = (docs.get_mut(&uri), params.get("hints")) {
+                    d.owned_hints = Some((hash, hs.clone()));
+                    if refresh_ok && text_hash(&d.text) == hash {
+                        next_id += 1;
+                        send(&mut out, &obj(vec![("jsonrpc", s("2.0")), ("id", s(&format!("trine-refresh-{}", next_id))), ("method", s("workspace/inlayHint/refresh"))]));
+                    }
+                }
+            }
+            "" => {} // a response to one of our requests
+            "initialize" => {
+                refresh_ok = !matches!(params.get("capabilities").get("workspace").get("inlayHint").get("refreshSupport"), J::Bool(false) | J::Null);
+                reply(
                 &mut out,
                 obj(vec![
                     ("capabilities", obj(vec![("textDocumentSync", num(1)), ("hoverProvider", J::Bool(true)), ("inlayHintProvider", J::Bool(true)), ("definitionProvider", J::Bool(true))])),
                     ("serverInfo", obj(vec![("name", s("trine")), ("version", s(env!("CARGO_PKG_VERSION")))])),
                 ]),
-            ),
+            )
+            }
             "shutdown" => {
                 shutdown = true;
                 reply(&mut out, J::Null)
@@ -542,8 +686,13 @@ pub fn serve() -> Result<(), String> {
                         _ => String::new(),
                     },
                 };
+                let d = docs.entry(uri.clone()).or_insert(Doc { text: String::new(), last_good: None, owned_hints: None, hints_for: None });
+                if stale {
+                    d.text = text;
+                    continue;
+                }
                 let (diags, an) = analyze(&uri_to_path(&uri), &text);
-                let d = docs.entry(uri.clone()).or_insert(Doc { text: String::new(), last_good: None });
+                let d = docs.get_mut(&uri).unwrap();
                 d.text = text;
                 if an.is_some() {
                     d.last_good = an;
@@ -593,7 +742,14 @@ pub fn serve() -> Result<(), String> {
             }
             "textDocument/inlayHint" => {
                 let uri = params.get("textDocument").get("uri").str().unwrap_or("");
-                let res = docs.get(uri).and_then(|d| Some(inlay_hints(d.last_good.as_ref()?, &d.text))).unwrap_or_default();
+                let mut res = docs.get(uri).and_then(|d| Some(inlay_hints(d.last_good.as_ref()?, &d.text))).unwrap_or_default();
+                if let Some(d) = docs.get(uri) {
+                    if let Some((h, hs)) = &d.owned_hints {
+                        if *h == text_hash(&d.text) {
+                            res.extend(owned_inlays(hs, &d.text));
+                        }
+                    }
+                }
                 reply(&mut out, J::Arr(res))
             }
             _ => {

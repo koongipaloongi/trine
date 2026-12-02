@@ -55,6 +55,72 @@ struct Loader {
     consts: HashSet<String>,
 }
 
+/// The files registered so far (module k is entry k - 1): display path and source
+pub fn sources() -> Vec<(String, String)> {
+    MODULES.lock().unwrap().clone()
+}
+
+/// 32d: the language server loads the same files again and again; with this set, each file's
+/// parse (by content and module number) is kept and reused
+pub static INCREMENTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static PARSED: std::cell::RefCell<HashMap<(u64, u32), (RawFile, Vec<usize>)>> = std::cell::RefCell::new(HashMap::new());
+}
+
+fn content_key(src: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    src.hash(&mut h);
+    h.finish()
+}
+
+/// lex and parse `src` as module `k` (its lines offset by k * LINE_BASE), through the cache when
+/// incremental
+fn parse_file(src: &str, k: u32) -> Result<RawFile, Error> {
+    let inc = INCREMENTAL.load(std::sync::atomic::Ordering::Relaxed);
+    let key = (content_key(src), k);
+    if inc {
+        if let Some((r, sizes)) = PARSED.with(|p| p.borrow().get(&key).cloned()) {
+            for n in sizes {
+                crate::parser::tuple_name(n);
+            }
+            return Ok(r);
+        }
+    }
+    let mut toks = crate::lexer::lex(src)?;
+    if k > 0 {
+        for t in &mut toks {
+            t.span.line += k * LINE_BASE;
+        }
+    }
+    if !inc {
+        return crate::parser::parse_raw(toks);
+    }
+    let (raw, sizes) = crate::parser::with_tuple_sizes(|| crate::parser::parse_raw(toks));
+    let raw = raw?;
+    PARSED.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() > 256 {
+            p.clear(); // (old versions of edited files)
+        }
+        p.insert(key, (raw.clone(), sizes));
+    });
+    Ok(raw)
+}
+
+/// What every file but the main one contributed to the last load: the modules' and library
+/// groups' paths and sources, in order. Equal fingerprints mean equal module definitions
+/// (modules can't see the main file), which lets the checker reuse their types (32d).
+pub fn modules_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (p, s) in MODULES.lock().unwrap().iter() {
+        p.hash(&mut h);
+        content_key(s).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// The public names of the modules loaded (`geometry.area`), for `trine lint`
 pub static PUBLIC: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Module number -> its file (as opened), for the tools that work across a project's files
@@ -125,13 +191,13 @@ pub fn reset() {
 
 /// `load` with the main file's text given (an editor buffer); imports are read from disk.
 pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
+    crate::stack::set_main(path, &src);
     crate::packages::set_root(Path::new(path));
     {
         let dir = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         *ROOT.lock().unwrap() = Some(crate::packages::find_manifest(dir).map(|m| m.parent().unwrap().to_path_buf()).unwrap_or_else(|| dir.to_path_buf()));
     }
-    let toks = crate::lexer::lex(&src).map_err(|e| e.render(path, &src))?;
-    let raw = crate::parser::parse_raw(toks).map_err(|e| e.render(path, &src))?;
+    let raw = parse_file(&src, 0).map_err(|e| e.render(path, &src))?;
     if raw.imports.is_empty() {
         let consts: HashSet<String> = raw.consts.iter().cloned().collect();
         let mut prog = raw.prog;
@@ -224,11 +290,7 @@ impl Loader {
             }
             LoadErr::Diag(e)
         };
-        let mut toks = crate::lexer::lex(&src).map_err(render_here)?;
-        for t in &mut toks {
-            t.span.line += k * LINE_BASE;
-        }
-        let raw: RawFile = crate::parser::parse_raw(toks).map_err(render_here)?;
+        let raw: RawFile = parse_file(&src, k).map_err(render_here)?;
         self.stack.push(key.clone());
         let base = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let aliases = self.imports(&raw.imports, &base)?;

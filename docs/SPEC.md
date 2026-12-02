@@ -52,7 +52,8 @@ independent implementation of this section and is tested to agree byte for byte.
 ```
 program   = (item | NEWLINE)*
 item      = 'pub'? (fndef | typedef | traitdef | constdef | externdef)
-          | impldef | import
+          | impldef | import | testdef
+testdef   = 'test' string ':' block      -- run by `trine test`, never called
 import    = 'import' string ('as' ident)? NEWLINE
 fndef     = 'fn' ident params ('->' type)? ('yields' type)? where? ':' block
 params    = '(' (param (',' param)*)? ')'
@@ -291,6 +292,12 @@ appear there (other patterns could fail to match: use `match`). The parser rewri
   its final "no more elements" test (one step fewer than a loop that runs out).
 - A program's observable behavior (output, errors, exit status) is the same on every engine:
   the interpreter, the VM and native code (the conformance suite enforces this).
+- A runtime error is reported with its call stack under it (`in `f``, then `called from `g` at
+  file:line:col` for each call in progress, a run of the same call counted, at most 12 lines):
+  the same on the interpreter, the VM and native debug builds. Release native builds leave the
+  stack out (recording it costs optimizations).
+- `assert(c)`, `assert(c, why)` and `assert_eq(a, b)` check at the call: a failure is a runtime
+  error there (`assertion failed: 3 != 4`). A program may define its own `assert`.
 - Resource limits (`--max-steps`, `--max-mem`, `--max-time`, `--max-output`) stop a run with
   an error; a step is a call or a loop test, counted identically by every engine.
 

@@ -1,0 +1,29 @@
+# The JSON library (M2): parse_json, to_json, to_json_pretty and the json_* accessors, in every
+# engine (they are written in Trine). Errors give a line and a column.
+
+fn total_price(j: Json) -> Option[Float]:
+  var total = 0.0
+  for item in json_list(json_get(j, "items")?)?:
+    let qty = json_int(json_get(item, "qty")?)?
+    total += float(qty) * json_num(json_get(item, "price")?)?
+  Some(total)
+
+fn main():
+  let text = "{\"order\": 1042, \"customer\": {\"name\": \"Zoë\", \"vip\": true},\n \"items\": [{\"sku\": \"A-1\", \"qty\": 2, \"price\": 9.5}, {\"sku\": \"B-7\", \"qty\": 1, \"price\": 0.25e2}],\n \"note\": \"fragile \\u2192 \\\"handle\\\" with care\\n\", \"gift\": null}"
+  match parse_json(text):
+    Err(e) => print(e)
+    Ok(j) =>
+      print(to_json(j))
+      print(json_str(json_get(json_get(j, "customer") ?? JNull, "name") ?? JNull))
+      print(total_price(j))
+      print(json_get(j, "gift"), json_get(j, "nothing"), json_at(j, 0))
+      let summary = JObj({"order": json_get(j, "order") ?? JNull, "skus": JArr([json_get(i, "sku") ?? JNull for i in json_list(json_get(j, "items") ?? JNull) ?? []])})
+      print(to_json_pretty(summary))
+  # numbers, escapes and round trips
+  for s in ["0", "-12", "3.25", "1e3", "-0.5E-2", "123456789012", "\"tab\\tquote\\\"slash\\/\"", "[]", "{}", "[[1, [2]], {\"a\": {}}]", "\"\\ud83d\\ude03\""]:
+    match parse_json(s):
+      Ok(j) => print(f"{s:<32} -> {to_json(j)}")
+      Err(e) => print(f"{s:<32} -> {e}")
+  # errors point at the problem
+  for s in ["", "nul", "[1 2]", "{\"a\": }", "{1: 2}", "[1,]", "01", "1.", "\"\\x\"", "\"open", "[1]]", "{\"a\": 1,\n  \"b\": tru}"]:
+    print(parse_json(s))

@@ -1,0 +1,14 @@
+extern fn hypot(x: Float, y: Float) -> Float
+extern fn cbrt(x: Float) -> Float
+extern fn labs(n: Int) -> Int
+extern fn ldexp(x: Float, e: Int) -> Float
+
+fn main():
+  print(hypot(3.0, 4.0))
+  print(format_float(cbrt(27.0), 6))  # C libraries differ in the last bit
+  print(labs(-42))
+  print(ldexp(1.5, 4))
+  var t = 0.0
+  for i in range(1000):
+    t = t + hypot(float(i), 1.0)
+  print(format_float(t, 3))

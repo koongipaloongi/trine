@@ -1,0 +1,162 @@
+# An HTTP-style request handler for a todo service. Raw requests are parsed, routed,
+# and the state is threaded through as a value: no globals, no locks, no aliasing.
+
+type Request =
+  | Request(Str, Str, List[Str], Str)   # method, path, headers, body
+  | BadRequest(Str)
+
+type Response =
+  | Response(Int, Str)
+
+type Outcome =
+  | Outcome(List[Str], Response)        # next state, response
+
+fn digit(c):
+  match c:
+    "0" => 0
+    "1" => 1
+    "2" => 2
+    "3" => 3
+    "4" => 4
+    "5" => 5
+    "6" => 6
+    "7" => 7
+    "8" => 8
+    "9" => 9
+    _ => -1
+
+# non-negative integer, or -1 if `s` is not one
+fn parse_int(s):
+  if len(s) == 0:
+    return -1
+  var n = 0
+  for c in chars(s):
+    let d = digit(c)
+    if d < 0:
+      return -1
+    n = n * 10 + d
+  n
+
+fn parse_request(raw):
+  let lines = split(raw, "\n")
+  let first = split(lines[0], " ")
+  if len(first) != 3:
+    return BadRequest("malformed request line: " + lines[0])
+  var headers = []
+  var i = 1
+  while i < len(lines) and lines[i] != "":
+    headers = push(headers, lines[i])
+    i = i + 1
+  var body = []
+  var k = i + 1
+  while k < len(lines):
+    body = push(body, lines[k])
+    k = k + 1
+  Request(first[0], first[1], headers, join(body, "\n"))
+
+fn header(headers, name):
+  var value = ""
+  for h in headers:
+    let kv = split(h, ": ")
+    if len(kv) == 2 and kv[0] == name:
+      value = kv[1]
+  value
+
+fn remove_at(xs, n):
+  var out = []
+  var i = 0
+  for x in xs:
+    if i != n:
+      out = push(out, x)
+    i = i + 1
+  out
+
+fn render_todos(todos):
+  if len(todos) == 0:
+    return "(nothing to do)"
+  var lines = []
+  var i = 0
+  for t in todos:
+    lines = push(lines, str(i) + ". " + t)
+    i = i + 1
+  join(lines, "\n")
+
+fn handle(todos, req):
+  match req:
+    BadRequest(msg) => Outcome(todos, Response(400, msg))
+    Request(method, path, headers, body) =>
+      let parts = split(path, "/")
+      if method == "GET" and path == "/":
+        Outcome(todos, Response(200, "Trine todo service"))
+      elif method == "GET" and path == "/todos":
+        Outcome(todos, Response(200, render_todos(todos)))
+      elif method == "POST" and path == "/todos":
+        if body == "": Outcome(todos, Response(422, "empty todo"))
+        else: Outcome(push(todos, body), Response(201, "created #" + str(len(todos))))
+      elif method == "DELETE" and len(parts) == 3 and parts[1] == "todos":
+        let n = parse_int(parts[2])
+        if header(headers, "Authorization") != "Bearer token-123":
+          Outcome(todos, Response(401, "unauthorized"))
+        elif n < 0 or n >= len(todos):
+          Outcome(todos, Response(404, "no todo " + parts[2]))
+        else:
+          Outcome(remove_at(todos, n), Response(200, "deleted #" + str(n)))
+      elif path == "/" or path == "/todos":
+        Outcome(todos, Response(405, "method not allowed"))
+      else:
+        Outcome(todos, Response(404, "not found: " + path))
+
+fn status_text(code):
+  match code:
+    200 => "OK"
+    201 => "Created"
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    404 => "Not Found"
+    405 => "Method Not Allowed"
+    422 => "Unprocessable Entity"
+    _ => "Unknown"
+
+fn format_response(r):
+  match r:
+    Response(code, body) => "HTTP/1.1 " + str(code) + " " + status_text(code) + "\n" + body
+
+fn main():
+  let requests = [
+    "GET / HTTP/1.1\nHost: localhost",
+    "GET /todos HTTP/1.1",
+    "POST /todos HTTP/1.1\nContent-Type: text/plain\n\nwrite the charter",
+    "POST /todos HTTP/1.1\n\nprove bet 1",
+    "POST /todos HTTP/1.1\n\nprove bet 2",
+    "POST /todos HTTP/1.1\n\n",
+    "GET /todos HTTP/1.1",
+    "DELETE /todos/0 HTTP/1.1",
+    "DELETE /todos/0 HTTP/1.1\nAuthorization: Bearer token-123",
+    "DELETE /todos/9 HTTP/1.1\nAuthorization: Bearer token-123",
+    "DELETE /todos/x1 HTTP/1.1\nAuthorization: Bearer token-123",
+    "PUT /todos HTTP/1.1",
+    "GET /nope HTTP/1.1",
+    "garbage",
+    "GET /todos HTTP/1.1"
+  ]
+  var todos = []
+  for raw in requests:
+    match handle(todos, parse_request(raw)):
+      Outcome(next, resp) =>
+        todos = next
+        print(format_response(resp))
+        print("---")
+
+  # load: 500 creates, then delete every other one; state stays a plain value
+  var load = []
+  for i in range(500):
+    match handle(load, parse_request("POST /todos HTTP/1.1\n\ntask " + str(i))):
+      Outcome(next, _) =>
+        load = next
+  var j = 0
+  while j < 250:
+    match handle(load, parse_request("DELETE /todos/" + str(j) + " HTTP/1.1\nAuthorization: Bearer token-123")):
+      Outcome(next, _) =>
+        load = next
+    j = j + 1
+  print("after load: " + str(len(load)) + " todos, first = " + load[0] + ", last = " + load[len(load) - 1])

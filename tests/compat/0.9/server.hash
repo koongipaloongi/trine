@@ -1,0 +1,13 @@
+#299383d443bb  type Request        
+#f22c98ca661d  type Response       
+#44bafe62dc74  type Outcome        
+#63159d7ec817  fn   digit            : (Str) -> Int
+#fb0548c33bbf  fn   parse_int        : (Str) -> Int
+#3fbecffa3706  fn   parse_request    : (Str) -> Request
+#a8a93ab89b37  fn   header           : (a, Str) -> Str where a: Iter[Str]
+#5029dfa4914e  fn   remove_at        : (a, Int) -> List[b] where a: Iter[b]
+#049f2a78380e  fn   render_todos     : (a) -> Str where a: Iter[Str], a: Sized
+#3781206fbb35  fn   handle           : (List[Str], Request) -> Outcome
+#6796bd0a57fc  fn   status_text      : (Int) -> Str
+#de8e76f60219  fn   format_response  : (Response) -> Str
+#e1fbb10c1bb6  fn   main             : () -> Unit

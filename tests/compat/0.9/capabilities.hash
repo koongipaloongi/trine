@@ -1,0 +1,5 @@
+#a90003e4e927  fn   word_count    : (Str) -> Int
+#9c04f304f792  fn   first_line    : (Str) -> Str
+#afb5fc1d6802  fn   summarize     : (Dir) -> Result[Str, Str]
+#e4d43ef5f735  fn   ends_with_tr  : (Str) -> Bool
+#f597c5477f4d  fn   main          : (Sys) -> Unit

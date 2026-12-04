@@ -1,0 +1,6 @@
+#db515bf1dc8f  fn   evens       : (Int) -> Gen[Int]
+#db47b37a326d  fn   tens        : (Gen[Int]) -> Gen[Int]
+#bb58e38eb043  fn   naturals    : () -> Gen[Int]
+#91aa0273cb1e  fn   first_over  : (Int) -> Int
+#e6e38bd429c6  fn   early       : (Int) -> Gen[Int]
+#dca2f67e195c  fn   main        : () -> Unit

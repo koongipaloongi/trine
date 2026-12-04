@@ -1,0 +1,4 @@
+#451096e698d0  fn   mean    : (List[Float]) -> Float
+#9bacfb66b5af  fn   stddev  : (List[Float]) -> Float
+#8e83535bab36  fn   median  : (List[Float]) -> Float
+#a0b48e466f7b  fn   main    : () -> Unit

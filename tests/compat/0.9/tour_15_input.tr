@@ -1,0 +1,14 @@
+# input: 12\n7\noops\n23\n
+fn main(sys):
+  var total = 0
+  var count = 0
+  while true:
+    match read_line(sys):
+      None => break
+      Some(line) =>
+        match parse_int(trim(line)):
+          Some(n) =>
+            total += n
+            count += 1
+          None => print(f"skipping '{trim(line)}'")
+  print(f"{count} numbers, total {total}, average {float(total) / float(count):.2}")

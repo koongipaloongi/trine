@@ -2237,3 +2237,113 @@ fn pandas_from_python_by_handle() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// M9 done criterion: programs written against 0.9 (tests/compat/0.9, frozen with their output
+/// and their definitions' hashes) still compile, print the same and hash the same; edition 1.0
+/// reserves its words; `trine migrate` moves them to 1.0 and nothing else changes.
+#[test]
+fn programs_written_against_0_9_still_compile_and_behave_the_same() {
+    let dir = root().join("tests/compat/0.9");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map_or(false, |e| e == "tr")).collect();
+    files.push(dir.join("pkg/main.tr"));
+    files.sort();
+    assert!(files.len() >= 50, "{} programs", files.len());
+    let hashes = |p: &Path| -> Vec<String> {
+        let (ok, out, err) = trine(&["hash", p.to_str().unwrap()]);
+        assert!(ok, "{}: {}", p.display(), err);
+        let mut v: Vec<String> = out.lines().map(|l| l.split_whitespace().next().unwrap_or("").to_string()).collect();
+        v.sort();
+        v
+    };
+    for f in &files {
+        let want = std::fs::read_to_string(f.with_extension("out")).unwrap();
+        for engine in ["--interp", "--vm"] {
+            let (ok, out, err) = trine(&["run", f.to_str().unwrap(), engine]);
+            assert!(ok, "{} {}: {}", f.display(), engine, err);
+            assert_eq!(out.trim_end(), want.trim_end(), "{} {} prints something else than under 0.9", f.display(), engine);
+        }
+        let (_, out, _) = trine(&["hash", f.to_str().unwrap()]);
+        assert_eq!(out, std::fs::read_to_string(f.with_extension("hash")).unwrap(), "{}: a definition's hash changed", f.display());
+    }
+    // 1.0 reserves the words 0.9 let programs use as names
+    let names = dir.join("names_09.tr");
+    let (ok, _, err) = trine(&["check", names.to_str().unwrap(), "--edition", "1.0"]);
+    assert!(!ok && err.contains("`test` is a keyword in edition 1.0"), "{}", err);
+    let (ok, _, err) = trine(&["check", names.to_str().unwrap(), "--edition", "2.0"]);
+    assert!(!ok && err.contains("unknown edition \"2.0\""), "{}", err);
+    // the migration, on copies: same output, same hashes, renamed names
+    let tmp = std::env::temp_dir().join(format!("trine-compat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    for (src, files) in [(dir.clone(), vec!["names_09.tr"]), (dir.join("pkg"), vec!["main.tr", "util.tr", "trine.toml"])] {
+        let to = tmp.join(src.file_name().unwrap());
+        std::fs::create_dir_all(&to).unwrap();
+        for f in &files {
+            std::fs::copy(src.join(f), to.join(f)).unwrap();
+        }
+        if !to.join("trine.toml").exists() {
+            std::fs::write(to.join("trine.toml"), "[package]\nname = \"names\"\n").unwrap();
+        }
+        let main = to.join(files[0]);
+        let before = hashes(&main);
+        let want = trine(&["run", main.to_str().unwrap(), "--interp"]).1;
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).arg("migrate").current_dir(&to).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success(), "{}{}", out, String::from_utf8_lossy(&o.stderr));
+        assert!(out.contains("meaning unchanged") && out.contains("`test` -> `test_`"), "{}", out);
+        assert!(std::fs::read_to_string(to.join("trine.toml")).unwrap().contains("edition = \"1.0\""));
+        let (ok, again, err) = trine(&["run", main.to_str().unwrap(), "--interp"]);
+        assert!(ok, "{}", err);
+        assert_eq!(again, want, "{}: the migrated program prints something else", main.display());
+        assert_eq!(hashes(&main), before, "{}: the migration changed a hash", main.display());
+    }
+    let src = std::fs::read_to_string(tmp.join("0.9/names_09.tr")).unwrap();
+    assert!(src.contains("fn test_(name: Str, ok: Bool)") && src.contains("test \"a test block") && src.contains("Check(test: name") && src.contains("let await_ = 21"), "{}", src);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// M9: the command line and the diagnostic codes are documented, and stay so
+#[test]
+fn cli_and_error_codes_are_documented() {
+    let o = Command::new(env!("CARGO_BIN_EXE_trine")).output().unwrap();
+    let usage = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    let cli = std::fs::read_to_string(root().join("docs/CLI.md")).unwrap();
+    let mut in_usage: Vec<String> = usage.split("trine ").skip(1).filter_map(|r| r.split_whitespace().next()).filter(|w| w.chars().all(|c| c.is_ascii_lowercase())).map(String::from).collect();
+    in_usage.sort();
+    in_usage.dedup();
+    let in_doc: Vec<String> = cli.lines().filter_map(|l| l.strip_prefix("### `trine ")).map(|r| r.trim_end_matches('`').to_string()).collect();
+    for c in &in_usage {
+        assert!(in_doc.contains(c), "`trine {}` is in the usage text but not in docs/CLI.md", c);
+    }
+    for c in &in_doc {
+        assert!(in_usage.contains(c), "docs/CLI.md documents `trine {}`, which the usage text doesn't list", c);
+    }
+    assert!(in_doc.len() >= 25, "{:?}", in_doc);
+    // every code the diagnostics can carry is in the table in AGENTS.md
+    let fixes = std::fs::read_to_string(root().join("src/fixes.rs")).unwrap();
+    let agents = std::fs::read_to_string(root().join("docs/AGENTS.md")).unwrap();
+    let mut n = 0;
+    for l in fixes.lines() {
+        let t = l.trim();
+        if let Some(r) = t.strip_prefix("(\"") {
+            if let Some((_, code)) = r.split_once("\", \"") {
+                let code = code.trim_end_matches("\"),");
+                if code.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                    assert!(agents.contains(&format!("`{}`", code)), "diagnostic code `{}` isn't documented in docs/AGENTS.md", code);
+                    n += 1;
+                }
+            }
+        }
+    }
+    assert!(n >= 25, "{} codes found", n);
+    let (ok, out, _) = trine(&["version"]);
+    assert!(ok && out.contains("language 1.0; editions 0.9, 1.0"), "{}", out);
+    // a new package is at the latest edition, and its test passes
+    let d = std::env::temp_dir().join(format!("trine-new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let (ok, _, err) = trine(&["new", d.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    assert!(std::fs::read_to_string(d.join("trine.toml")).unwrap().contains("edition = \"1.0\""));
+    let (ok, out, _) = trine(&["test", d.to_str().unwrap()]);
+    assert!(ok && out.contains("1 passed"), "{}", out);
+    let _ = std::fs::remove_dir_all(&d);
+}

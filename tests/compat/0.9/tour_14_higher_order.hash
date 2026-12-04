@@ -1,0 +1,3 @@
+#6b3bd7063b5a  fn   apply_twice  : ((a) -> a, a) -> a
+#c4e101ab2638  fn   make_adder   : (Int) -> (Int) -> Int
+#ee9de139000c  fn   main         : () -> Unit

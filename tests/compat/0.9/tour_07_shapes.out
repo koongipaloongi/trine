@@ -1,0 +1,5 @@
+Circle(1.0) has area 3.14
+Rect(2.0, 3.0) has area 6.00
+Circle(0.5) has area 0.79
+total: 9.927
+Point(1.0, 2.0) -> Point(1.0, 5.0), distance 3.0

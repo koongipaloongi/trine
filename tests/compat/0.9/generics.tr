@@ -1,0 +1,106 @@
+# Generic types: Option and Result come built in; `?` passes failures up.
+# A user-defined generic tree, inserted in place when the tree is uniquely owned (drop-reuse).
+
+type Tree[a] =
+  | Leaf
+  | Node(Tree[a], a, Tree[a])
+
+fn insert(t: Tree[Int], x: Int) -> Tree[Int]:
+  match t:
+    Leaf => Node(Leaf, x, Leaf)
+    Node(l, v, r) =>
+      if x < v:
+        Node(insert(l, x), v, r)
+      else:
+        Node(l, v, insert(r, x))
+
+fn to_list(t, acc):
+  match t:
+    Leaf => acc
+    Node(l, v, r) => to_list(r, push(to_list(l, acc), v))
+
+fn depth(t):
+  match t:
+    Leaf => 0
+    Node(l, _, r) => 1 + max(depth(l), depth(r))
+
+fn find(xs, x) -> Option[Int]:
+  var i = 0
+  while i < len(xs):
+    if xs[i] == x:
+      return Some(i)
+    i = i + 1
+  None
+
+fn unwrap_or(o, default):
+  match o:
+    Some(v) => v
+    None => default
+
+fn map_option(o, f):
+  match o:
+    Some(v) => Some(f(v))
+    None => None
+
+fn digit(c: Str) -> Result[Int, Str]:
+  let ds = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+  match find_str(ds, c):
+    Some(i) => Ok(i)
+    None => Err("not a digit: '" + c + "'")
+
+fn find_str(xs: List[Str], x: Str) -> Option[Int]:
+  var i = 0
+  while i < len(xs):
+    if xs[i] == x:
+      return Some(i)
+    i = i + 1
+  None
+
+fn parse_int(s: Str) -> Result[Int, Str]:
+  if len(s) == 0:
+    return Err("empty input")
+  var n = 0
+  for c in chars(s):
+    n = n * 10 + digit(c)?
+  Ok(n)
+
+fn add_strings(a, b):
+  let x = parse_int(a)?
+  let y = parse_int(b)?
+  Ok(x + y)
+
+fn positions(xs, a, b):
+  let i = find(xs, a)?
+  let j = find(xs, b)?
+  Some([i, j])
+
+fn main():
+  var t = Leaf
+  for x in [50, 20, 80, 10, 30, 70, 90, 25, 35, 60]:
+    t = insert(t, x)
+  print(to_list(t, []))
+  print("depth " + str(depth(t)))
+  var names = Leaf
+  for w in ["pear", "apple", "fig"]:
+    names = Node(names, w, Leaf)
+  print(to_list(names, []))
+  print(find([4, 5, 6], 6))
+  print(find([4, 5, 6], 7))
+  print(unwrap_or(find([4, 5, 6], 7), -1))
+  print(map_option(Some(20), fn(v) => v * 2 + 2))
+  print(map_option(Some("hi"), fn(s) => s + "!"))
+  print(parse_int("1234"))
+  print(parse_int("12x4"))
+  print(parse_int(""))
+  print(add_strings("40", "2"))
+  print(add_strings("40", "two"))
+  print(positions([3, 1, 4, 1, 5], 4, 5))
+  print(positions([3, 1, 4, 1, 5], 4, 9))
+  let safe_div = fn(a, b) => if b == 0: Err("division by zero") else: Ok(a / b)
+  let ratio = fn(a, b) => Ok(safe_div(a, b)? + 1)
+  print(ratio(10, 5))
+  print(ratio(1, 0))
+  var big = Leaf
+  for i in range(2000):
+    big = insert(big, (i * 7919) % 2003)
+  print("big: " + str(len(to_list(big, []))) + " nodes, depth " + str(depth(big)))

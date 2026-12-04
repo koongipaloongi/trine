@@ -1,0 +1,101 @@
+# An ASCII ray tracer: spheres, diffuse lighting, hard shadows. Floats + data types + loops.
+
+type Vec3 =
+  | V(Float, Float, Float)
+
+type Sphere =
+  | Sphere(Vec3, Float)
+
+fn vx(v):
+  match v:
+    V(x, _, _) => x
+
+fn vy(v):
+  match v:
+    V(_, y, _) => y
+
+fn vz(v):
+  match v:
+    V(_, _, z) => z
+
+fn add(a, b):
+  V(vx(a) + vx(b), vy(a) + vy(b), vz(a) + vz(b))
+
+fn sub(a, b):
+  V(vx(a) - vx(b), vy(a) - vy(b), vz(a) - vz(b))
+
+fn scale(a, k):
+  V(vx(a) * k, vy(a) * k, vz(a) * k)
+
+fn dot(a, b):
+  vx(a) * vx(b) + vy(a) * vy(b) + vz(a) * vz(b)
+
+fn norm(a):
+  scale(a, 1.0 / sqrt(dot(a, a)))
+
+fn center(s):
+  match s:
+    Sphere(c, _) => c
+
+# distance along the ray to the sphere, or -1.0 for a miss
+fn hit(o, d, s):
+  match s:
+    Sphere(c, r) =>
+      let oc = sub(o, c)
+      let b = dot(oc, d)
+      let disc = b * b - (dot(oc, oc) - r * r)
+      if disc < 0.0: -1.0
+      else:
+        let t = 0.0 - b - sqrt(disc)
+        if t > 0.001: t else: -1.0
+
+fn in_shadow(p, light, scene):
+  var blocked = false
+  for s in scene:
+    if hit(p, light, s) > 0.0:
+      blocked = true
+  blocked
+
+fn trace(o, d, scene, light):
+  var best_t = -1.0
+  var best_i = -1
+  var i = 0
+  for s in scene:
+    let t = hit(o, d, s)
+    if t > 0.0 and (best_t < 0.0 or t < best_t):
+      best_t = t
+      best_i = i
+    i = i + 1
+  if best_i < 0: 0.0
+  else:
+    let p = add(o, scale(d, best_t))
+    let n = norm(sub(p, center(scene[best_i])))
+    let diffuse = max(0.0, dot(n, light))
+    if in_shadow(add(p, scale(n, 0.01)), light, scene): 0.05 + diffuse * 0.15
+    else: 0.1 + diffuse * 0.9
+
+fn render(w, h, scene, light):
+  let ramp = chars(" .:-=+*#%@")
+  let eye = V(0.0, 0.5, -3.2)
+  var rows = []
+  for j in range(h):
+    var line = []
+    for i in range(w):
+      let px = (float(i) - float(w) / 2.0) / float(w) * 2.4
+      let py = (float(h) / 2.0 - float(j)) / float(h) * 1.4
+      let b = trace(eye, norm(V(px, py - 0.2, 1.0)), scene, light)
+      let k = min(9, max(0, int(b * 9.99)))
+      line = push(line, ramp[k])
+    rows = push(rows, join(line, ""))
+  rows
+
+fn main():
+  let scene = [
+    Sphere(V(0.0, 0.0, 1.0), 1.0),
+    Sphere(V(1.7, -0.4, 1.4), 0.6),
+    Sphere(V(-1.6, -0.2, 0.6), 0.8),
+    Sphere(V(0.0, -101.0, 1.0), 100.0)
+  ]
+  let light = norm(V(-1.0, 1.2, -0.8))
+  for row in render(56, 22, scene, light):
+    print(row)

@@ -1,0 +1,100 @@
+# Traits: one generic definition works for every type that implements what it needs.
+# Calls at known types go straight to the impl; generic functions are specialized per type.
+
+type Shape =
+  | Circle(r: Float)
+  | Rect(w: Float, h: Float)
+
+trait Describe:
+  fn describe(self) -> Str
+  fn weight(self) -> Int
+
+impl Describe for Shape:
+  fn describe(self) -> Str:
+    match self:
+      Circle(r) => "circle " + str(r)
+      Rect(w, h) => "rect " + str(w) + "x" + str(h)
+  fn weight(self) -> Int: 2
+
+impl Describe for Int:
+  fn describe(self) -> Str: "int " + str(self)
+  fn weight(self) -> Int: 1
+
+impl Describe for List[a] where a: Describe:
+  fn describe(self) -> Str:
+    var parts = []
+    for x in self:
+      parts = push(parts, describe(x))
+    "[" + join(parts, ", ") + "]"
+  fn weight(self) -> Int:
+    var w = 0
+    for x in self:
+      w = w + weight(x)
+    w
+
+impl Describe for Option[a] where a: Describe:
+  fn describe(self) -> Str:
+    match self:
+      Some(x) => "some " + describe(x)
+      None => "nothing"
+  fn weight(self) -> Int:
+    match self:
+      Some(x) => weight(x)
+      None => 0
+
+type Tree[a] =
+  | Leaf
+  | Node(Tree[a], a, Tree[a])
+
+fn insert(t, x):
+  match t:
+    Leaf => Node(Leaf, x, Leaf)
+    Node(l, v, r) =>
+      if x < v:
+        Node(insert(l, x), v, r)
+      else:
+        Node(l, v, insert(r, x))
+
+fn to_list(t, acc):
+  match t:
+    Leaf => acc
+    Node(l, v, r) => to_list(r, push(to_list(l, acc), v))
+
+fn both(x, y):
+  describe(x) + " & " + describe(y) + " (" + str(weight(x) + weight(y)) + ")"
+
+fn largest(xs):
+  var best = xs[0]
+  for x in xs:
+    best = max(best, x)
+  best
+
+fn dot(xs, ys, zero):
+  var acc = zero
+  var i = 0
+  while i < len(xs):
+    acc = acc + xs[i] * ys[i]
+    i = i + 1
+  acc
+
+fn main():
+  print(describe(Circle(1.5)))
+  print(describe(42))
+  print(describe([1, 2, 3]))
+  print(describe([Some(Rect(1.0, 2.0)), None]))
+  print(both(7, [Circle(2.0)]))
+  print(weight([[1, 2], [3]]))
+  var t = Leaf
+  for w in ["pear", "apple", "fig", "kiwi"]:
+    t = insert(t, w)
+  print(to_list(t, []))
+  var u = Leaf
+  for x in [3.5, 1.25, 2.0]:
+    u = insert(u, x)
+  print(to_list(u, []))
+  print(largest(["b", "c", "a"]))
+  print(largest([2, 9, 4]))
+  let f = describe
+  print(f(5))
+  print(dot([1, 2, 3], [4, 5, 6], 0))
+  print(dot([0.5, 1.5], [2.0, 4.0], 0.0))

@@ -1,0 +1,4 @@
+#c64af6998270  type Shape
+#a0ae868834c1  type Point
+#ef99dd5e1f9d  fn   area   : (Shape) -> Float
+#fe9387639a66  fn   main   : () -> Unit

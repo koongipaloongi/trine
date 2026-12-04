@@ -1,0 +1,13 @@
+#bdad7ad76d27  type Tree       
+#6bb74e6bcf5f  fn   insert       : (Tree[Int], Int) -> Tree[Int]
+#7ff7de1d1118  fn   to_list      : (Tree[a], List[a]) -> List[a]
+#cb2ac280a3c6  fn   depth        : (Tree[a]) -> Int
+#81554cf9261f  fn   find         : (List[a], a) -> Option[Int]
+#56d8c45878b0  fn   unwrap_or    : (Option[a], a) -> a
+#d21c381fcd4b  fn   map_option   : (Option[a], (a) -> b) -> Option[b]
+#b4b7e2c0a4f4  fn   digit        : (Str) -> Result[Int, Str]
+#068172006f77  fn   find_str     : (List[Str], Str) -> Option[Int]
+#9d0c7edc80d6  fn   parse_int    : (Str) -> Result[Int, Str]
+#43dfa8b91de8  fn   add_strings  : (Str, Str) -> Result[Int, Str]
+#d99e1f705ed5  fn   positions    : (List[a], a, a) -> Option[List[Int]]
+#71ec4114f9b8  fn   main         : () -> Unit

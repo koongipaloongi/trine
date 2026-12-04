@@ -1,0 +1,40 @@
+# Matrix multiply: the future home of the first *schedule* demo
+# (change layout + vectorization without touching this code, byte-identical output).
+
+fn zeros(n, m):
+  var rows = []
+  for i in range(n):
+    var row = []
+    for j in range(m):
+      row = push(row, 0.0)
+    rows = push(rows, row)
+  rows
+
+fn matmul(a, b):
+  let n = len(a)
+  let k = len(b)
+  let m = len(b[0])
+  var c = zeros(n, m)
+  for i in range(n):
+    var row = c[i]
+    for j in range(m):
+      var sum = 0.0
+      for t in range(k):
+        sum = sum + a[i][t] * b[t][j]
+      row[j] = sum
+    c[i] = row
+  c
+
+fn identity(n):
+  var m = zeros(n, n)
+  for i in range(n):
+    var row = m[i]
+    row[i] = 1.0
+    m[i] = row
+  m
+
+fn main():
+  let a = [[1.0, 2.0], [3.0, 4.0]]
+  let b = [[5.0, 6.0], [7.0, 8.0]]
+  print(matmul(a, b))
+  print(matmul(a, identity(2)) == a)

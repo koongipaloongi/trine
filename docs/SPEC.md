@@ -1,9 +1,17 @@
-# The Trine language: syntax and static rules (39a)
+# The Trine language, version 1.0
+
+**Frozen (M9, 2026-12-04).** This is the language Trine 1.0 compiles. From here on it changes
+only by adding (new built-ins, new library functions, new syntax that was an error before) or
+through a new *edition* (§6) that a package opts into, with an automatic migration. What is
+stable, and what isn't, is in COMPATIBILITY.md.
 
 This is the reference: what is a program, what is well-typed, what a program means. The
 card (CARD.md) teaches; this document decides. Where the implementation and this text
 disagree, that is a bug in one of them; `tests/golden.rs` (`spec_lists_every_keyword_and_builtin`)
 checks that every keyword, operator and built-in function the compiler knows is defined here.
+
+Two editions exist: `0.9` (the language before 1.0; the default for a file whose package names
+none) and `1.0` (§6). They differ only in §1.4.
 
 Notation: EBNF. `x?` optional, `x*` repetition, `x+` one or more, `'tok'` a literal token,
 `NEWLINE INDENT DEDENT` layout tokens (§1.3).
@@ -44,6 +52,16 @@ open width ("inconsistent indentation" otherwise). Each logical line ends with N
 
 The canonical token stream is printed by `trine tokens FILE`; `selfhost/lexer.tr` is a second,
 independent implementation of this section and is tested to agree byte for byte.
+
+### 1.4 Contextual and reserved words
+
+`async`, `await`, `test` and `unsafe` start their constructs only where they can: `async` before
+`fn`, `await` before a name or `(`, `test` at the start of a line before a string, `unsafe` at
+the start of a statement before `:`. In edition 0.9 they are ordinary names everywhere else. In
+edition 1.0 they are reserved: as the name of a variable, parameter, function or type they are
+a syntax error ("`test` is a keyword in edition 1.0"). They stay allowed after `.` (a field, or
+a function of a module, which may be of another edition) and as a field name before `:` in a
+constructor call, a type's fields or `.with(...)`, since field names show when a value prints.
 
 ## 2. Grammar
 
@@ -88,7 +106,7 @@ stmt      = ('let' | 'var') ident (':' type)? '=' expr NEWLINE
           | target '=' expr NEWLINE               -- target: ident ('[' expr ']')* | tuple of targets
           | target ('+=' | '-=' | '*=' | '/=' | '%=') expr NEWLINE   -- `t += e` is `t = t + e`
           | 'while' expr ':' block
-          | 'for' (ident | '_' | tuplepat) 'in' expr ':' block
+          | 'for' (ident | '_' | tuplepat) 'in' expr ':' block   -- a List, Map, Set, Str (its characters) or generator
           | 'return' expr? NEWLINE
           | 'break' NEWLINE                        -- only inside a loop (§4)
           | 'continue' NEWLINE
@@ -270,6 +288,24 @@ mutable); `for (k, v) in xs:` takes each element apart. Only names, `_` and nest
 appear there (other patterns could fail to match: use `match`). The parser rewrites them to one
 `let` per name.
 
+### 3.11 C functions
+
+`extern fn name(params) -> T` declares a function of the C library or libm; `extern "lib" fn`
+one of another library. A parameter is `Int` (int64_t), `Float` (double), `Bool` (int), `Str`
+(a NUL-terminated copy), `List[Int]` (bytes, each 0 to 255), `var List[Int]` (bytes C writes)
+or `var Int` (an int64_t C writes); the result is one of `Int Float Bool Unit`, `Str` (copied;
+NULL is a runtime error) or `Option[Str]` (NULL is `None`). A call passes `var` arguments as
+variables, which it assigns afterwards. A call to an extern whose signature has a `Str`, a byte
+list or a `var` (or a string result) must be inside an `unsafe:` block, and such a function
+can't be used as a value. A buffer that C writes past (into the 256 guard bytes after it) is a
+runtime error. Calling any C function but the pure math ones needs `--allow-c` (FFI.md).
+
+### 3.12 Tests
+
+`test "name": block` declares a test: type-checked with the file, never called by the
+program; `trine test` runs each one on its own (TESTING.md). Two tests in a file can't share a
+name.
+
 ## 4. Dynamic semantics
 
 - Evaluation is strict, left to right (arguments, operands, list/map literals, fields).
@@ -345,3 +381,21 @@ Some functions are written in Trine and added to a program that uses one of thei
 that uses a group and also defines one of its names is an error (rename yours); a program that
 defines every name it uses from a group keeps its own (its own `enumerate` wins). Messages in
 library code name its file, `<library>/json.tr`.
+
+## 6. Editions
+
+A package declares its edition in `trine.toml` (`[package] edition = "1.0"`); every file in the
+package is read by that edition's rules. A file outside any package, or in one that names no
+edition, is read as `0.9` unless `--edition` says otherwise. Packages of different editions
+work together: an edition only changes how a file is read, never what a definition means, so
+a definition's hash (HASHING.md) is the same in every edition.
+
+`trine migrate [path] [--to EDITION] [--check]` moves a package to an edition: it rewrites
+every file (for 1.0: reserved words used as names get a `_` suffix, avoiding names already in
+the package), loads each file before and after, and writes nothing unless every definition
+has the same hash afterwards, under its old name or its new one. Then it sets `edition`.
+
+| edition | differences from the one before |
+|---|---|
+| `0.9` | (the first) |
+| `1.0` | `async await test unsafe` are reserved (§1.4) |

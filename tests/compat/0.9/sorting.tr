@@ -1,0 +1,43 @@
+# Sorting: `sort` orders a list, `sort_by` orders it by a key, `reverse` turns it around.
+#
+# Both sorts are stable: elements that compare equal keep their order. Tuples compare element
+# by element, so a tuple key sorts by several things at once. `xs + ys` joins two lists.
+
+fn word_counts(text):
+  var counts = {}
+  for w in split(lower(text), " "):
+    if len(w) == 0: continue
+    counts[w] = if w in counts: counts[w] + 1 else: 1
+  var pairs = []
+  for w in counts:
+    pairs = push(pairs, (w, counts[w]))
+  pairs
+
+fn median(xs):
+  let s = sort(xs)
+  let n = len(s)
+  if n % 2 == 1: s[n / 2] else: (s[n / 2 - 1] + s[n / 2]) / 2.0
+
+fn main():
+  print(sort([5, 3, 9, 1, 3]))
+  print(sort(["kiwi", "Apple", "banana"]))
+  print(reverse(sort([5, 3, 9, 1, 3])))
+  # by a key: most frequent first, then alphabetically
+  let counts = word_counts("the cat and the dog and the bird")
+  for (w, n) in sort_by(counts, fn((w, n)) => (-n, w)):
+    print(f"{n} {w}")
+  # stable: same length keeps the original order
+  print(sort_by(["ccc", "a", "bb", "d", "ee"], len))
+  print(median([3.0, 1.0, 4.0, 1.5]))
+  print(median([7.0, 2.0, 5.0]))
+  # tuples compare element by element
+  print((1, "b") < (1, "c"))
+  print(min((2, "x"), (1, "z")))
+  # joining lists
+  let evens = [0, 2, 4]
+  let odds = [1, 3, 5]
+  print(sort(evens + odds))
+  var all = []
+  for k in range(3):
+    all = all + [k, k * 10]
+  print(all)

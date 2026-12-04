@@ -1,0 +1,5 @@
+#f0ef761e4ea1  fn   map      : (a, (b) -> c) -> List[c] where a: Iter[b]
+#d93c8b41cc2e  fn   filter   : (a, (b) -> Bool) -> List[b] where a: Iter[b]
+#e0be143bdde6  fn   fold     : (a, b, (b, c) -> b) -> b where a: Iter[c]
+#79f0f8c44504  fn   compose  : ((a) -> b, (b) -> c) -> (a) -> c
+#442c0e027313  fn   main     : () -> Unit

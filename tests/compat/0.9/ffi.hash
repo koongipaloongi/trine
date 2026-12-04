@@ -1,0 +1,5 @@
+#b10b144e67e6  fn   hypot
+#fb3828f3a5ce  fn   cbrt 
+#dcdbab09550e  fn   labs 
+#c2e4084b70e8  fn   ldexp
+#ea81967a95f9  fn   main   : () -> Unit

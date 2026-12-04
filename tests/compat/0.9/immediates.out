@@ -1,0 +1,13 @@
+Some(3)
+None
+3
+true
+false
+Some("a")
+[Some(1.5), None]
+Box(4)
+Box(7)
+Some("one")
+Ok(3)
+true
+1000000

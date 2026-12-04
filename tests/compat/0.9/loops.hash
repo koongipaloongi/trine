@@ -1,0 +1,5 @@
+#1cecfb0720f8  fn   first_negative  : (a) -> Option[Int] where a: Iter[Int]
+#1bfd7dd4acdd  fn   sum_of_odds     : (Int) -> Int
+#f07b2f2be90a  fn   evens           : (Int) -> Gen[Int]
+#9f6d1470c07e  fn   primes_below    : (Int) -> List[Int]
+#77a22e0f9d03  fn   main            : () -> Unit

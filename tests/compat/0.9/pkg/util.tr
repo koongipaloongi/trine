@@ -1,0 +1,8 @@
+pub fn test(x: Int) -> Int:
+  x * 10
+
+pub fn unsafe_sum(xs: List[Int]) -> Int:
+  var unsafe = 0
+  for x in xs:
+    unsafe += x
+  unsafe

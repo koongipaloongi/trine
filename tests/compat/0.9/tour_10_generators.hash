@@ -1,0 +1,3 @@
+#478d3a77a7d3  fn   countdown  : (Int) -> Gen[Int]
+#9ecced06574b  fn   squares    : () -> Gen[Int]
+#e2e6c00483c7  fn   main       : () -> Unit

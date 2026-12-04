@@ -1,0 +1,13 @@
+circle 1.5
+int 42
+[int 1, int 2, int 3]
+[some rect 1.0x2.0, nothing]
+int 7 & [circle 2.0] (3)
+3
+["apple", "fig", "kiwi", "pear"]
+[1.25, 2.0, 3.5]
+c
+9
+int 5
+32
+7.0

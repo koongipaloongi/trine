@@ -1,0 +1,3 @@
+#31fedcf4cbae  fn   word_counts  : (Str) -> List[(Str, Int)]
+#4f32fb4a99e1  fn   median       : (List[Float]) -> Float
+#f67742cc6e31  fn   main         : () -> Unit

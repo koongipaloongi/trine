@@ -1,0 +1,2 @@
+#25656e5613a6  fn   fizzbuzz  : (Int) -> Str
+#bcadf54bf773  fn   main      : () -> Unit

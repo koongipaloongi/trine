@@ -1,0 +1,30 @@
+# async functions and par_map over records and closures (M4)
+#
+# Every engine prints the same thing: the interpreter and the VM run each task where it starts;
+# native code runs tasks on threads and par_map chunks in parallel, with output in program order.
+
+type Stat = Stat(word: Str, count: Int, longest: Int)
+
+async fn analyze(word: Str, text: Str) -> Stat:
+  let ws = split(text, " ")
+  print(f"analyzing {word}")
+  let hits = sum([1 for w in ws if lower(w) == word], 0)
+  Stat(word: word, count: hits, longest: max([len(w) for w in ws]))
+
+async fn checked(k: Int) -> Result[Int, Str]:
+  if k % 3 == 2: Err(f"{k} is not allowed") else: Ok(k * 10)
+
+fn main():
+  let text = "The cat and the dog and THE bird saw the cat"
+  let tasks = [analyze(w, text) for w in ["the", "cat", "and", "fish"]]
+  print("all started")
+  for t in tasks:
+    let s = await t
+    print(f"{s.word}: {s.count} (longest word {s.longest})")
+  let rs = [checked(k) for k in range(5)]
+  print([await r for r in rs])
+  # par_map with a closure over a record and strings: runs in parallel natively
+  let suffix = "!"
+  let stats = par_map(fn(w) => Stat(word: upper(w) + suffix, count: len(w), longest: 0), split(text, " "))
+  print([s.word for s in stats if s.count > 3])
+  print(sum([s.count for s in stats]))

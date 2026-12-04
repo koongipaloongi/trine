@@ -1,0 +1,41 @@
+# A recursive data type: a tiny expression language with an evaluator and simplifier.
+
+type Expr =
+  | Num(Int)
+  | Add(Expr, Expr)
+  | Mul(Expr, Expr)
+  | Neg(Expr)
+
+fn eval(e):
+  match e:
+    Num(n) => n
+    Add(a, b) => eval(a) + eval(b)
+    Mul(a, b) => eval(a) * eval(b)
+    Neg(a) => 0 - eval(a)
+
+fn show(e):
+  match e:
+    Num(n) => str(n)
+    Add(a, b) => "(" + show(a) + " + " + show(b) + ")"
+    Mul(a, b) => show(a) + " * " + show(b)
+    Neg(a) => "-" + show(a)
+
+fn simplify(e):
+  match e:
+    Add(Num(0), x) => simplify(x)
+    Add(x, Num(0)) => simplify(x)
+    Mul(Num(1), x) => simplify(x)
+    Mul(x, Num(1)) => simplify(x)
+    Mul(Num(0), _) => Num(0)
+    Add(a, b) => Add(simplify(a), simplify(b))
+    Mul(a, b) => Mul(simplify(a), simplify(b))
+    Neg(Neg(x)) => simplify(x)
+    Neg(a) => Neg(simplify(a))
+    Num(n) => Num(n)
+
+fn main():
+  let e = Mul(Add(Num(2), Num(0)), Add(Num(3), Mul(Num(1), Num(4))))
+  print(show(e) + " = " + str(eval(e)))
+  let s = simplify(e)
+  print(show(s) + " = " + str(eval(s)))
+  print(eval(Neg(Neg(Num(7)))))

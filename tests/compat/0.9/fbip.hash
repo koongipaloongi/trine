@@ -1,0 +1,7 @@
+#774286a11006  type Tree    
+#f49d4337825f  fn   build     : (Int, Int) -> Tree
+#b757af80ee91  fn   inc       : (Tree) -> Tree
+#75b75ef7f61d  fn   mirror    : (Tree) -> Tree
+#f42dfbcace80  fn   sum       : (Tree) -> Int
+#44049d2b6550  fn   leftmost  : (Tree) -> Int
+#834dccb60169  fn   main      : () -> Unit

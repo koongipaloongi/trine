@@ -1,0 +1,48 @@
+# Scoped tasks: `spawn(fn() => ...)` runs work alongside the rest of the function; `wait(t)`
+# gives its result. Output and errors behave as if each task ran where it was spawned.
+
+fn fib(n: Int) -> Int:
+  if n < 2: n else: fib(n - 1) + fib(n - 2)
+
+fn chatty(tag: Str, n: Int) -> Int:
+  for i in range(3):
+    print(tag + " step " + str(i))
+  fib(n)
+
+fn total(xs: List[Int]) -> Int:
+  var t = 0
+  for x in xs:
+    t = t + x
+  t
+
+fn grow(xs: List[Int]) -> List[Int]:
+  var ys = xs
+  for i in range(100):
+    ys = push(ys, i)
+  ys
+
+type Stat = Stat(count: Int, sum: Int)
+
+fn stats(xs: List[Int]) -> Stat:
+  Stat(len(xs), total(xs))
+
+fn main():
+  let a = spawn(fn() => chatty("A", 25))
+  print("main, after spawning A")
+  let b = spawn(fn() => chatty("B", 24))
+  print("main, after spawning B")
+  print(wait(a) + wait(b))
+  # tasks share what they capture (read-only for them; the program keeps its values)
+  let rows = [range(0, 1000), range(5, 900)]
+  let c = spawn(fn() => len(grow(rows[0])))
+  let d = spawn(fn() => stats(grow(rows[1])))
+  var n = 0
+  for r in rows:
+    n = n + total(r)
+  print(wait(c))
+  print(wait(d))
+  print(n)
+  print(len(rows[0]))
+  let named = spawn(fn() => fib(20))
+  print(named)
+  print(wait(named) == fib(20))

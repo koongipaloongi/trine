@@ -1,0 +1,80 @@
+# generator values, parameters, maps and strings in loop bodies, early returns from inlined loops
+
+fn upto(n: Int) yields Int:
+  var i = 0
+  while i < n:
+    yield i
+    i = i + 1
+
+fn words(s: Str) yields Str:
+  for w in split(s, " "):
+    if w != "":
+      yield w
+
+fn squares(g: Gen[Int]) yields Int:
+  for x in g:
+    yield x * x
+
+fn twice(g: Gen[Int]) yields Int:
+  for x in g:
+    yield x
+  for x in g:
+    yield x + 100
+
+fn find_word(s: Str, prefix: Str) -> Str:
+  for w in words(s):
+    if starts_with(w, prefix):
+      return w
+  "none"
+
+fn count(g: Gen[Str]) -> Map[Str, Int]:
+  var m = {}
+  for w in g:
+    if w in m:
+      m[w] = m[w] + 1
+    else:
+      m[w] = 1
+  m
+
+fn total(g: Gen[Int]) -> Int:
+  var t = 0
+  for x in g:
+    t = t + x
+  t
+
+fn fib() yields Int:
+  var a = 0
+  var b = 1
+  while true:
+    yield a
+    let c = a + b
+    a = b
+    b = c
+
+fn first_fib_over(n: Int) -> Int:
+  for f in fib():
+    if f > n:
+      return f
+  -1
+
+fn main():
+  let text = "the cat  and the hat and the bat"
+  print(count(words(text)))
+  print(find_word(text, "ha"))
+  print(find_word(text, "zz"))
+  print(total(squares(upto(10))))
+  print(total(twice(upto(3))))
+  let g = upto(4)
+  var acc = []
+  for x in g:
+    acc = push(acc, fn(y) => x * y)
+  var r = []
+  for f in acc:
+    r = push(r, f(10))
+  print(r)
+  print(first_fib_over(1000))
+  var s = ""
+  for w in words(text):
+    s = s + w[0]
+  print(s)
+  print(g)

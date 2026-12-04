@@ -1,0 +1,4 @@
+16
+["fig", "pear", "kiwi", "banana"]
+["banana", "kiwi", "pear", "fig"]
+{"pear": 4, "fig": 3, "banana": 6, "kiwi": 4}

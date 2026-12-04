@@ -1,0 +1,20 @@
+type Shape =
+  | Circle(r: Float)
+  | Rect(w: Float, h: Float)
+
+type Point = Point(x: Float, y: Float)
+
+fn area(s: Shape) -> Float:
+  match s:
+    Circle(r) => PI * r * r
+    Rect(w, h) => w * h
+
+fn main():
+  let shapes = [Circle(1.0), Rect(2.0, 3.0), Circle(0.5)]
+  for s in shapes:
+    print(f"{s} has area {area(s):.2}")
+  let total = sum([area(s) for s in shapes])
+  print(f"total: {total:.3}")
+  let p = Point(x: 1.0, y: 2.0)
+  let q = p.with(y: 5.0)
+  print(f"{p} -> {q}, distance {hypot(q.x - p.x, q.y - p.y)}")

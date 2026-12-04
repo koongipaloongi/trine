@@ -1,0 +1,11 @@
+#3e363d3f0027  type Vec2    
+#ee60e246b77d  type Particle
+#8a68a270c555  type Shape   
+#4fa3905363a6  fn   add       : (Vec2, Vec2) -> Vec2
+#448e95ebfeb9  fn   scale     : (Vec2, Float) -> Vec2
+#544bddda2b46  fn   fall      : (Particle, Float) -> Particle
+#45d8d67e38e0  fn   drift     : (Particle, Float) -> Particle
+#397025eeb697  fn   step      : (Particle, Float) -> Particle
+#74283921958a  fn   area      : (Shape) -> Float
+#9e874caacdfb  fn   describe  : (Shape) -> Str
+#68b510656234  fn   main      : () -> Unit

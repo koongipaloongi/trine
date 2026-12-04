@@ -1,0 +1,4 @@
+#5f9ba0ae3a6c  fn   parse_pair  : (Str) -> Option[(Int, Int)]
+#a667d7627927  fn   safe_div    : (Int, Int) -> Result[Int, Str]
+#d09fac4f2f43  fn   ratio       : (Str) -> Result[Int, Str]
+#1326d094483a  fn   main        : () -> Unit

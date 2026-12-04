@@ -1,0 +1,4 @@
+#b570f31e8164  type Stat   
+#09e3432c72ad  fn   analyze  : (Str, Str) -> Stat
+#6e0266418180  fn   checked  : (Int) -> Result[Int, Str]
+#944588a28128  fn   main     : () -> Unit

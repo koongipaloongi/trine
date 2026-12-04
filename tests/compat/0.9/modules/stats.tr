@@ -1,0 +1,17 @@
+# small statistics over lists of floats
+
+import "geometry.tr"
+
+pub fn mean(xs):
+  var t = 0.0
+  for x in xs:
+    t = t + x
+  t / float(len(xs))
+
+pub fn largest_area(shapes):
+  var best = 0.0
+  for s in shapes:
+    best = max(best, geometry.area(s))
+  best
+
+pub fn unit_square(): geometry.Rect(1.0, 1.0)

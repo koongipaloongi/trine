@@ -1,0 +1,20 @@
+fn mean(xs: List[Float]) -> Float:
+  sum(xs) / float(len(xs))
+
+fn stddev(xs: List[Float]) -> Float:
+  let m = mean(xs)
+  sqrt(sum([(x - m) * (x - m) for x in xs]) / float(len(xs)))
+
+fn median(xs: List[Float]) -> Float:
+  let s = sort(xs)
+  let n = len(s)
+  if n % 2 == 1: s[n / 2] else: (s[n / 2 - 1] + s[n / 2]) / 2.0
+
+fn main():
+  let data = [2.5, 3.1, 4.7, 1.2, 5.0, 3.3]
+  print(f"n      = {len(data)}")
+  print(f"mean   = {mean(data):.3}")
+  print(f"median = {median(data):.3}")
+  print(f"stddev = {stddev(data):.3}")
+  print(f"range  = {min(data)} .. {max(data)}")
+  print(f"circle of radius 2: {PI * pow(2.0, 2.0):.4}")

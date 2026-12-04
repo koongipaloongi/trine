@@ -1,0 +1,4 @@
+#dac4e9222c3f  type Shape   
+#945190db9f09  fn   area      : (Shape) -> Float
+#2cb685877cf0  fn   describe  : (Shape) -> Str
+#051345f7f151  fn   main      : () -> Unit

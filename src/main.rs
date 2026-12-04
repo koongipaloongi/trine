@@ -38,6 +38,8 @@ mod hints;
 mod stack;
 mod testing;
 mod externs;
+mod editions;
+mod migrate;
 mod consts;
 mod lexer;
 mod mono;
@@ -48,44 +50,61 @@ use std::collections::{HashMap, HashSet};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-trine v0 — easy by default, safe by proof, fast by schedule
+trine — easy by default, safe by proof, fast by schedule (docs/CLI.md)
 
-usage:
-  trine run <file.tr> [--stats]   type-check, then run main()  (--stats: cost lens)
-  trine check <file.tr>           type-check and print inferred types
-  trine hash <file.tr>            print the content hash of every definition
-  trine store <file.tr>           write definitions + facts to .trine/ and show what changed
-  trine semdiff <old.tr> <new.tr> meaning-level diff: renames, code changes, dependency-only changes
-  trine rc <file.tr>              bet 1: refcount ops, naive vs Perceus (+ borrow inference)
-  trine bounds <file.tr> [--smt out.smt2]   bet 2: prove index operations in bounds
-  trine build <file.tr> [-o exe] [--debug] [--emit-c out.c]   compile to a native executable
-      --release: -O3   --pgo: also profile-guided (trains by running it once: -- args)
-      --target T: cross-compile with zig cc (wasm32-wasi, x86_64-windows-gnu, aarch64-macos, ...)
-  trine run <file.tr>              run: a cached native build if there is one, else the interpreter
-                                  now (with a native build in the background for next time)
-  trine run <file.tr> --interp     always the interpreter (the reference semantics)
-  trine run <file.tr> --native [--debug]   compile natively, then run
-      (native builds apply <file>.sched or --schedule FILE; --no-schedule, --native-cpu)
-  trine fuzz [--cases N] [--seed S] [--threads T] [--syntax|--native] [--show SEED]   differential fuzzing
-  trine ir <file.tr> [--naive|--no-borrow|--reuse]   show ownership IR with dup/move/drop
-  trine run <file.tr> --vm [--naive|--no-borrow|--reuse]   run on the ownership-IR VM
-  trine caps <file.tr>             which functions can reach the outside world, and how
-  trine tokens <file.tr>           the lexer's tokens, one per line (compared with selfhost/lexer.tr)
-  trine lsp                        language server on stdio (diagnostics, hover types, inlay hints)
+programs:
+  trine run <file.tr> [-- args]    run (a cached native build if there is one, else the interpreter)
+      --interp | --vm | --native [--debug]   choose the engine;  --stats: the cost lens
+  trine check <file.tr>            type-check; print every function's inferred type
+  trine build <file.tr> [-o exe]   compile to a native executable
+      --debug | --release | --pgo | --target T | --emit-c out.c
+  trine test [files or dirs]       run the `test \"name\":` blocks  (--filter T, --interp, --native)
   trine repl                       interactive: definitions show their types, expressions their values
-  trine toolchain                  the C compiler native builds use (or how to install one)
-  trine fmt <file.tr> [--check|--stdout]   format in place (or check / print)
-  trine doc <file.tr>              Markdown reference: types, traits, functions with inferred types
-  trine lint <file.tr> [--strict]  warnings: unused variables and functions, `var` never reassigned
-  trine fix <file.tr> [--apply]    show fixes for the errors (or apply them, most confident first)
-  trine update [names...]          re-resolve git dependencies and rewrite trine.lock (docs/PACKAGES.md)
-  --locked                         use only what trine.lock pins (any command)
-  --json                           diagnostics as JSON lines: code, location, fixes (any command)
+code:
+  trine fmt <file.tr> [--check]    format the file and its project's modules
+  trine lint <file.tr> [--strict]  warnings: unused names, `var` never reassigned
+  trine fix <file.tr> [--apply]    the fixes for the first error (or apply them)
+  trine doc <file.tr>              a Markdown reference with inferred types
+  trine caps <file.tr>             what each function can reach in the outside world
+  trine hints <file.tr>            where native code borrows, shares, may copy, checks bounds
+  trine lsp                        the language server, on stdio
+meaning and history:
+  trine hash <file.tr>             the content hash of every definition
+  trine store <file.tr>            record definitions in .trine/ and show what changed
+  trine semdiff <old.tr> <new.tr>  what changed in meaning: renames, code, dependencies only
+  trine migrate [path] [--to E] [--check]   move a package to an edition, proving nothing else changes
+packages:
+  trine new <dir>                  a package at the latest edition
+  trine update [names...]          re-resolve git dependencies and rewrite trine.lock
+  trine version                    the compiler's version and the editions it knows
+internals (output not stable):
+  trine ir <file.tr>  trine rc <file.tr>  trine bounds <file.tr>  trine tokens <file.tr>
+  trine fuzz [--cases N] [--seed S] [--native]  trine toolchain
 
-permissions (run): a program can't touch anything it isn't granted
-  --allow-read=DIR  --allow-write=DIR  --allow-env[=NAME,...]  -- program arguments...
-limits (run): --max-steps=N  --max-time=SECONDS  --max-mem=SIZE  --max-output=SIZE
+any command: --json (diagnostics as JSON lines, with codes and fixes)  --locked  --edition E
+permissions (run): --allow-read=DIR --allow-write=DIR --allow-env[=NAMES] --allow-run --allow-net[=HOSTS]
+                   --allow-python --allow-c
+limits (run): --max-steps=N --max-time=SECONDS --max-mem=SIZE --max-output=SIZE
 ";
+
+/// `trine new dir`: a package at the latest edition, with a main file
+fn new_package(dir: &str) -> Result<(), String> {
+    let d = std::path::Path::new(dir);
+    if d.join("trine.toml").exists() {
+        return Err(format!("{} already has a trine.toml", d.display()));
+    }
+    std::fs::create_dir_all(d).map_err(|e| format!("can't create {}: {}", d.display(), e))?;
+    let name: String = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "app".into()).chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    std::fs::write(d.join("trine.toml"), format!("[package]\nname = \"{}\"\nedition = \"{}\"\n\n[dependencies]\n", name, editions::LATEST)).map_err(|e| e.to_string())?;
+    if !d.join("main.tr").exists() {
+        std::fs::write(d.join("main.tr"), "fn main():\n  print(\"hello from Trine\")\n\ntest \"it runs\":\n  assert(1 + 1 == 2)\n").map_err(|e| e.to_string())?;
+    }
+    if !d.join(".gitignore").exists() {
+        std::fs::write(d.join(".gitignore"), ".trine/\n").map_err(|e| e.to_string())?;
+    }
+    println!("created {} (edition {}): `trine run {}` or `trine test {}`", d.display(), editions::LATEST, d.join("main.tr").display(), d.display());
+    Ok(())
+}
 
 fn load(path: &str) -> Result<(String, ast::Program), String> {
     modules::load(path)
@@ -163,6 +182,21 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     }
     sysio::set_grants(grants);
     interp::start_clock();
+    // M9: editions, migrations, versions, new packages
+    if let Some(i) = args.iter().position(|a| a == "--edition") {
+        let e = args.get(i + 1).cloned().ok_or("--edition needs an edition, like `--edition 1.0`")?;
+        editions::set_override(&e)?;
+        args.drain(i..i + 2);
+    }
+    match args.first().map(|a| a.as_str()) {
+        Some("migrate") => return migrate::run(&args[1..]),
+        Some("version") | Some("--version") => {
+            println!("trine {} (language {}; editions {})", env!("CARGO_PKG_VERSION"), editions::LATEST, editions::EDITIONS.join(", "));
+            return Ok(());
+        }
+        Some("new") => return new_package(args.get(1).ok_or("usage: trine new <directory>")?),
+        _ => {}
+    }
     if args.first().map(|a| a.as_str()) == Some("test") {
         return testing::run(&args[1..]);
     }

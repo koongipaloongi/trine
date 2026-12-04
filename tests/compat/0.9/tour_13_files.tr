@@ -1,0 +1,12 @@
+# run with: --allow-read=docs/tour
+fn count_lines(d: Dir, name: Str) -> Result[Int, Str]:
+  let text = read_file(d, name)?
+  Ok(len([line for line in split(text, "\n") if trim(line) != ""]))
+
+fn main(sys):
+  match dir(sys, "docs/tour"):
+    Ok(d) =>
+      match count_lines(d, "13_files.tr"):
+        Ok(n) => print(f"this program has {n} non-empty lines")
+        Err(e) => print(f"error: {e}")
+    Err(e) => print(f"no access: {e}")

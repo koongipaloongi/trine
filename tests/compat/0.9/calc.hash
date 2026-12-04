@@ -1,0 +1,5 @@
+#cd17d3ec34c0  type Expr    
+#7cab85ba0d10  fn   eval      : (Expr) -> Int
+#e799cfc0d48c  fn   show      : (Expr) -> Str
+#8c3a3d182119  fn   simplify  : (Expr) -> Expr
+#26d53d21de59  fn   main      : () -> Unit

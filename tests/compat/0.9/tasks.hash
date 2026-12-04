@@ -1,0 +1,7 @@
+#297e505e7339  fn   fib     : (Int) -> Int
+#361895ac3171  fn   chatty  : (Str, Int) -> Int
+#f0cdae9f407a  fn   total   : (List[Int]) -> Int
+#54a678f04b37  fn   grow    : (List[Int]) -> List[Int]
+#1634973d4cb9  type Stat  
+#f8d01a918005  fn   stats   : (List[Int]) -> Stat
+#786b3a72d6af  fn   main    : () -> Unit

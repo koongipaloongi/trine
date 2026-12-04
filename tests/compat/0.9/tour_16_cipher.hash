@@ -1,0 +1,3 @@
+#fa4c8a921f13  fn   shift   : (Str, Int) -> Str
+#cdb4efdd8a21  fn   caesar  : (Str, Int) -> Str
+#a58bcda8b1a6  fn   main    : () -> Unit

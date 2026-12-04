@@ -1,0 +1,16 @@
+#d35d0b9da137  type Vec3     
+#e0cf3344b4f4  type Sphere   
+#8b732528e04f  fn   vx         : (Vec3) -> Float
+#0697394d3225  fn   vy         : (Vec3) -> Float
+#fb436ffa3274  fn   vz         : (Vec3) -> Float
+#b42998095b92  fn   add        : (Vec3, Vec3) -> Vec3
+#6e9256a63cde  fn   sub        : (Vec3, Vec3) -> Vec3
+#a156ec3cbfd2  fn   scale      : (Vec3, Float) -> Vec3
+#0f54a836b9a4  fn   dot        : (Vec3, Vec3) -> Float
+#bdef1cb650ec  fn   norm       : (Vec3) -> Vec3
+#4f2e289d199b  fn   center     : (Sphere) -> Vec3
+#81f0dc4d7342  fn   hit        : (Vec3, Vec3, Sphere) -> Float
+#dd314033073b  fn   in_shadow  : (Vec3, Vec3, a) -> Bool where a: Iter[Sphere]
+#32a1376fbc95  fn   trace      : (Vec3, Vec3, List[Sphere], Vec3) -> Float
+#7b9c696a88f6  fn   render     : (Int, Int, List[Sphere], Vec3) -> List[Str]
+#a25c87e7b6da  fn   main       : () -> Unit

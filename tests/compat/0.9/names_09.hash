@@ -1,0 +1,6 @@
+#6fcd0f75c6ef  type Check                                           
+#444d1985ed44  fn   test                                              : (Str, Bool) -> Check
+#cc06b23699d2  fn   double                                            : (Int) -> Int
+#3a4b34be4b8a  fn   report                                            : (Int, Int) -> Str
+#ad189d1e20c1  fn   main                                              : () -> Unit
+#f50cfe7feb45  fn   #test:a test block next to a function named test  : () -> Unit

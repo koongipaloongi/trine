@@ -1,0 +1,11 @@
+{"name":"Trine","version":2,"tags":["safe","easy","fast"],"bets":{"ownership":true,"smt":null},"scores":[90,100,-7]}
+["safe","easy","fast"]
+true
+sum of numbers: 185
+"[1, 2" -> error at 0: unterminated array
+"{\"a\" 1}" -> error at 5: expected ':'
+"tru" -> error at 0: expected true
+"[1,]" -> error at 3: expected a value
+"\"open" -> error at 0: unterminated string
+"{\"a\": 1} x" -> error at 9: trailing characters
+round trip stable: true, 5966 chars, total ids 11175

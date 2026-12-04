@@ -1,0 +1,44 @@
+fn evens(n: Int) yields Int:
+  for i in range(n):
+    if i % 2 == 0:
+      print("  gen: " + str(i))
+      yield i
+
+fn tens(g: Gen[Int]) yields Int:
+  for x in g:
+    yield x * 10
+
+fn naturals() yields Int:
+  var i = 0
+  while true:
+    yield i
+    i = i + 1
+
+fn first_over(limit: Int) -> Int:
+  for x in naturals():
+    if x * x > limit:
+      return x
+  -1
+
+fn early(n) yields Int:
+  yield 1
+  if n > 0:
+    return
+  yield 2
+
+fn main():
+  for e in evens(6):
+    print("loop: " + str(e))
+  let g = tens(evens(5))
+  var total = 0
+  for x in g:
+    total = total + x
+  for x in g:
+    total = total + x
+  print(total)
+  print(first_over(50))
+  for x in early(1):
+    print(x)
+  for x in early(0):
+    print(x)
+  print(g)

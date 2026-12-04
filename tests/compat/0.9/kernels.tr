@@ -1,0 +1,25 @@
+# Pure array kernels: grid builds a matrix element by element, sum reduces in order.
+# These are the algorithms a schedule (bet 3) may reorganize for speed, never for results.
+
+fn matmul(a, b):
+  let n = len(a)
+  let k = len(b)
+  let m = len(b[0])
+  grid(n, m, fn(i, j) => sum(k, 0.0, fn(t) => a[i][t] * b[t][j]))
+
+fn transpose(a):
+  grid(len(a[0]), len(a), fn(i, j) => a[j][i])
+
+fn scale(a, s: Float):
+  grid(len(a), len(a[0]), fn(i, j) => a[i][j] * s)
+
+fn main():
+  let a = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+  let b = [[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]]
+  print(matmul(a, b))
+  print(transpose(a))
+  print(scale(b, 0.5))
+  print(sum(10, 0, fn(t) => t * t))
+  print(sum(4, 0.1, fn(t) => 0.1))
+  print(grid(2, 3, fn(i, j) => i * 10 + j))
+  print(len(grid(0, 5, fn(i, j) => 1)))

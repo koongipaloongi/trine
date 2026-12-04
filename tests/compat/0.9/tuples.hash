@@ -1,0 +1,5 @@
+#11a34139ab2a  fn   divmod      : (a, a) -> (a, a) where a: Num
+#36b53e9b2991  fn   min_max     : (List[Float]) -> (Float, Float)
+#ba01cb86eee9  fn   classify    : ((Int, Int)) -> Str
+#8bdf53cfd74f  fn   neighbours  : ((Int, Int)) -> Gen[(Int, Int)]
+#41c88cb35bb3  fn   main        : () -> Unit

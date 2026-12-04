@@ -1,0 +1,18 @@
+#c64af6998270  type Shape          
+#d7463f0cd60b  fn   describe@Shape 
+#716ace950017  fn   weight@Shape   
+#bbe9eac9eb37  fn   describe@Int   
+#1ff9a71508b7  fn   weight@Int     
+#3687aed282ab  fn   describe@List  
+#d3909aeccb0b  fn   weight@List    
+#91b4488824da  fn   describe@Option
+#7bc9fde5c81b  fn   weight@Option  
+#bdad7ad76d27  type Tree           
+#2697f9a9f22e  fn   insert           : (Tree[a], a) -> Tree[a] where a: Ord
+#7ff7de1d1118  fn   to_list          : (Tree[a], List[a]) -> List[a]
+#4bdeb5c969cc  fn   both             : (a, b) -> Str where a: Describe, b: Describe
+#8fba3c5aa397  fn   largest          : (List[a]) -> a where a: Ord
+#80a6f6700fb2  fn   dot              : (List[a], List[a], a) -> a where a: Num
+#f3f62340f3e3  fn   main             : () -> Unit
+#f650946a1d56  fn   describe       
+#6ab63783283a  fn   weight         

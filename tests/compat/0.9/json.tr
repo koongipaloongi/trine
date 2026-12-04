@@ -1,0 +1,259 @@
+# A JSON parser and printer: recursive-descent, mutually recursive types, error positions.
+
+type Json =
+  | JNull
+  | JBool(Bool)
+  | JNum(Int)
+  | JStr(Str)
+  | JArr(List[Json])
+  | JObj(List[Member])
+
+type Member =
+  | Member(Str, Json)
+
+type Parsed =
+  | Parsed(Json, Int)
+  | Fail(Str, Int)
+
+fn is_ws(c):
+  c == " " or c == "\n" or c == "\t"
+
+fn skip_ws(cs, i):
+  var j = i
+  while j < len(cs) and is_ws(cs[j]):
+    j = j + 1
+  j
+
+fn digit(c):
+  match c:
+    "0" => 0
+    "1" => 1
+    "2" => 2
+    "3" => 3
+    "4" => 4
+    "5" => 5
+    "6" => 6
+    "7" => 7
+    "8" => 8
+    "9" => 9
+    _ => -1
+
+fn parse_number(cs, i):
+  var j = i
+  var sign = 1
+  if j < len(cs) and cs[j] == "-":
+    sign = -1
+    j = j + 1
+  var n = 0
+  var digits = 0
+  while j < len(cs) and digit(cs[j]) >= 0:
+    n = n * 10 + digit(cs[j])
+    j = j + 1
+    digits = digits + 1
+  if digits == 0:
+    Fail("expected a value", j)
+  else:
+    Parsed(JNum(sign * n), j)
+
+fn parse_string(cs, i):
+  var j = i + 1
+  var out = []
+  while true:
+    if j >= len(cs):
+      return Fail("unterminated string", i)
+    let c = cs[j]
+    if c == "\"":
+      return Parsed(JStr(join(out, "")), j + 1)
+    if c == "\\":
+      if j + 1 >= len(cs):
+        return Fail("unterminated escape", j)
+      let e = cs[j + 1]
+      let decoded = match e:
+        "n" => "\n"
+        "t" => "\t"
+        _ => e
+      out = push(out, decoded)
+      j = j + 2
+    else:
+      out = push(out, c)
+      j = j + 1
+  Fail("unreachable", j)
+
+fn expect_word(cs, j, word, value):
+  let w = chars(word)
+  var k = 0
+  while k < len(w):
+    if j + k >= len(cs) or cs[j + k] != w[k]:
+      return Fail("expected " + word, j)
+    k = k + 1
+  Parsed(value, j + len(w))
+
+fn parse_value(cs, i):
+  let j = skip_ws(cs, i)
+  if j >= len(cs):
+    return Fail("unexpected end of input", j)
+  let c = cs[j]
+  if c == "{": parse_object(cs, j)
+  elif c == "[": parse_array(cs, j)
+  elif c == "\"": parse_string(cs, j)
+  elif c == "t": expect_word(cs, j, "true", JBool(true))
+  elif c == "f": expect_word(cs, j, "false", JBool(false))
+  elif c == "n": expect_word(cs, j, "null", JNull)
+  else: parse_number(cs, j)
+
+fn parse_array(cs, i):
+  var items = []
+  var j = skip_ws(cs, i + 1)
+  if j < len(cs) and cs[j] == "]":
+    return Parsed(JArr(items), j + 1)
+  while true:
+    match parse_value(cs, j):
+      Fail(msg, at) =>
+        return Fail(msg, at)
+      Parsed(v, next) =>
+        items = push(items, v)
+        j = skip_ws(cs, next)
+    if j >= len(cs):
+      return Fail("unterminated array", i)
+    if cs[j] == "]":
+      return Parsed(JArr(items), j + 1)
+    if cs[j] != ",":
+      return Fail("expected ',' or ']'", j)
+    j = j + 1
+  Fail("unreachable", j)
+
+fn parse_object(cs, i):
+  var members = []
+  var j = skip_ws(cs, i + 1)
+  if j < len(cs) and cs[j] == "}":
+    return Parsed(JObj(members), j + 1)
+  while true:
+    if j >= len(cs) or cs[j] != "\"":
+      return Fail("expected a string key", j)
+    var key = ""
+    match parse_string(cs, j):
+      Parsed(JStr(s), next) =>
+        key = s
+        j = skip_ws(cs, next)
+      Parsed(_, _) =>
+        return Fail("expected a string key", j)
+      Fail(msg, at) =>
+        return Fail(msg, at)
+    if j >= len(cs) or cs[j] != ":":
+      return Fail("expected ':'", j)
+    match parse_value(cs, j + 1):
+      Fail(msg, at) =>
+        return Fail(msg, at)
+      Parsed(v, next) =>
+        members = push(members, Member(key, v))
+        j = skip_ws(cs, next)
+    if j >= len(cs):
+      return Fail("unterminated object", i)
+    if cs[j] == "}":
+      return Parsed(JObj(members), j + 1)
+    if cs[j] != ",":
+      return Fail("expected ',' or '}'", j)
+    j = skip_ws(cs, j + 1)
+  Fail("unreachable", j)
+
+fn parse(text):
+  let cs = chars(text)
+  match parse_value(cs, 0):
+    Fail(msg, at) => Fail(msg, at)
+    Parsed(v, next) =>
+      let stop = skip_ws(cs, next)
+      if stop == len(cs): Parsed(v, stop) else: Fail("trailing characters", stop)
+
+fn quote(s):
+  var out = "\""
+  for c in chars(s):
+    if c == "\"":
+      out = out + "\\\""
+    elif c == "\\":
+      out = out + "\\\\"
+    elif c == "\n":
+      out = out + "\\n"
+    else:
+      out = out + c
+  out + "\""
+
+fn show(j):
+  match j:
+    JNull => "null"
+    JBool(b) => if b: "true" else: "false"
+    JNum(n) => str(n)
+    JStr(s) => quote(s)
+    JArr(items) =>
+      var parts = []
+      for it in items:
+        parts = push(parts, show(it))
+      "[" + join(parts, ",") + "]"
+    JObj(members) =>
+      var parts = []
+      for m in members:
+        match m:
+          Member(k, v) =>
+            parts = push(parts, quote(k) + ":" + show(v))
+      "{" + join(parts, ",") + "}"
+
+fn get(j, key):
+  match j:
+    JObj(members) =>
+      var found = JNull
+      for m in members:
+        match m:
+          Member(k, v) =>
+            if k == key:
+              found = v
+      found
+    _ => JNull
+
+fn total(j):
+  match j:
+    JNum(n) => n
+    JArr(items) =>
+      var s = 0
+      for it in items:
+        s = s + total(it)
+      s
+    JObj(members) =>
+      var s = 0
+      for m in members:
+        match m:
+          Member(_, v) =>
+            s = s + total(v)
+      s
+    _ => 0
+
+fn build(n):
+  var parts = []
+  for i in range(n):
+    let flag = if i % 2 == 0: "true" else: "false"
+    parts = push(parts, "{\"id\": " + str(i) + ", \"ok\": " + flag + ", \"tags\": [\"a\", \"b\\n\"]}")
+  "[" + join(parts, ", ") + "]"
+
+fn main():
+  let doc = "{\"name\": \"Trine\", \"version\": 2, \"tags\": [\"safe\", \"easy\", \"fast\"], \"bets\": {\"ownership\": true, \"smt\": null}, \"scores\": [90, 100, -7]}"
+  match parse(doc):
+    Fail(msg, at) => print("error at " + str(at) + ": " + msg)
+    Parsed(v, _) =>
+      print(show(v))
+      print(show(get(v, "tags")))
+      print(show(get(get(v, "bets"), "ownership")))
+      print("sum of numbers: " + str(total(v)))
+
+  for bad in ["[1, 2", "{\"a\" 1}", "tru", "[1,]", "\"open", "{\"a\": 1} x"]:
+    match parse(bad):
+      Fail(msg, at) => print(quote(bad) + " -> error at " + str(at) + ": " + msg)
+      Parsed(v, _) => print("unexpectedly parsed " + show(v))
+
+  # round trip a larger document: show(parse(text)) is stable
+  let big = build(150)
+  match parse(big):
+    Fail(msg, at) => print("error at " + str(at) + ": " + msg)
+    Parsed(v, _) =>
+      let once = show(v)
+      match parse(once):
+        Fail(msg, _) => print("round trip failed: " + msg)
+        Parsed(w, _) =>
+          print("round trip stable: " + str(show(w) == once) + ", " + str(len(once)) + " chars, total ids " + str(total(w)))

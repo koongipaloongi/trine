@@ -1,0 +1,14 @@
+#1db397fc26fc  fn   main         : () -> Unit
+#ecbbb5f7287b  fn   time_div     : (Int, Int) -> Int
+#d32705bfa26b  fn   time_days    : (Int, Int, Int) -> Int
+#a0285cb47e48  fn   time_civil   : (Int) -> (Int, Int, Int)
+#440d2a06a44b  fn   time_parts   : (Float) -> (Int, Int, Int, Int, Int, Int)
+#1347f5eeb722  fn   make_time    : (Int, Int, Int, Int, Int, Int) -> Float
+#1ac715abf845  fn   weekday      : (Float) -> Int
+#6514ce8dad24  fn   time_pad     : (Int, Int) -> Str
+#670df1445528  fn   time_month   : (Int, Bool) -> Str
+#05f05e126289  fn   time_day     : (Int, Bool) -> Str
+#45753d76e67b  fn   format_time  : (Float, Str) -> Str
+#7471c10882dc  fn   time_number  : (List[Str], Int, Int) -> Option[(Int, Int)]
+#7fbf9968b5cc  fn   time_name    : (Str, Int, Bool, Bool) -> Option[(Int, Int)]
+#2a94a86702ce  fn   parse_time   : (Str, Str) -> Option[Float]

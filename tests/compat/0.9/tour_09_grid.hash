@@ -1,0 +1,5 @@
+#5df7d4ce6fd2  fn   neighbours  : (List[List[Int]], Int, Int) -> Int
+#6803ed1e60ee  fn   step        : (List[List[Int]]) -> List[List[Int]]
+#fb723b55e529  fn   show        : (a) -> Unit where a: Iter[List[Int]]
+#17657fc7861a  fn   main        : () -> Unit
+#b8ce5619da77  fn   enumerate   : (a) -> List[(Int, b)] where a: Iter[b]

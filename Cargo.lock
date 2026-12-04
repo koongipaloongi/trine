@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "trine"
-version = "0.1.0"
+version = "0.58.0"

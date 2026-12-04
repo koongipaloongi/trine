@@ -1,0 +1,74 @@
+# Lists of every element kind. Natively, each kind uses its own storage (raw int64, raw double,
+# one byte per Bool, tagged values otherwise); behaviour must be identical to the interpreter.
+
+fn fill(n, v):
+  var out = []
+  for i in range(n):
+    out = push(out, v)
+  out
+
+fn flip(bs):
+  var out = bs
+  for i in range(len(out)):
+    out[i] = not out[i]
+  out
+
+fn main():
+  let ints = [3, 1, 4, 1, 5]
+  let floats = [1.5, -0.0, 2.25, 0.1 + 0.2]
+  let bools = [true, false, true]
+  let words = ["value", "semantics"]
+  let nested = [[1, 2], [], [3]]
+  print(ints)
+  print(floats)
+  print(bools)
+  print(words)
+  print(nested)
+
+  # copy-on-write for each kind: the original never changes
+  var i2 = ints
+  i2[0] = 99
+  var f2 = floats
+  f2[1] = 7.5
+  var b2 = bools
+  b2[1] = true
+  var w2 = words
+  w2[0] = "changed"
+  print(ints == [3, 1, 4, 1, 5] and floats[1] == 0.0 and bools[1] == false and words[0] == "value")
+  print(i2)
+  print(f2)
+  print(b2)
+  print(w2)
+
+  # building by push from empty, then equality across separately built lists
+  print(fill(3, 2.5) == [2.5, 2.5, 2.5])
+  print(fill(4, false))
+  print(flip(fill(4, false)))
+  print(fill(2, "ab"))
+  print(fill(2, [1]))
+  print(len(fill(0, 1)))
+
+  # nested lists: mutate an inner list through a copy
+  var grid = [[0, 0], [0, 0]]
+  var row = grid[1]
+  row[0] = 5
+  grid[1] = row
+  print(grid)
+
+  # floats: NaN never equals itself; -0.0 equals 0.0
+  let nan = 0.0 / 0.0
+  let fl = [nan, 1.0]
+  print(fl[0] == fl[0])
+  print([-0.0] == [0.0])
+  print(fl)
+
+  # sum over a large Bool list (one byte per element natively)
+  var flags = fill(1000, false)
+  for k in range(1000):
+    if k % 3 == 0:
+      flags[k] = true
+  var count = 0
+  for f in flags:
+    if f:
+      count = count + 1
+  print(count)

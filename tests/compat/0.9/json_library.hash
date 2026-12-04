@@ -1,0 +1,25 @@
+#5eb5208819ca  fn   total_price       : (Json) -> Option[Float]
+#385536f6a8c3  fn   main              : () -> Unit
+#5432b4384b9d  fn   parse_json        : (Str) -> Result[Json, Str]
+#f73c11c30c23  fn   json_where        : (List[Str], Int, Str) -> Str
+#386da86162fb  fn   json_ws           : (List[Str], Int) -> Int
+#f1fe633d6fd8  fn   json_word         : (List[Str], Int, Str) -> Bool
+#0839fa2c2976  fn   json_value        : (List[Str], Int, Int) -> Result[(Json, Int), (Str, Int)]
+#4494d992d41e  fn   json_digits       : (List[Str], Int) -> Int
+#d5bbd145b127  fn   json_number       : (List[Str], Int) -> Result[(Json, Int), (Str, Int)]
+#660374db6e69  fn   json_hex          : (List[Str], Int) -> Option[Int]
+#897d81bec5e3  fn   json_string       : (List[Str], Int) -> Result[(Str, Int), (Str, Int)]
+#4a1babca612a  fn   json_array        : (List[Str], Int, Int) -> Result[(Json, Int), (Str, Int)]
+#2d4d74c38178  fn   json_object       : (List[Str], Int, Int) -> Result[(Json, Int), (Str, Int)]
+#81cfc451cc83  fn   json_quote        : (Str) -> Str
+#40e48570a753  fn   json_number_text  : (Float) -> Str
+#8fb37a7b68a6  fn   json_write        : (Json, Str, Str) -> Str
+#d4c1367894ed  fn   to_json           : (Json) -> Str
+#4de8a14a1694  fn   to_json_pretty    : (Json) -> Str
+#bb095de2eaf1  fn   json_get          : (Json, Str) -> Option[Json]
+#691ce61d0bad  fn   json_at           : (Json, Int) -> Option[Json]
+#a90027214448  fn   json_str          : (Json) -> Option[Str]
+#4d91e8375f82  fn   json_num          : (Json) -> Option[Float]
+#d0321f76a258  fn   json_int          : (Json) -> Option[Int]
+#b83eb9d86de3  fn   json_bool         : (Json) -> Option[Bool]
+#23017f7d8c92  fn   json_list         : (Json) -> Option[List[Json]]

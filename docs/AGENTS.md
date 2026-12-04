@@ -78,6 +78,9 @@ An error:
 | `task-authority` | a task (`spawn`, an `async fn` call) given a Sys, a Dir, Python or a function value | needs a decision (pass `net(sys)` or data) |
 | `task-moved` | a connection or line reader used after it moved into a task, or taken by tasks in a loop | needs a decision |
 | `async-as-value` | an `async fn` used as a value instead of called | needs a decision |
+| `yield-outside-generator` | `yield` in a function that isn't a generator | needs a decision (declare `yields T`) |
+| `generator-returns` | `return` with a value in a generator | needs a decision |
+| `limit` | a `--max-*` resource limit was reached (runtime) | needs a decision |
 | `index-out-of-bounds`, `overflow`, `missing-key`, `todo`, `permission`, `no-main` | runtime | needs a decision |
 | `syntax`, `error`, `runtime` | everything else | needs a decision |
 | `var-never-reassigned` (warning, `trine lint`) | a `var` nobody assigns | certain: `let` |

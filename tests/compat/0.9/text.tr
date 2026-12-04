@@ -1,0 +1,32 @@
+# Text basics: parsing numbers, trimming, prefixes, fixed-decimal formatting.
+# Parsing returns an Option: bad input is a value to handle, not a crash.
+
+type Row = Row(name: Str, qty: Int, price: Float)
+
+fn parse_row(line):
+  let f = split(line, ",")
+  if len(f) != 3:
+    None
+  else:
+    match parse_int(trim(f[1])):
+      None => None
+      Some(q) =>
+        match parse_float(trim(f[2])):
+          None => None
+          Some(p) => Some(Row(trim(f[0]), q, p))
+
+fn main():
+  let text = "# inventory\napple, 3, 0.5\npear,10,0.25\nbad line\nplum, x, 1.0\nfig , 2 , 1.125"
+  var total = 0.0
+  var skipped = 0
+  for line in split(text, "\n"):
+    if not starts_with(line, "#"):
+      match parse_row(line):
+        Some(r) =>
+          let cost = float(r.qty) * r.price
+          total = total + cost
+          print(r.name + ": " + str(r.qty) + " x " + format_float(r.price, 2) + " = " + format_float(cost, 2))
+        None =>
+          skipped = skipped + 1
+  print("total " + format_float(total, 2) + ", skipped " + str(skipped))
+  print(ends_with("report.csv", ".csv"))

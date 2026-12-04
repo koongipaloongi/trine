@@ -1,0 +1,4 @@
+#166fdf3e70c8  fn   capitalize     : (Str) -> Str
+#a91bc1b30535  fn   is_palindrome  : (Str) -> Bool
+#7bd94601a761  fn   main           : () -> Unit
+#b8ce5619da77  fn   enumerate      : (a) -> List[(Int, b)] where a: Iter[b]

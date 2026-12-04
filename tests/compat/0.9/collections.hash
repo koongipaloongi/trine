@@ -1,0 +1,9 @@
+#0edc0eacac8c  type Color          
+#d45188d1dcf2  fn   describe@Map   
+#8477419bd502  fn   describe@Int   
+#5e34337b31ee  fn   describe@Color 
+#59396c30815b  fn   word_counts      : (Str) -> Map[Str, Int]
+#af35b5aca4de  fn   most_common      : (Map[Str, Int]) -> Str
+#eb3c03af6dc6  fn   graph_reachable  : (Map[a, b], a) -> Set[a] where a: Key, b: Iter[a]
+#a1e3a91ac6d3  fn   main             : () -> Unit
+#9b9e135188d9  fn   describe       

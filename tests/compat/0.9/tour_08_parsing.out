@@ -1,0 +1,4 @@
+10, 2 -> 5
+7,0 -> error: division by zero
+x,1 -> error: can't read 'x,1'
+9 -> error: can't read '9'

@@ -1,0 +1,6 @@
+n      = 6
+mean   = 3.300
+median = 3.200
+stddev = 1.287
+range  = 1.2 .. 5.0
+circle of radius 2: 12.5664

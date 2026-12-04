@@ -1,0 +1,41 @@
+# Generic functions with zero annotations: map/filter/fold are inferred polymorphic
+# and used at several different types in main.
+
+fn map(xs, f):
+  var out = []
+  for x in xs:
+    out = push(out, f(x))
+  out
+
+fn filter(xs, keep):
+  var out = []
+  for x in xs:
+    if keep(x):
+      out = push(out, x)
+  out
+
+fn fold(xs, init, f):
+  var acc = init
+  for x in xs:
+    acc = f(acc, x)
+  acc
+
+fn compose(f, g):
+  fn(x) => g(f(x))
+
+fn main():
+  let nums = range(1, 11)
+  let squares = map(nums, fn(x) => x * x)
+  print(squares)
+  let evens = filter(squares, fn(x) => x % 2 == 0)
+  print(evens)
+  print(fold(evens, 0, fn(a, b) => a + b))
+
+  let words = ["value", "semantics", "are", "easy"]
+  print(map(words, fn(w) => len(w)))
+  print(fold(words, "", fn(a, w) => a + w[0]))
+
+  let offset = 100
+  let shift_then_double = compose(fn(x) => x + offset, fn(x) => x * 2)
+  print(shift_then_double(5))
+  print(map([1.5, 2.5], fn(x) => x * 2.0))

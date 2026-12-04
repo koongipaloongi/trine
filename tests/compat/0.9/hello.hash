@@ -1,0 +1,3 @@
+#12b898d2883d  fn   fib    : (Int) -> Int
+#dc94ad47ff31  fn   greet  : (Str) -> Str
+#bcae5372d7ec  fn   main   : () -> Unit

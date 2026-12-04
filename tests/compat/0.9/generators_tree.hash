@@ -1,0 +1,7 @@
+#f1c7257166d5  type Tree       
+#ab82a380fa5e  fn   insert       : (Tree, Int) -> Tree
+#cbbb3a147e4b  fn   walk         : (Tree) -> Gen[Int]
+#ccf1600758bc  fn   first_above  : (Tree, Int) -> Option[Int]
+#febdd22658b6  fn   pairs        : (Tree) -> Gen[Int]
+#07531660ac5c  fn   bad          : (Int) -> Gen[Int]
+#265d02df89a6  fn   main         : () -> Unit

@@ -1,0 +1,4 @@
+arguments: []
+no permission to read $HOME (run with --allow-env=HOME)
+no permission for 'examples' (run with --allow-read=examples or --allow-write=examples)
+7

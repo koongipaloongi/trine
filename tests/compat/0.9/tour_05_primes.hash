@@ -1,0 +1,2 @@
+#f6e2aeb9c70c  fn   is_prime  : (Int) -> Bool
+#127f184d93b9  fn   main      : () -> Unit

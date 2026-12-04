@@ -1,0 +1,24 @@
+# Written against Trine 0.9: `test`, `await`, `async` and `unsafe` as ordinary names, next to
+# the constructs they start. Edition 0.9 (no trine.toml) keeps reading it this way.
+
+type Check = Check(test: Str, passed: Bool)
+
+fn test(name: Str, ok: Bool) -> Check:
+  Check(test: name, passed: ok)
+
+async fn double(x: Int) -> Int:
+  x * 2
+
+fn report(unsafe: Int, async: Int) -> Str:
+  f"{unsafe} unsafe, {async} async"
+
+fn main():
+  let await = 21
+  let t = double(await)
+  let checks = [test("adds", 1 + 1 == 2), test("waits", await t == 42)]
+  for c in checks:
+    print(f"{c.test}: {c.passed}")
+  print(report(1, 2))
+
+test "a test block next to a function named test":
+  assert(test("x", true).passed)

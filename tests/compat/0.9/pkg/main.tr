@@ -1,0 +1,5 @@
+import "util.tr"
+
+fn main():
+  print(util.test(4))
+  print(util.unsafe_sum([1, 2, 3]))

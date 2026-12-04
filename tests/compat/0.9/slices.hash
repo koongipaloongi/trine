@@ -1,0 +1,4 @@
+#7b31ac3e2753  fn   title_case  : (Str) -> Str
+#66503f65e83f  fn   chunks      : (a, Int) -> List[a] where a: Seq, a: Sized
+#56282d74d34f  fn   between     : (Str, Str, Str) -> Option[Str]
+#5cdb38e994f3  fn   main        : () -> Unit

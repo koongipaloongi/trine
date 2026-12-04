@@ -1,0 +1,10 @@
+#b14b0f161f0a  fn   upto            : (Int) -> Gen[Int]
+#d7584f1cff02  fn   words           : (Str) -> Gen[Str]
+#7444ac3fa25e  fn   squares         : (Gen[Int]) -> Gen[Int]
+#1914bc5ebc05  fn   twice           : (Gen[Int]) -> Gen[Int]
+#dc9141531070  fn   find_word       : (Str, Str) -> Str
+#e516c365f9bd  fn   count           : (Gen[Str]) -> Map[Str, Int]
+#f62550149402  fn   total           : (Gen[Int]) -> Int
+#3dbbe840a6c1  fn   fib             : () -> Gen[Int]
+#c1321687f4ca  fn   first_fib_over  : (Int) -> Int
+#da3fc875f2bf  fn   main            : () -> Unit

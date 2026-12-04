@@ -76,9 +76,9 @@ fn content_key(src: &str) -> u64 {
 
 /// lex and parse `src` as module `k` (its lines offset by k * LINE_BASE), through the cache when
 /// incremental
-fn parse_file(src: &str, k: u32) -> Result<RawFile, Error> {
+fn parse_file(src: &str, k: u32, edition: &str) -> Result<RawFile, Error> {
     let inc = INCREMENTAL.load(std::sync::atomic::Ordering::Relaxed);
-    let key = (content_key(src), k);
+    let key = (content_key(src) ^ content_key(edition), k);
     if inc {
         if let Some((r, sizes)) = PARSED.with(|p| p.borrow().get(&key).cloned()) {
             for n in sizes {
@@ -93,6 +93,8 @@ fn parse_file(src: &str, k: u32) -> Result<RawFile, Error> {
             t.span.line += k * LINE_BASE;
         }
     }
+    // M9: the file's edition decides how it is read
+    crate::editions::check(&toks, edition)?;
     if !inc {
         return crate::parser::parse_raw(toks);
     }
@@ -197,7 +199,8 @@ pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
         let dir = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         *ROOT.lock().unwrap() = Some(crate::packages::find_manifest(dir).map(|m| m.parent().unwrap().to_path_buf()).unwrap_or_else(|| dir.to_path_buf()));
     }
-    let raw = parse_file(&src, 0).map_err(|e| e.render(path, &src))?;
+    let edition = crate::editions::edition_of(Path::new(path))?;
+    let raw = parse_file(&src, 0, &edition).map_err(|e| e.render(path, &src))?;
     if raw.imports.is_empty() {
         let consts: HashSet<String> = raw.consts.iter().cloned().collect();
         let mut prog = raw.prog;
@@ -290,7 +293,8 @@ impl Loader {
             }
             LoadErr::Diag(e)
         };
-        let raw: RawFile = parse_file(&src, k).map_err(render_here)?;
+        let edition = crate::editions::edition_of(file).map_err(LoadErr::Msg)?;
+        let raw: RawFile = parse_file(&src, k, &edition).map_err(render_here)?;
         self.stack.push(key.clone());
         let base = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let aliases = self.imports(&raw.imports, &base)?;

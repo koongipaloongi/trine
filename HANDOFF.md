@@ -50,7 +50,9 @@ narrower integer storage (27b).
 7. **M8 Interop (done 2026-12-02):** `extern "lib" fn` with `Str`, byte lists and `var`
    parameters (guarded buffers), `unsafe:` blocks for pointer-passing calls, Python objects by
    handle (`py_start` + library `python.tr`); zlib and pandas examples (docs/FFI.md, PYTHON.md).
-8. **M9 Stability:** spec freeze, compatibility policy + editions, migrations via semdiff (39b).
+8. **M9 Stability (done 2026-12-04):** SPEC.md frozen as 1.0; editions 0.9 (default) and 1.0
+   (reserves async/await/test/unsafe); `trine migrate` with a hash proof; docs/CLI.md,
+   docs/COMPATIBILITY.md; `tests/compat/0.9/` frozen corpus.
 9. **M10 Release:** capability-model security review, tutorial/tour/gallery, repo basics
    (history, LICENSE, CONTRIBUTING), 1.0 notes + tag.
 

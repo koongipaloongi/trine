@@ -1,0 +1,20 @@
+fn parse_pair(s: Str) -> Option[(Int, Int)]:
+  let parts = split(s, ",")
+  if len(parts) != 2: return None
+  let a = parse_int(trim(parts[0]))?
+  let b = parse_int(trim(parts[1]))?
+  Some((a, b))
+
+fn safe_div(a: Int, b: Int) -> Result[Int, Str]:
+  if b == 0: Err("division by zero") else: Ok(a / b)
+
+fn ratio(s: Str) -> Result[Int, Str]:
+  match parse_pair(s):
+    Some((a, b)) => safe_div(a, b)
+    None => Err(f"can't read '{s}'")
+
+fn main():
+  for s in ["10, 2", "7,0", "x,1", "9"]:
+    match ratio(s):
+      Ok(v) => print(f"{s} -> {v}")
+      Err(e) => print(f"{s} -> error: {e}")

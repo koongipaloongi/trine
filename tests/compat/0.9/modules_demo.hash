@@ -1,0 +1,12 @@
+#c596de1310da  type geometry.Shape                  
+#716348ef0e31  fn   geometry.describe@geometry.Shape
+#b32baa4b196a  fn   geometry.square                   : (a) -> a where a: Num
+#ec3e4f34e94d  fn   geometry.area                     : (geometry.Shape) -> Float
+#6d93c61c9bab  fn   geometry.total                    : (a) -> Float where a: Iter[geometry.Shape]
+#9f7d4b76a09e  fn   stats.mean                        : (a) -> Float where a: Iter[Float], a: Sized
+#055a10f2d59a  fn   stats.largest_area                : (a) -> Float where a: Iter[geometry.Shape]
+#8411c129bb9a  fn   stats.unit_square                 : () -> geometry.Shape
+#401ed558418d  fn   geometry.describe@Int           
+#8184f0b5e8ea  fn   label                             : (geometry.Shape) -> Str
+#41c53fa4eaa9  fn   main                              : () -> Unit
+#78653d7f5cbb  fn   geometry.describe               

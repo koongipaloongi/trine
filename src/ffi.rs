@@ -293,7 +293,7 @@ pub fn c_type(l: u8) -> &'static str {
 pub enum Arg {
     N(Num),
     /// a C string (copied, NUL-terminated)
-    Str(CString),
+    Str(std::ffi::CString),
     /// bytes the function reads
     Bytes(Vec<u8>),
     /// bytes the function writes (given back after the call)

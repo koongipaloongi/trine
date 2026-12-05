@@ -1,0 +1,28 @@
+# wordcount: the most frequent words of a file.
+#
+#   trine run main.tr --allow-read=. -- sample.txt
+
+import "counting.tr"
+
+fn report(d: Dir, file: Str) -> Result[Unit, Str]:
+  let text = read_file(d, file)?
+  let ws = counting.words(text)
+  print(f"{file}: {len(ws)} words, {len(counting.tally(ws))} different")
+  for c in counting.top(counting.tally(ws), 5):
+    print(f"{c.n:>4}  {c.word}")
+  Ok(())
+
+fn main(sys):
+  let files = args(sys)
+  if len(files) == 0:
+    eprint("usage: wordcount FILE...")
+    exit(2)
+  match dir(sys, "."):
+    Err(e) =>
+      eprint(e)
+      exit(1)
+    Ok(d) =>
+      for f in files:
+        match report(d, f):
+          Ok(_) => print("")
+          Err(e) => eprint(f"{f}: {e}")

@@ -1,4 +1,4 @@
-# Trine security model (roadmap S5)
+# Trine security model (S5; reviewed for 1.0, M10)
 
 What Trine promises about running a program, what backs each promise, and what it doesn't
 promise. The intended reader runs code they didn't write: a dependency, a script from the
@@ -9,7 +9,7 @@ internet, or a program an AI agent produced.
 | party | trusted? |
 |---|---|
 | the person running `trine` | yes: they choose the grants |
-| the Trine program being run (and anything it imports, once modules exist) | **no** |
+| the Trine program being run, its modules and its packages | **no** |
 | the input the program reads | no |
 | the machine: OS, C compiler, the `trine` binary itself, the project folder | yes |
 
@@ -60,13 +60,27 @@ A program can touch files, the environment, standard input and its arguments onl
   Capabilities can't implement traits, be compared, hashed or stored as map keys, so generic
   code can't smuggle one through a type variable.
 
-There is **no** network access, process spawning, clock or randomness in the language at all
-yet (they will arrive as capabilities, #47).
+The rest of the outside world arrived (M2-M8) as more capabilities and grants, each refused
+without its flag:
+
+| reach | needs | notes |
+|---|---|---|
+| clock, seeds | `Sys` (`now`, `seed`) | no grant; deterministic replay records them |
+| other programs | `--allow-run` | `run`, `run_input`: any program on the PATH, so this grant is **everything** the user can do |
+| network | `--allow-net[=HOSTS]` | `http`, `tcp_connect` (through `Sys` or a `Net`) only to the hosts named; redirects aren't followed (the status and `location` say where) |
+| Python | `--allow-python` | `python(dir, file)`, `py_start(sys)`: **Python has the user's full authority**; the grant trusts whatever Python code runs |
+| C | `--allow-c` (pure math excepted) | `extern fn`: **C has full authority** and can break memory safety; calls passing pointers must sit in `unsafe:` blocks (FFI.md), so they are few and visible, and buffers are guard-checked |
+
+`trine caps` marks every function that reaches Python or C as UNCHECKED: what it can do isn't
+bounded by its type.
 
 ### 3. Deterministic programs
 
-Without input, a Trine program's output is a function of its source: no clock, no randomness,
-no hash-order iteration (maps and sets keep insertion order), no data races (no threads). This
+Without input, a Trine program's output is a function of its source: no clock or randomness
+without `Sys`, no hash-order iteration (maps and sets keep insertion order), and no data races:
+tasks (`spawn`, `async fn`) share only immutable values and hold no capability but a `Net` or
+a connection they own (the isolation checker, PARALLEL.md), and their output and errors come in
+program order. This
 is what lets `trine run` replay a program natively mid-run, and it makes agent-written programs
 reproducible.
 
@@ -91,7 +105,10 @@ Each limit ends the run with a runtime error naming the flag (`step limit reache
 Deeply nested or enormous programs fail fast with an error (S2: nesting ≤ 256, operator
 chains ≤ 10,000), the type checker has no known super-linear blowups on them, and the lexer,
 parser, checker and VM are fuzzed for panics and hangs (S3). Generated C escapes every string
-byte in octal, so no Trine string can inject C code.
+byte in octal, so no Trine string can inject C code. Constants are computed at compile time
+with a budget (10 million steps, about a second): a constant written to loop forever is a
+compile error, not a hung compiler or editor (found in the 1.0 review). Checking a program
+never runs it otherwise: no build scripts, no macros, no code from packages at compile time.
 
 ## Not guaranteed (today)
 
@@ -100,7 +117,10 @@ byte in octal, so no Trine string can inject C code.
 | **Limits are opt-in** | without flags, an infinite loop runs forever and an allocation loop runs until the OS stops it | pass the limits below when running code you don't trust |
 | **`--max-mem` is native-only and approximate** | it caps the process's address space (Linux); the interpreter can't cap its own memory, so `--interp`/`--vm` refuse the flag and plain `trine run` compiles first | an allocator-level cap if needed |
 | **Standard output is ungated** | any program can print | intended: output is how programs answer; `--max-output` caps its size |
-| **Resolve-then-open race** | a *different* process that can modify a granted directory tree can swap a directory for a link between Trine's path check and the open, redirecting one operation | use `openat2(RESOLVE_BENEATH)` on Linux; Trine programs themselves can't race (no concurrency) |
+| **Resolve-then-open race** | a *different* process that can modify a granted directory tree can swap a directory for a link between Trine's path check and the open, redirecting one operation | use `openat2(RESOLVE_BENEATH)` on Linux; Trine programs themselves can't race (tasks can't hold a `Dir`) |
+| **Type-checker blowup on purpose** | Hindley-Milner types can grow exponentially in contrived programs (`let b = (a, a)` repeated); checking such a file is slow or runs out of memory | as in every ML-family language; run `trine check` on untrusted code with OS limits |
+| **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`) | use `--locked` for projects you don't trust, so nothing new is fetched |
+| **The shared build cache** | native builds are reused across projects from `$TRINE_HOME/build`, keyed by the C source and compiler; anyone who can write there can replace an executable | same trust as your home directory; `TRINE_NO_BUILD_CACHE=1` |
 | **Side channels** | timing and memory use reveal information about secrets | out of scope |
 | **The C compiler** | native builds trust the system `cc` | out of scope (same as any compiled language) |
 | **Proofs for native code** | memory safety of generated C rests on fuzzing and sanitizers, not on a proof | the verifier's facts are re-checked in debug builds; a verified backend is far off |
@@ -111,7 +131,29 @@ byte in octal, so no Trine string can inject C code.
 compiler, and runs a cached executable without recompiling. Anyone who can write to `.trine/`
 can replace that executable; that's the same trust as the project folder itself (an attacker
 who can write there can also edit the source). The cache never crosses projects, and
-`TRINE_NO_CACHE=1` disables it.
+`TRINE_NO_CACHE=1` disables it. Since M3, native builds are also kept in a cache shared by
+every project of the same user (`$TRINE_HOME/build`, PACKAGES.md), with the same trust.
+
+## The 1.0 review (M10)
+
+For 1.0 every boundary was walked again with the attacks below; each is a case in the test
+`sandbox_escapes_are_refused` (interpreter and native code) unless named otherwise.
+
+| boundary | tried | result |
+|---|---|---|
+| a granted directory | `../secret`, an absolute path, a symlink to a file outside, a symlinked directory leading outside | refused (`outside the directory`); nothing read |
+| read-only grants | writing into a directory granted with `--allow-read` | refused; the file unchanged |
+| ungranted directories, environment, programs, Python | `dir(sys, ".")`, `env`, `run`, `py_start` without their flags | refused with the flag to pass |
+| network hosts | `http` and `tcp_connect` (through `net(sys)`) to a host not granted | refused before connecting |
+| forging authority | calling a capability builtin with something that isn't a capability | a type error (`expected Sys`) |
+| tasks | a task capturing `sys` | a type error (the isolation checker) |
+| C | a pointer-passing extern outside `unsafe:`; any C call without `--allow-c` | a type error; a runtime refusal |
+| the compiler | a constant that never finishes | **was a hang**; now a compile error within a second |
+| packages | a git dependency whose files don't match `trine.lock` | refused (`two_package_project_builds_reproducibly_from_a_clean_checkout`) |
+| buffers given to C | a C function writing past the end | a runtime error, every engine (`zlib_through_c_strings_buffers_and_unsafe_blocks`) |
+
+Not yet done: a reading of this model and its code by someone other than its authors. Until
+that happens, the claims above are tested, not independently audited.
 
 ## Running untrusted code: a checklist
 

@@ -1,0 +1,5 @@
+[package]
+name = "wordcount"
+edition = "1.0"
+
+[dependencies]

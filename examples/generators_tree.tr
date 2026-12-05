@@ -1,3 +1,5 @@
+# A recursive generator: walking a binary tree in order, without building a list.
+
 type Tree =
   | Leaf
   | Node(l: Tree, v: Int, r: Tree)
@@ -32,9 +34,6 @@ fn pairs(t: Tree) yields Int:
     for b in walk(t):
       if a < b:
         yield a * 100 + b
-
-fn bad(n: Int) yields Int:
-  yield 10 / n
 
 fn main():
   var t = Leaf

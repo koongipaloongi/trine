@@ -1,3 +1,5 @@
+# Generators: a function that `yields` values one at a time, consumed by a `for` loop as they come.
+
 fn evens(n: Int) yields Int:
   for i in range(n):
     if i % 2 == 0:

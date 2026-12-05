@@ -121,6 +121,17 @@ thread_local! {
     /// steps (calls + loop iterations) taken, for `--max-steps` (S4)
     static STEPS: Cell<u64> = const { Cell::new(0) };
     static STARTED: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    /// computing constants at compile time (M10): the steps left, counted 4096 at a time
+    static CONST_BUDGET: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Steps a constant may take to compute at compile time: compiling (and the editor) must finish
+/// on any program, including one written to hang it
+pub const CONST_STEPS: u64 = 10_000_000;
+
+/// Start (Some) or end (None) a compile-time computation's budget
+pub fn const_budget(on: bool) {
+    CONST_BUDGET.with(|c| c.set(on.then_some(CONST_STEPS)));
 }
 
 /// One step: a call of a Trine function or one loop iteration (S4 resource limits; also the
@@ -144,6 +155,12 @@ pub fn tick(span: Span) -> Result<(), Ctrl> {
         }
     }
     if n & 4095 == 0 {
+        if let Some(left) = CONST_BUDGET.with(|c| c.get()) {
+            if left < 4096 {
+                return Err(Ctrl::Err(Error::new(span, format!("it takes more than {} steps: a constant must be quick to compute (it is computed every time the program is compiled)", CONST_STEPS)).kind("runtime error")));
+            }
+            CONST_BUDGET.with(|c| c.set(Some(left - 4096)));
+        }
         if let Some(t) = g.max_time {
             let start = STARTED.with(|c| c.get().unwrap_or_else(|| {
                 let now = std::time::Instant::now();

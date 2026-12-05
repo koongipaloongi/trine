@@ -17,7 +17,8 @@ tools/release_check.sh            # stops at the first failure
    disagreements, ownership or verifier bugs.
 5. `python3 tools/bench.py`: no confirmed slowdown against `bench/baseline.json`.
 6. Every `examples/*.tr` is formatted (`trine fmt --check`) and lint-clean (`trine lint --strict`).
-7. `python3 tools/site.py`: the docs site builds with no dead internal links.
+7. `python3 tools/site.py`: the docs site builds with no dead internal links;
+   `python3 tools/gallery.py --check`: the example gallery is current.
 
 ## By hand
 
@@ -27,7 +28,7 @@ tools/release_check.sh            # stops at the first failure
    anything newly surprising).
 10. docs/SPEC.md covers every new syntax and rule (the test only checks names).
 11. SECURITY.md: any new authority (grant, capability, extern) is described, with what it
-    lets a program do.
-12. Version: bump `Cargo.toml`, tag `vX.Y.Z`, write release notes from the log rows since the
-    previous tag (what changed for users first, internals after).
+    lets a program do, and each way it could be escaped is a case in `sandbox_escapes_are_refused`.
+12. Version: bump `Cargo.toml`, tag `vX.Y.Z`, write the release notes in CHANGELOG.md from the
+    log rows since the previous tag (what changed for users first, internals after).
 13. The tarball contains no build output (`target/`, `.trine/`, `site/`).

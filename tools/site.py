@@ -20,7 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ORDER = [
     ("README.md", "Overview"), ("docs/CARD.md", "Language card"), ("docs/SPEC.md", "Specification"),
     ("docs/CLI.md", "The trine command"), ("docs/COMPATIBILITY.md", "Compatibility"), ("docs/TESTING.md", "Tests"),
-    ("docs/PACKAGES.md", "Packages"),
+    ("docs/PACKAGES.md", "Packages"), ("docs/TUTORIAL.md", "Tutorial"), ("docs/TOUR.md", "Tour"),
+    ("docs/GALLERY.md", "Gallery"), ("CHANGELOG.md", "Changelog"), ("CONTRIBUTING.md", "Contributing"),
     ("docs/AGENTS.md", "For AI agents"), ("docs/RUN.md", "Running programs"), ("docs/EDITOR.md", "Editor support"),
     ("docs/CAPABILITIES.md", "Capabilities"), ("docs/SECURITY.md", "Security"), ("docs/MODULES.md", "Modules"),
     ("docs/RECORDS.md", "Records"), ("docs/TRAITS.md", "Traits"), ("docs/GENERICS.md", "Generics"),

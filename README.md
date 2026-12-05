@@ -1,6 +1,13 @@
-# Trine v0
+# Trine 1.0
 
 > Easy by default, safe by proof, fast by schedule. See [CHARTER.md](CHARTER.md).
+
+**New here?** The [tutorial](docs/TUTORIAL.md) builds a small program from nothing to a native
+binary in half an hour; the [tour](docs/TOUR.md) shows one feature per program; the
+[gallery](docs/GALLERY.md) lists every example. The [language card](docs/CARD.md) is the whole
+language on one page, and the [specification](docs/SPEC.md) (frozen at 1.0) decides the details.
+What Trine 1.0 promises to keep working: [COMPATIBILITY.md](docs/COMPATIBILITY.md). What's new:
+[CHANGELOG.md](CHANGELOG.md).
 
 Python-like syntax, full type inference, mutable value semantics, exhaustive matching, checked
 arithmetic, a content-addressed store, Perceus reference counting with borrowing and in-place reuse,
@@ -154,10 +161,13 @@ changed   average  e4fa534f09a1 -> 7293f6969514     # dependents re-hash automat
 changed   main     a748dc9cdf0c -> d13304909b3a
 ```
 
-## Next milestones (from the roadmap)
+## After Trine 1.0
 
-1. **REPL** using the existing `eval_expr` / `parse_expr_only` hooks, with types shown per line.
-2. ~~Ownership IR + refcount elision (bet 1)~~ done (docs/BET1.md). ~~Drop-reuse / FBIP~~ done (docs/FBIP.md). Full plan: ROADMAP.md.
-3. **Refinement prototype**: Z3-backed proofs of `0 <= i < len(xs)` to erase bounds checks (bet 2).
-4. **Generics on user types** (`Option[a]`, `Result[a, e]`) and `?` error propagation.
-5. **Cranelift backend**, then benchmarks against C and Rust, published whatever they show.
+ROADMAP.md lists what comes next and HANDOFF.md where things stand. Contributions:
+[CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [docs/SECURITY.md](docs/SECURITY.md).
+
+## License
+
+Trine is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option. Unless you say otherwise, any contribution you
+submit for inclusion in Trine is licensed the same way, without additional terms.

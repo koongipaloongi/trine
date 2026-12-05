@@ -1,3 +1,5 @@
+# Small values without allocation: Ints, Bools and nullary constructors are immediates, and Option of them is cheap.
+
 type Box = Box(v: Int)
 
 fn find(xs, k):

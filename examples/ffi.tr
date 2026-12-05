@@ -1,3 +1,5 @@
+# C math from Trine: `extern fn` declares a libm function on numbers (no permission needed for pure math).
+
 extern fn hypot(x: Float, y: Float) -> Float
 extern fn cbrt(x: Float) -> Float
 extern fn labs(n: Int) -> Int

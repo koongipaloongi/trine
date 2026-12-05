@@ -29,7 +29,8 @@ for f in examples/*.tr; do
 done
 echo "ok"
 
-step "7. docs site"
+step "7. docs site and gallery"
 python3 tools/site.py "${TMPDIR:-/tmp}/trine-site"
+python3 tools/gallery.py --check
 
 printf '\nautomated checks passed; now the by-hand items in docs/RELEASE.md\n'

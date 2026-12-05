@@ -141,7 +141,9 @@ pub fn fold(prog: &mut Program, consts: &HashSet<String>) -> Result<(), Error> {
         }
         let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var(f.name.clone()), span: f.span }), vec![]), span: f.span };
         crate::interp::capture_output(true);
+        crate::interp::const_budget(true);
         let r = it.eval_expr(&call);
+        crate::interp::const_budget(false);
         let printed = crate::interp::take_output();
         crate::interp::capture_output(false);
         let v = r.map_err(|e| Error::new(e.span, format!("while computing `{}` at compile time: {}", f.name, e.msg)))?;

@@ -1,0 +1,36 @@
+# Counting words: pure functions, so they need no permissions and are easy to test.
+
+pub type Count = Count(word: Str, n: Int)
+
+# the words of a text, lower case, without punctuation
+pub fn words(text: Str) -> List[Str]:
+  let cleaned = join([if is_letter(c): lower(c) else: " " for c in text], "")
+  [w for w in split(cleaned, " ") if w != ""]
+
+fn is_letter(c: Str) -> Bool:
+  let k = ord(lower(c))
+  (k >= ord("a") and k <= ord("z")) or c == "'"
+
+# how many times each word appears
+pub fn tally(ws: List[Str]) -> Map[Str, Int]:
+  var counts = {}
+  for w in ws:
+    counts[w] = (get(counts, w) ?? 0) + 1
+  counts
+
+# the n most frequent words, the most frequent first (ties alphabetically)
+pub fn top(counts: Map[Str, Int], n: Int) -> List[Count]:
+  let all = sort_by([Count(word: w, n: counts[w]) for w in keys(counts)], fn(c) => (-c.n, c.word))
+  all[:min(n, len(all))]
+
+test "words are lower case, without punctuation":
+  assert_eq(words("Hello, hello world!"), ["hello", "hello", "world"])
+
+test "tally counts each word":
+  let t = tally(["a", "b", "a"])
+  assert_eq(t["a"], 2)
+  assert_eq(t["b"], 1)
+
+test "top orders by count, then by word":
+  let t = tally(words("b a b c a b"))
+  assert_eq([c.word for c in top(t, 2)], ["b", "a"])

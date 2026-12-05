@@ -42,6 +42,14 @@ A breaking change to how source is read can only come with a new **edition** (SP
 | `0.9` | (the language before 1.0) | |
 | `1.0` | `async`, `await`, `test`, `unsafe` are reserved words | renames those names (`test` → `test_`) |
 
+## Versions
+
+The compiler follows semantic versioning from 1.0.0: a minor release (1.1, 1.2) adds and never
+breaks a program that works; a patch release (1.0.1) fixes bugs. A 2.0 isn't planned: breaking
+changes to how source is read come as editions instead, which every 1.x compiler keeps
+compiling. `trine version` prints the compiler's version, the language version and the
+editions it knows. Release notes: CHANGELOG.md.
+
 ## Deprecation
 
 Something that will go away in a new edition first gets a `trine lint` warning, for at least one

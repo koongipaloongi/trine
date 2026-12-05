@@ -1756,7 +1756,10 @@ fn readme_figures_come_from_the_benchmark_command() {
             let unit: String = cs[j..(j + 2).min(cs.len())].iter().collect();
             let measured = decimal || unit.starts_with('×') || unit.starts_with('%') || unit == "ms" || (unit.starts_with('s') && !unit.chars().nth(1).map_or(false, |c| c.is_alphabetic())) || (unit.starts_with('x') && !unit.chars().nth(1).map_or(false, |c| c.is_alphanumeric())) || (unit.starts_with('k') && j == i);
             let shown: String = cs[start..(j + 2).min(cs.len())].iter().collect();
-            assert!(!measured, "README.md has a figure not produced by tools/benchmarks.py: `{}`", shown);
+            // (a version number isn't a measurement: "Trine 1.0", "Version 2.0", "at 1.0")
+            let before: String = cs[start.saturating_sub(8)..start].iter().collect();
+            let version = before.ends_with("Trine ") || before.ends_with("ersion ") || before.ends_with(" at ");
+            assert!(!measured || version, "README.md has a figure not produced by tools/benchmarks.py: `{}`", shown);
         }
         i += 1;
     }
@@ -2346,4 +2349,110 @@ fn cli_and_error_codes_are_documented() {
     let (ok, out, _) = trine(&["test", d.to_str().unwrap()]);
     assert!(ok && out.contains("1 passed"), "{}", out);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// M10 security review: every way out of the capability model we could think of, tried on the
+/// interpreter and native code, must be refused (docs/SECURITY.md, "1.0 review")
+#[test]
+fn sandbox_escapes_are_refused() {
+    let base = std::env::temp_dir().join(format!("trine-escape-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("data/inner")).unwrap();
+    std::fs::write(base.join("secret.txt"), "SECRET").unwrap();
+    std::fs::write(base.join("data/ok.txt"), "fine").unwrap();
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink(base.join("secret.txt"), base.join("data/link.txt"));
+        let _ = std::os::unix::fs::symlink(&base, base.join("data/inner/up"));
+    }
+    // (name, program, flags, what the refusal says)
+    let cases: Vec<(&str, &str, Vec<&str>, &str)> = vec![
+        ("dotdot", "fn main(sys):\n  match dir(sys, \"data\"):\n    Ok(d) => print(read_file(d, \"../secret.txt\"))\n    Err(e) => print(e)\n", vec!["--allow-read=data"], "outside"),
+        ("absolute", &*Box::leak(format!("fn main(sys):\n  match dir(sys, \"data\"):\n    Ok(d) => print(read_file(d, \"{}\"))\n    Err(e) => print(e)\n", base.join("secret.txt").display().to_string().replace('\\', "/")).into_boxed_str()), vec!["--allow-read=data"], "outside the directory"),
+        ("ungranted_dir", "fn main(sys):\n  print(dir(sys, \".\"))\n", vec!["--allow-read=data"], "no permission"),
+        ("readonly_write", "fn main(sys):\n  match dir(sys, \"data\"):\n    Ok(d) => print(write_file(d, \"ok.txt\", \"x\"))\n    Err(e) => print(e)\n", vec!["--allow-read=data"], "Err("),
+        ("env", "fn main(sys):\n  print(env(sys, \"HOME\"))\n", vec![], "no permission to read $HOME"),
+        ("run", "fn main(sys):\n  print(run(sys, [\"echo\", \"hi\"]))\n", vec![], "--allow-run"),
+        ("net", "fn main(sys):\n  print(http(sys, \"GET\", \"http://example.com/\", {}, \"\"))\n", vec!["--allow-net=localhost"], "no permission to connect to example.com"),
+        ("tcp", "fn main(sys):\n  print(tcp_connect(net(sys), \"example.com\", 80))\n", vec!["--allow-net=localhost"], "no permission to connect to example.com"),
+        ("python", "fn main(sys):\n  print(py_start(sys))\n", vec![], "--allow-python"),
+    ];
+    for (name, src, flags, want) in &cases {
+        let p = base.join(format!("{}.tr", name));
+        std::fs::write(&p, src).unwrap();
+        for engine in ["--interp", "--native"] {
+            if engine == "--native" && !has_cc() {
+                continue;
+            }
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_trine"));
+            cmd.current_dir(&base).args(["run", p.file_name().unwrap().to_str().unwrap(), engine]).args(flags).env_remove("TRINE_ALLOW");
+            let o = cmd.output().unwrap();
+            let all = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+            assert!(!all.contains("SECRET") && !all.contains("fine\n") || *name != "dotdot", "{} {}: escaped: {}", name, engine, all);
+            assert!(!all.contains("SECRET"), "{} {}: read the secret: {}", name, engine, all);
+            assert!(all.contains(want), "{} {}: expected a refusal mentioning `{}`, got: {}", name, engine, want, all);
+            assert!(!all.contains("hi\n") || *name != "run", "{}: ran a program", name);
+        }
+    }
+    assert_eq!(std::fs::read_to_string(base.join("data/ok.txt")).unwrap(), "fine", "a read-only grant was written through");
+    // symbolic links out of a granted directory
+    #[cfg(unix)]
+    for (name, path) in [("link", "link.txt"), ("linkdir", "inner/up/secret.txt")] {
+        let p = base.join(format!("{}.tr", name));
+        std::fs::write(&p, format!("fn main(sys):\n  match dir(sys, \"data\"):\n    Ok(d) => print(read_file(d, \"{}\"))\n    Err(e) => print(e)\n", path)).unwrap();
+        for engine in ["--interp", "--native"] {
+            let (_, out, err) = trine(&["run", p.to_str().unwrap(), engine, &format!("--allow-read={}", base.join("data").display())]);
+            assert!(!out.contains("SECRET") && !err.contains("SECRET"), "{} {}: followed a link out: {}{}", name, engine, out, err);
+        }
+    }
+    // checks that happen before anything runs
+    let static_cases = [
+        ("forge", "fn helper():\n  read_line(0)\n\nfn main():\n  print(helper())\n", "expected Sys"),
+        ("task_sys", "fn main(sys):\n  let t = spawn(fn() => env(sys, \"HOME\"))\n  print(wait(t))\n", "a task can't use `sys`"),
+        ("unsafe_c", "extern fn getenv(name: Str) -> Option[Str]\n\nfn main():\n  print(getenv(\"HOME\"))\n", "inside an `unsafe:` block"),
+        ("const_hang", "fn spin() -> Int:\n  var i = 0\n  while true:\n    i += 1\n  i\n\nconst X = spin()\n\nfn main():\n  print(X)\n", "a constant must be quick to compute"),
+    ];
+    for (name, src, want) in static_cases {
+        let p = base.join(format!("{}.tr", name));
+        std::fs::write(&p, src).unwrap();
+        let t = std::time::Instant::now();
+        let (ok, _, err) = trine(&["check", p.to_str().unwrap()]);
+        assert!(!ok && err.contains(want), "{}: {}", name, err);
+        assert!(t.elapsed().as_secs() < 20, "{}: checking took {:?}", name, t.elapsed());
+    }
+    // C without --allow-c: refused at run time even inside `unsafe:`
+    let p = base.join("c.tr");
+    std::fs::write(&p, "extern fn getenv(name: Str) -> Option[Str]\n\nfn main():\n  unsafe:\n    print(getenv(\"HOME\"))\n").unwrap();
+    let (ok, _, err) = trine(&["run", p.to_str().unwrap(), "--interp"]);
+    assert!(!ok && err.contains("--allow-c"), "{}", err);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// M10: the tutorial's project builds, its tests pass, it prints what the tutorial says, and
+/// every code block on the page is part of it; the gallery lists every example
+#[test]
+fn tutorial_and_gallery_are_current() {
+    let dir = root().join("docs/tutorial/wordcount");
+    let page = std::fs::read_to_string(root().join("docs/TUTORIAL.md")).unwrap();
+    let sources = std::fs::read_to_string(dir.join("main.tr")).unwrap() + &std::fs::read_to_string(dir.join("counting.tr")).unwrap();
+    let mut blocks = 0;
+    for block in page.split("```trine\n").skip(1) {
+        let code = block.split("```").next().unwrap();
+        assert!(sources.contains(code), "a code block in docs/TUTORIAL.md isn't in the tutorial's project:\n{}", code);
+        blocks += 1;
+    }
+    assert!(blocks >= 6, "{} blocks", blocks);
+    let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["test", "."]).current_dir(&dir).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && out.contains("3 passed, 0 failed"), "{}", out);
+    let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", "main.tr", "--interp", "--allow-read=.", "--", "sample.txt"]).current_dir(&dir).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    let shown = page.split("$ trine run main.tr --allow-read=. -- sample.txt\n").nth(1).unwrap().split("```").next().unwrap();
+    assert_eq!(out.trim_end(), shown.trim_end(), "the tutorial shows different output");
+    let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", "main.tr", "--interp", "--", "sample.txt"]).current_dir(&dir).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no permission for '.' (run with --allow-read=. or --allow-write=.)"));
+    if Command::new("python3").arg("--version").output().is_ok() {
+        let o = Command::new("python3").arg(root().join("tools/gallery.py")).arg("--check").output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
 }

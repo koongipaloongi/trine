@@ -1,6 +1,8 @@
 [package]
 name = "trine"
-version = "0.58.0"
+version = "1.0.0"
+license = "MIT OR Apache-2.0"
+description = "Trine: easy by default, safe by proof, fast by schedule"
 edition = "2024"
 
 [dependencies]

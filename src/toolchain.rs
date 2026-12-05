@@ -179,6 +179,28 @@ pub fn compiler() -> Result<Command, String> {
     }
 }
 
+/// Flags that make an executable depend only on its inputs. Linkers for Windows stamp the build
+/// time into every executable unless told not to, so the same program built twice (or from a
+/// clean checkout, PACKAGES.md) would differ: `/Brepro` for the Microsoft-style linker clang
+/// uses by default, `--no-insert-timestamp` for MinGW. Other platforms need nothing.
+pub fn repro_flags() -> &'static [&'static str] {
+    static F: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        if !cfg!(windows) || target().is_some() {
+            return &[];
+        }
+        let Some(t) = find() else { return &[] };
+        let m = Command::new(&t.cc).arg("-dumpmachine").output().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase()).unwrap_or_default();
+        if m.contains("msvc") {
+            &["-Wl,/Brepro", "-mno-incremental-linker-compatible"]
+        } else if m.contains("mingw") || m.contains("windows-gnu") {
+            &["-Wl,--no-insert-timestamp"]
+        } else {
+            &[]
+        }
+    })
+}
+
 /// Link flags for the current target.
 pub fn target_link_flags() -> &'static [&'static str] {
     match target() {

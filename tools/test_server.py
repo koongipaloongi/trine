@@ -77,8 +77,16 @@ class T(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
 
 
+class Web(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind looks up its own name (socket.getfqdn), which can stall for many
+        # seconds on machines with slow reverse DNS (macOS CI runners): skip it
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", self.server_address[1]
+
+
 def main():
-    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    web = Web(("127.0.0.1", 0), H)
     echo = T(("127.0.0.1", 0), Echo)
     for s in (web, echo):
         threading.Thread(target=s.serve_forever, daemon=True).start()

@@ -1631,7 +1631,7 @@ fn m2_tools_and_io_work_everywhere() {
     let ports = tmp.join("ports");
     let mut server = Command::new("python3").arg(root().join("tools/test_server.py")).arg(&ports).spawn().unwrap();
     let mut waited = 0;
-    while !ports.exists() && waited < 100 {
+    while !ports.exists() && waited < 300 {
         std::thread::sleep(std::time::Duration::from_millis(100));
         waited += 1;
     }
@@ -1899,7 +1899,7 @@ fn parallel_fetcher_is_deterministic_and_concurrent() {
     let ports = tmp.join("ports");
     let mut server = Command::new("python3").arg(root().join("tools/test_server.py")).arg(&ports).spawn().unwrap();
     let mut waited = 0;
-    while !ports.exists() && waited < 100 {
+    while !ports.exists() && waited < 300 {
         std::thread::sleep(std::time::Duration::from_millis(100));
         waited += 1;
     }
@@ -2529,7 +2529,7 @@ fn hostile_inputs_are_refused_the_same_everywhere() {
     let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap_or_default());
     let portf = tmp.join("port");
     let mut server = Command::new("python3").arg(root().join("tests/hostile/net/server.py")).arg(&portf).spawn().unwrap();
-    for _ in 0..100 {
+    for _ in 0..300 {
         if portf.exists() {
             break;
         }

@@ -1324,6 +1324,7 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
         cmd.arg(format!("-l{}", l));
     }
     cmd.args(crate::toolchain::target_link_flags());
+    cmd.args(crate::toolchain::repro_flags());
     // 35c: the shared build cache. The same C, runtime, compiler and flags make the same
     // executable, so one built by any project on this machine is reused (keyed by all of them).
     let cache = build_cache_key(&cmd, &c, &dir).filter(|_| PGO.lock().unwrap().is_none() && std::env::var_os("TRINE_NO_BUILD_CACHE").is_none());

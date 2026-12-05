@@ -368,7 +368,7 @@ tcp_close http python py_call` (§3.6; types and messages in docs/CAPABILITIES.m
 `run(sys, [prog, args...])` and `run_input(sys, cmd, input)` give `(status, output, errors)`;
 `http(sys, method, url, headers, body)` gives `(status, headers, body)` with header names in
 lower case. Output: `eprint(x)` prints to standard error; `exit(code)` ends the program with
-status `code` (0 to 255). Randomness: `random random_below` (pure SplitMix64 on a seed).
+status `code` (0 to 255). Randomness: `random random_below` (pure SplitMix64 on a seed; not cryptographically secure).
 Placeholders: `todo(msg)` type-checks as anything and fails when run.
 
 ### 5.1 The library

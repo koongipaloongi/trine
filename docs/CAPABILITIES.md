@@ -91,6 +91,12 @@ stop `trine run` from switching to native code mid-run, like input does). The ge
 is an ordinary function: `s = random(s)`, then `random_below(s, 6) + 1` is a die roll; seed it
 with a constant for reproducible runs, or with `seed(sys)`.
 
+**Not for secrets.** SplitMix64 is fast and well spread but predictable: a few outputs reveal
+the rest. Use it for games, simulations, sampling and tests, never for tokens, passwords, keys
+or anything an attacker shouldn't guess; `seed(sys)` can also fall back to the clock when the
+OS source fails (SECURITY.md). For secrets, ask the OS through a granted program
+(`run(sys, ["openssl", "rand", "-hex", "32"])`) or Python's `secrets` module (PYTHON.md).
+
 Failures are values (`Err`), not crashes: the messages say what to grant
 (`no permission to read $HOME (run with --allow-env=HOME)`).
 

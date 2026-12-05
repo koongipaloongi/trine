@@ -121,9 +121,27 @@ never runs it otherwise: no build scripts, no macros, no code from packages at c
 | **Type-checker blowup on purpose** | Hindley-Milner types can grow exponentially in contrived programs (`let b = (a, a)` repeated); checking such a file is slow or runs out of memory | as in every ML-family language; run `trine check` on untrusted code with OS limits |
 | **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`) | use `--locked` for projects you don't trust, so nothing new is fetched |
 | **The shared build cache** | native builds are reused across projects from `$TRINE_HOME/build`, keyed by the C source and compiler; anyone who can write there can replace an executable | same trust as your home directory; `TRINE_NO_BUILD_CACHE=1` |
+| **No cryptographic randomness** | `random`/`random_below` are SplitMix64: anyone who sees a few outputs can predict the rest. `seed(sys)` reads the OS (`/dev/urandom`, `rand_s` on Windows) but falls back to the clock and process id when that fails, silently; the interpreter on Windows always falls back (it reads `/dev/urandom`) | never use them for tokens, passwords or keys: use `run(sys, ["openssl", "rand", "-hex", "32"])` or Python's `secrets` (PYTHON.md). After 1.0: a `secure_random(sys)` that fails instead of falling back |
 | **Side channels** | timing and memory use reveal information about secrets | out of scope |
 | **The C compiler** | native builds trust the system `cc` | out of scope (same as any compiled language) |
 | **Proofs for native code** | memory safety of generated C rests on fuzzing and sanitizers, not on a proof | the verifier's facts are re-checked in debug builds; a verified backend is far off |
+
+## Cryptography and quantum computers
+
+Trine uses no public-key cryptography, which is the part large quantum computers would break
+(RSA and elliptic curves, through Shor's algorithm). What it does use:
+
+| use | algorithm | quantum view |
+|---|---|---|
+| definition hashes, `trine.lock` content hashes, build cache keys, `trine migrate` proofs | SHA-256 (src/hash.rs, no dependencies) | safe: Grover's algorithm halves preimage strength to about 128 bits, still out of reach; collisions stay harder than that in practice |
+| pinning git dependencies | git commit ids (SHA-1, or SHA-256 in SHA-256 repositories) | SHA-1 is weak today for classical reasons, not quantum ones; Trine also pins a SHA-256 hash of the files, so a forged commit with different files is refused |
+| `https://` in `http` | the system's `curl` | whatever curl's TLS library negotiates; OpenSSL 3.5 and later already use a hybrid post-quantum key exchange (X25519MLKEM768) by default. Trine holds no keys |
+| plain `tcp_connect` | none | unencrypted, as documented |
+
+The one place this will matter is **signed releases**: when prebuilt binaries ship (P8), their
+SHA-256 checksums stay safe, but signatures made today (Sigstore, GitHub attestations, GPG) use
+elliptic curves. The plan is to add post-quantum signatures (ML-DSA, FIPS 204) when the signing
+tools support them, rather than writing our own.
 
 ## The run cache
 

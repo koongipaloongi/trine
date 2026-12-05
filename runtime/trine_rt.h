@@ -1800,6 +1800,11 @@ static int parse_response(const char *raw, int64_t n, int64_t *status, V *header
         for (int64_t i = 0; i + 3 < rn; i++) if (!memcmp(rest + i, "\r\n\r\n", 4)) { end = i; break; }
         if (end < 0) return 0;
         if (!utf8_valid(rest, end)) return 0;
+        /* lines end with \r\n only: a lone \r or \n in the head is not HTTP (as sysio.rs) */
+        for (int64_t i = 0; i < end; i++) {
+            if (rest[i] == '\r' && (i + 1 >= end || rest[i + 1] != '\n')) return 0;
+            if (rest[i] == '\n' && (i == 0 || rest[i - 1] != '\r')) return 0;
+        }
         const char *after = rest + end + 4; int64_t an = rn - end - 4;
         const char *nl = memchr(rest, '\r', end + 1);
         int64_t sl = nl ? nl - rest : end;
@@ -1841,7 +1846,7 @@ static int parse_response(const char *raw, int64_t n, int64_t *status, V *header
                 map_put(m, kv, nv);
             } else map_put(m, kv, str_v(vs, ve - vs));
             if (!strcmp(k, "content-length")) {
-                char t[32] = {0}; int64_t L = ve - vs; int okn = L > 0 && L < 20;
+                char t[32] = {0}; int64_t L = ve - vs; int okn = e < 0 && L > 0 && L < 20; /* repeated: joined, so not a number */
                 for (int64_t i = 0; okn && i < L; i++) if (vs[i] < '0' || vs[i] > '9') okn = 0;
                 if (okn) { memcpy(t, vs, L); clen = atoll(t); } else clen = -2;
             }
@@ -1897,9 +1902,9 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
     for (int64_t e = 0; e < hs->n; e++) {
         if (!hs->alive[e]) continue;
         Str *k = AS_STR(hs->k[e]), *v = AS_STR(hs->v[e]); int bad = k->len == 0;
-        for (int64_t i = 0; i < k->len; i++) { unsigned char ch = (unsigned char)k->data[i]; if (ch == ':' || ch <= ' ' || ch == 127) bad = 1; }
-        for (int64_t i = 0; i < v->len; i++) if (v->data[i] == '\r' || v->data[i] == '\n') bad = 1;
-        /* (Rust's char::is_whitespace also covers Unicode spaces; header names are ASCII in practice) */
+        /* names are RFC 9110 tokens (never an option or `@file` to curl); values have no line breaks */
+        for (int64_t i = 0; i < k->len; i++) { unsigned char ch = (unsigned char)k->data[i]; if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch && strchr("!#$%&'*+-.^_`|~", ch)))) bad = 1; }
+        for (int64_t i = 0; i < v->len; i++) if (v->data[i] == '\r' || v->data[i] == '\n' || v->data[i] == 0) bad = 1;
         if (bad) { free(path.p); return cap_errf("bad header '%s'", k->data); }
     }
     int send_len = body->len > 0 || !strcmp(method->data, "POST") || !strcmp(method->data, "PUT") || !strcmp(method->data, "PATCH");
@@ -1908,10 +1913,12 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
 #if defined(__wasi__) || defined(TRINE_NO_PROCESSES)
         free(path.p); return cap_errf("https:// needs curl (it isn't on the PATH)");
 #else
-        int64_t na = 10 + 2 * hs->n + 4;
+        int64_t na = 14 + 2 * hs->n + 4;
         char **argv = calloc(na + 1, sizeof(char *)); char **owned = calloc(hs->n + 1, sizeof(char *)); int k = 0, no = 0;
-        const char *fixed[] = {"curl", "-s", "-S", "-i", "--max-time", "60", "-X"};
-        for (int i = 0; i < 7; i++) argv[k++] = (char *)fixed[i];
+        /* -q first: ignore ~/.curlrc (it could follow redirects to hosts that aren't granted);
+           -g: no URL globbing ({a,b} and [1-9] would make one call into many requests) */
+        const char *fixed[] = {"curl", "-q", "-g", "--proto", "=https", "-s", "-S", "-i", "--max-time", "60", "-X"};
+        for (int i = 0; i < 11; i++) argv[k++] = (char *)fixed[i];
         argv[k++] = method->data;
         for (int64_t e = 0; e < hs->n; e++) {
             if (!hs->alive[e]) continue;
@@ -1947,7 +1954,8 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
         intptr_t s = tcp_open(host, port, &e);
         if (s < 0) { free(path.p); return e; }
         Buf q = {0}; char t[700];
-        snprintf(t, sizeof t, "%s %s HTTP/1.1\r\n", method->data, path.p); buf_s(&q, t);
+        /* the request line can be any length (a fixed buffer cut long URLs short) */
+        buf_put(&q, method->data, method->len); buf_s(&q, " "); buf_put(&q, path.p, path.n); buf_s(&q, " HTTP/1.1\r\n");
         if (!has_header(hs, "host")) { if (port == 80) snprintf(t, sizeof t, "Host: %s\r\n", host); else snprintf(t, sizeof t, "Host: %s:%lld\r\n", host, (long long)port); buf_s(&q, t); }
         if (!has_header(hs, "user-agent")) buf_s(&q, "User-Agent: trine\r\n");
         if (!has_header(hs, "accept")) buf_s(&q, "Accept: */*\r\n");

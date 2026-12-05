@@ -119,7 +119,7 @@ never runs it otherwise: no build scripts, no macros, no code from packages at c
 | **Standard output is ungated** | any program can print | intended: output is how programs answer; `--max-output` caps its size |
 | **Resolve-then-open race** | a *different* process that can modify a granted directory tree can swap a directory for a link between Trine's path check and the open, redirecting one operation | use `openat2(RESOLVE_BENEATH)` on Linux; Trine programs themselves can't race (tasks can't hold a `Dir`) |
 | **Type-checker blowup on purpose** | Hindley-Milner types can grow exponentially in contrived programs (`let b = (a, a)` repeated); checking such a file is slow or runs out of memory | as in every ML-family language; run `trine check` on untrusted code with OS limits |
-| **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`) | use `--locked` for projects you don't trust, so nothing new is fetched |
+| **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`). URLs, revs and lock entries are checked first (below), but git itself still talks to whatever server the URL names | use `--locked` for projects you don't trust, so nothing new is fetched |
 | **The shared build cache** | native builds are reused across projects from `$TRINE_HOME/build`, keyed by the C source and compiler; anyone who can write there can replace an executable | same trust as your home directory; `TRINE_NO_BUILD_CACHE=1` |
 | **No cryptographic randomness** | `random`/`random_below` are SplitMix64: anyone who sees a few outputs can predict the rest. `seed(sys)` reads the OS (`/dev/urandom`, `rand_s` on Windows) but falls back to the clock and process id when that fails, silently; the interpreter on Windows always falls back (it reads `/dev/urandom`) | never use them for tokens, passwords or keys: use `run(sys, ["openssl", "rand", "-hex", "32"])` or Python's `secrets` (PYTHON.md). After 1.0: a `secure_random(sys)` that fails instead of falling back |
 | **Side channels** | timing and memory use reveal information about secrets | out of scope |
@@ -169,6 +169,25 @@ For 1.0 every boundary was walked again with the attacks below; each is a case i
 | the compiler | a constant that never finishes | **was a hang**; now a compile error within a second |
 | packages | a git dependency whose files don't match `trine.lock` | refused (`two_package_project_builds_reproducibly_from_a_clean_checkout`) |
 | buffers given to C | a C function writing past the end | a runtime error, every engine (`zlib_through_c_strings_buffers_and_unsafe_blocks`) |
+
+### The second review: outside input (after 1.0)
+
+AI-driven attack tools find known kinds of weakness quickly, so everything that reaches Trine
+from outside a program was read again with them in mind: project files, the network, other
+programs, the C runtime. The attacks are the test `hostile_inputs_are_refused_the_same_everywhere`
+unless named otherwise.
+
+| boundary | found | now |
+|---|---|---|
+| `trine.lock` (comes with a project) | a `commit` like `/../../x` went into a temporary folder name: git wrote a checkout outside the package cache (Linux, confirmed), and on Windows the delete before it could remove a folder such as `AppData` | an entry must be a 40 or 64 digit hex commit id and a `sha256:` hash of 64 hex digits, or the lock is "damaged" |
+| `trine.toml` git URLs and revs | a URL starting with `-` was read by `git clone` as an option (no command ran, but only because the next argument wasn't a repository); `ext::` URLs relied on git's own default to stay off | URLs: `https`, `http`, `ssh`, `git`, `file`, `user@host:path` or a local path, never `-...` or `x::...`; `--` before every URL; `protocol.ext` and `protocol.fd` forced off; revs can't start with `-` |
+| `run`, `http` and Python on Windows (native) | `CreateProcess` searches the current directory before the PATH: a `curl.exe` or `python3.exe` planted in a project folder would run for a program granted only `--allow-net` | programs are found on the PATH only, as Rust (the interpreter) does; **not yet run on Windows** |
+| batch files on Windows (native) | a granted `.bat` runs under cmd.exe, which re-reads `&`, `\|`, `%VAR%` in its arguments | only plain arguments (letters, digits, ` _-.,/:=+@\`) reach a batch file; **not yet run on Windows** |
+| `https://` through curl | curl read `~/.curlrc` (which can turn on following redirects to ungranted hosts) and expanded `{a,b}` / `[1-100]` in URLs (one call, many requests) | `curl -q -g --proto =https` |
+| HTTP header names | any name without `:` or spaces; `@file` names are curl's syntax for reading a file of headers | names are RFC 9110 tokens; values can't hold CR, LF or NUL |
+| HTTP responses | six kinds of malformed response gave different answers on the interpreter and native code (lone `\r` or `\n` in the head, signs in numbers, repeated `Content-Length`, Unicode spaces, chunk extensions) | one rule on every engine: lines end with CRLF only, numbers are plain digits, a repeated length is no length |
+| HTTP requests (native) | the request line was built in a 700-byte buffer: longer URLs were cut short (safe, but a broken request) | any length |
+| the C runtime's HTTP parser | 4,800 fuzzed hostile responses (a server sending mutations of valid responses) against native code under AddressSanitizer and UBSan | no memory errors or undefined behaviour |
 
 Not yet done: a reading of this model and its code by someone other than its authors. Until
 that happens, the claims above are tested, not independently audited.

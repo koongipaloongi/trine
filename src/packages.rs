@@ -254,6 +254,54 @@ pub fn content_hash(dir: &Path) -> Result<String, String> {
     Ok(format!("sha256:{}", crate::hash::hex(&crate::hash::sha256(&data))))
 }
 
+// ---------------- checking what a project names ----------------
+// trine.toml and trine.lock come with the project, so they are untrusted input: checking a
+// downloaded project must not let them pick git options, transports or cache paths.
+
+/// A git URL Trine will fetch: https, http, ssh, git or file URLs, `user@host:path`, or a local
+/// path. Never an option (`-...`) or a transport helper (`ext::...`, `fd::...`).
+pub fn check_git_url(url: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("`{}` isn't a git URL Trine will fetch ({})", url, why));
+    if url.starts_with('-') {
+        return bad("it would be read as an option");
+    }
+    if url.contains(|c: char| c.is_control()) {
+        return bad("it has a control character");
+    }
+    if let Some((scheme, _)) = url.split_once("://") {
+        return match scheme.to_ascii_lowercase().as_str() {
+            "https" | "http" | "ssh" | "git" | "file" => Ok(()),
+            _ => bad("use https://, http://, ssh://, git:// or file://"),
+        };
+    }
+    if url.contains("::") {
+        return bad("git transport helpers aren't allowed");
+    }
+    Ok(())
+}
+
+/// A tag, branch or commit name from trine.toml
+pub fn check_rev(rev: &str) -> Result<(), String> {
+    if rev.is_empty() || rev.starts_with('-') || rev.contains(|c: char| c.is_control() || c.is_whitespace()) {
+        return Err(format!("`{}` isn't a tag, branch or commit name", rev));
+    }
+    Ok(())
+}
+
+fn is_hex(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A trine.lock entry: a full commit id (SHA-1 or SHA-256) and a `sha256:` content hash
+fn check_locked(e: &Locked, lock_path: &Path) -> Result<(), String> {
+    let commit_ok = (e.commit.len() == 40 || e.commit.len() == 64) && is_hex(&e.commit);
+    let hash_ok = e.hash.strip_prefix("sha256:").map_or(false, |h| h.len() == 64 && is_hex(h));
+    if !commit_ok || !hash_ok {
+        return Err(format!("{} is damaged: the entry for {} needs a full commit id and a sha256: hash. Delete the entry and run `trine update`", lock_path.display(), e.git));
+    }
+    check_git_url(&e.git)
+}
+
 // ---------------- git ----------------
 
 fn git(args: &[&str], dir: Option<&Path>) -> Result<String, String> {
@@ -261,8 +309,11 @@ fn git(args: &[&str], dir: Option<&Path>) -> Result<String, String> {
     if let Some(d) = dir {
         c.current_dir(d);
     }
-    // no prompts, no line-ending conversion (hashes must match on every platform)
-    c.env("GIT_TERMINAL_PROMPT", "0").args(["-c", "core.autocrlf=false", "-c", "advice.detachedHead=false"]).args(args);
+    // no prompts, no line-ending conversion (hashes must match on every platform), and no
+    // transports that run commands even if the user's git config allows them
+    c.env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "core.autocrlf=false", "-c", "advice.detachedHead=false", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never"])
+        .args(args);
     let out = c.output().map_err(|_| "git dependencies need git (it isn't on the PATH)".to_string())?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr);
@@ -284,7 +335,7 @@ fn mirror(url: &str) -> Result<PathBuf, String> {
         std::fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
         let tmp = dir.with_extension(format!("tmp{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        git(&["clone", "--quiet", "--bare", url, &tmp.to_string_lossy()], None).map_err(|e| format!("can't fetch {}: {}", url, e))?;
+        git(&["clone", "--quiet", "--bare", "--", url, &tmp.to_string_lossy()], None).map_err(|e| format!("can't fetch {}: {}", url, e))?;
         if std::fs::rename(&tmp, &dir).is_err() {
             let _ = std::fs::remove_dir_all(&tmp); // another run got there first
         }
@@ -306,9 +357,10 @@ fn checkout(url: &str, commit: &str, want: Option<&str>) -> Result<(PathBuf, Str
     }
     let m = mirror(url)?;
     std::fs::create_dir_all(&pkgs).map_err(|e| e.to_string())?;
-    let tmp = pkgs.join(format!("tmp-{}-{}", std::process::id(), &commit[..commit.len().min(12)]));
+    // the commit is a checked hex id here, but the folder name never needs it to be safe
+    let tmp = pkgs.join(format!("tmp-{}-{}", std::process::id(), commit.chars().filter(|c| c.is_ascii_hexdigit()).take(12).collect::<String>()));
     let _ = std::fs::remove_dir_all(&tmp);
-    git(&["clone", "--quiet", "--no-checkout", &m.to_string_lossy(), &tmp.to_string_lossy()], None)?;
+    git(&["clone", "--quiet", "--no-checkout", "--", &m.to_string_lossy(), &tmp.to_string_lossy()], None)?;
     git(&["checkout", "--quiet", commit], Some(&tmp)).map_err(|e| format!("{} has no commit {}: {}", url, commit, e))?;
     let _ = std::fs::remove_dir_all(tmp.join(".git"));
     let h = content_hash(&tmp)?;
@@ -360,10 +412,12 @@ pub fn git_package(name: &str, url: &str, rev: &str, fallback_lock: &Path) -> Re
     // no manifest beside the main file: the first manifest that declares a git dependency
     // holds the lock for the whole build
     let lock_path = ROOT_LOCK.lock().unwrap().get_or_insert_with(|| fallback_lock.to_path_buf()).clone();
+    check_git_url(url).and_then(|_| check_rev(rev)).map_err(|m| format!("dependency `{}`: {}", name, m))?;
     let mut entries = read_lock(&lock_path);
     let updating = UPDATE.lock().unwrap().as_ref().map_or(false, |ns| ns.is_empty() || ns.iter().any(|n| n == name));
     if !updating {
         if let Some(e) = entries.iter().find(|e| e.git == url && e.rev == rev) {
+            check_locked(e, &lock_path).map_err(|m| format!("dependency `{}`: {}", name, m))?;
             let (d, _) = checkout(url, &e.commit, Some(&e.hash)).map_err(|m| format!("dependency `{}`: {}", name, m))?;
             label(&d, name, rev);
             return Ok(d);

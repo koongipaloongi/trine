@@ -13,7 +13,7 @@ contribute in CONTRIBUTING.md.
   - **M10: the outside reading of the security model.** The threat model is written and every
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it.
-- Tests: 68 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
+- Tests: 69 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
   escapes, tutorial) + 3 unit; conformance 113 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
@@ -24,7 +24,9 @@ contribute in CONTRIBUTING.md.
 CI (Linux, macOS x86-64/arm64, Windows, Linux arm64) last ran green around M0 (2026-11-29).
 Since then (M1-M10) everything was tested on Linux x86-64 only: the Windows runtime paths
 (sockets, processes, the Python bridge, `extern "lib"` loading, call stacks), macOS, arm64 and
-the browser playground build are **unverified** until CI runs again.
+the browser playground build are **unverified** until CI runs again. That includes the Windows
+fixes from the second security review (programs found on the PATH only, batch-file arguments),
+which were only syntax-checked.
 
 ## How work is done
 

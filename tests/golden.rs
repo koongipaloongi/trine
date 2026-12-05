@@ -1865,7 +1865,9 @@ fn two_package_project_builds_reproducibly_from_a_clean_checkout() {
     git(&clone, &["checkout", "-q", "lib/fmt.tr"]);
 
     // a rewritten history (same commit id in the lock, other files) is refused
-    let tampered = lock.replacen("hash = \"sha256:", "hash = \"sha256:0", 1);
+    let at = lock.find("hash = \"sha256:").unwrap() + "hash = \"sha256:".len();
+    let flipped = if &lock[at..at + 1] == "0" { "1" } else { "0" };
+    let tampered = format!("{}{}{}", &lock[..at], flipped, &lock[at + 1..]);
     std::fs::write(clone.join("trine.lock"), &tampered).unwrap();
     let (ok, _, err) = run(&clone, &base.join("home3"), &["run", "main.tr"]);
     assert!(!ok && err.contains("history was rewritten"), "{}", err);
@@ -2455,4 +2457,105 @@ fn tutorial_and_gallery_are_current() {
         let o = Command::new("python3").arg(root().join("tools/gallery.py")).arg("--check").output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     }
+}
+
+/// The second security review (after 1.0): hostile inputs that come from outside a program are
+/// refused, and refused the same way by every engine.
+/// - A project's trine.toml and trine.lock (checking a downloaded project runs git): a URL that
+///   git would read as an option, a transport helper that runs commands, a rev that is an
+///   option, and a lock entry whose commit climbs out of the package cache.
+/// - HTTP responses that parsers disagree on (lone \r or \n in the head, signs, repeated
+///   lengths, odd chunk sizes): the interpreter, the VM and native code give identical answers.
+/// - Requests: header names that aren't tokens, URLs longer than the old fixed buffer, and the
+///   arguments given to curl (no ~/.curlrc, no URL globbing, https only).
+#[test]
+fn hostile_inputs_are_refused_the_same_everywhere() {
+    if cfg!(windows) || Command::new("python3").arg("--version").output().is_err() || Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping: needs python3, git and a POSIX shell");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("trine-hostile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // ---- packages ----
+    let home = tmp.join("home");
+    let dep = tmp.join("dep");
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::write(dep.join("lib.tr"), "pub fn one() -> Int:\n  1\n").unwrap();
+    let g = |args: &[&str]| assert!(Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(&dep).output().unwrap().status.success());
+    g(&["init", "-q"]);
+    g(&["add", "."]);
+    g(&["commit", "-qm", "x"]);
+    std::fs::create_dir_all(home.join("canary")).unwrap();
+    std::fs::write(home.join("canary/keep"), "keep").unwrap();
+    let proj = tmp.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("main.tr"), "import \"x\"\nfn main(sys: Sys):\n  print(1)\n").unwrap();
+    let check = |git: &str, rev: &str, lock: Option<&str>| -> String {
+        std::fs::write(proj.join("trine.toml"), format!("[package]\nname = \"proj\"\n\n[dependencies]\nx = {{ git = \"{}\", rev = \"{}\" }}\n", git, rev)).unwrap();
+        let _ = std::fs::remove_file(proj.join("trine.lock"));
+        if let Some(l) = lock {
+            std::fs::write(proj.join("trine.lock"), l).unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_trine")).args(["check", "main.tr"]).current_dir(&proj).env("TRINE_HOME", &home).output().unwrap();
+        assert!(!out.status.success(), "{} / {}: accepted", git, rev);
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let d = dep.to_str().unwrap();
+    assert!(check("--upload-pack=touch pwned", "HEAD", None).contains("would be read as an option"));
+    assert!(check("ext::sh -c touch% pwned", "HEAD", None).contains("transport helpers aren't allowed"));
+    assert!(check("gopher://example.com/x", "HEAD", None).contains("use https://"));
+    assert!(check(d, "--output=pwned", None).contains("isn't a tag, branch or commit name"));
+    let lock = format!("[[package]]\nname = \"x\"\ngit = \"{}\"\nrev = \"HEAD\"\ncommit = \"/../../canary\"\nhash = \"sha256:00\"\n", d);
+    assert!(check(d, "HEAD", Some(&lock)).contains("is damaged"));
+    assert_eq!(std::fs::read_to_string(home.join("canary/keep")).unwrap(), "keep", "the canary was touched");
+    assert!(!proj.join("pwned").exists() && !home.join("pwned").exists());
+    // and an honest project still builds
+    std::fs::write(proj.join("trine.toml"), format!("[package]\nname = \"proj\"\n\n[dependencies]\nx = {{ git = \"{}\", rev = \"HEAD\" }}\n", d)).unwrap();
+    let _ = std::fs::remove_file(proj.join("trine.lock"));
+    let out = Command::new(env!("CARGO_BIN_EXE_trine")).args(["check", "main.tr"]).current_dir(&proj).env("TRINE_HOME", &home).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // ---- HTTP ----
+    let fake = tmp.join("bin");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(fake.join("curl"), "#!/bin/sh\nbody=\"$*\"\nprintf 'HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n%s' \"${#body}\" \"$body\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(fake.join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap_or_default());
+    let portf = tmp.join("port");
+    let mut server = Command::new("python3").arg(root().join("tests/hostile/net/server.py")).arg(&portf).spawn().unwrap();
+    for _ in 0..100 {
+        if portf.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let port = std::fs::read_to_string(&portf).expect("the test server didn't start");
+    let client = root().join("tests/hostile/net/client.tr");
+    let want = std::fs::read_to_string(root().join("tests/hostile/net/client.out")).unwrap();
+    let exe = tmp.join("client");
+    let (ok, _, e) = trine(&["build", client.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--debug"]);
+    assert!(ok, "{}", e);
+    for engine in ["--interp", "--vm", "native"] {
+        let mut c = if engine == "native" {
+            let mut c = Command::new(&exe);
+            c.args(["--allow-net=127.0.0.1", "--", &port]);
+            c
+        } else {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+            c.arg("run").arg(&client).arg(engine).args(["--allow-net=127.0.0.1", "--", &port]);
+            c
+        };
+        let o = c.env("PATH", &path).env("TRINE_NO_CACHE", "1").output().unwrap();
+        assert!(o.status.success(), "{}: {}", engine, String::from_utf8_lossy(&o.stderr));
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}", engine);
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&tmp);
 }

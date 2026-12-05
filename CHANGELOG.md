@@ -41,7 +41,24 @@ to keep working is in [COMPATIBILITY.md](docs/COMPATIBILITY.md).
   (`sandbox_escapes_are_refused`). One real problem was found and fixed: a constant that never
   finished computing hung the compiler and the editor; constants now have a budget of 10
   million steps.
-- Still to come: a review by someone outside the project.
+- A second review aimed at automated, AI-driven attack tools looked at everything that comes from
+  outside a program: project files, the network, other programs. Fixed before release:
+  - **trine.toml and trine.lock are untrusted input.** A lock entry's commit could name a
+    folder outside the package cache, which git then wrote to (and which Windows could have
+    deleted); a dependency URL starting with `-` was read by git as an option. Lock entries must
+    now be full commit ids and sha256 hashes; URLs must be https, http, ssh, git, file, scp-style
+    or a local path, never an option or a `::` transport helper; revs can't be options.
+  - **Windows native code** looked for `curl` and `python3` in the current directory before the
+    PATH (a planted `curl.exe` would run); it now searches the PATH only, like the interpreter.
+    Batch files granted with `--allow-run` refuse arguments that cmd.exe would re-read.
+  - **https:// through curl** now ignores `~/.curlrc` (which could turn on following redirects to
+    hosts that aren't granted) and doesn't expand `{a,b}` or `[1-9]` patterns in URLs.
+  - **HTTP:** header names must be tokens; a lone `\r` or `\n` in a response's headers makes it
+    "not HTTP" on every engine (the engines used to disagree on six kinds of malformed
+    response); native code no longer cuts request lines over 690 bytes short.
+  - The test `hostile_inputs_are_refused_the_same_everywhere` holds all of these. 4,800 fuzzed
+    hostile responses against native code under AddressSanitizer found no memory errors.
+- Still to come: a review by someone outside the project, and the Windows fixes run on Windows.
 
 ### Under the hood
 

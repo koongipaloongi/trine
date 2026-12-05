@@ -1,0 +1,14 @@
+0: err 127.0.0.1 sent a response that isn't HTTP
+1: err 127.0.0.1 sent a response that isn't HTTP
+2: err 127.0.0.1 sent a response that isn't HTTP
+3: ok 200 [transfer-encoding] abc 3
+4: err 127.0.0.1 sent a response that isn't HTTP
+5: ok 200 [content-length] abcdef 6
+6: ok 200 [content-length] abcdef 6
+7: ok 200 [content-length,x-a]  0
+8: err 127.0.0.1 sent a response that isn't HTTP
+9: ok 200 [content-length] hello 5
+at: err bad header '@x'
+space: err bad header 'a b'
+long: ok 200 [content-length] 3019 4
+curl: ok 200 [content-length] -q -g --proto =https -s -S -i --max-time 60 -X GET -H X-T: 1 -- https://127.0.0.1/{a,b}[1-2] 92

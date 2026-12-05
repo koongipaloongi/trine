@@ -444,9 +444,56 @@ static int rt_list_dir(const char *root, char ***names, int64_t *count) {
 
 /* ---------------- child processes (the Python bridge) ---------------- */
 
+typedef struct { char *p; int64_t n, cap; } rt_bytes;
+static void rt_bytes_put(rt_bytes *b, const char *p, int64_t n) {
+    if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2 + 256; b->p = realloc(b->p, b->cap); if (!b->p) { fprintf(stderr, "out of memory\n"); exit(1); } }
+    memcpy(b->p + b->n, p, n); b->n += n; b->p[b->n] = 0;
+}
+#if defined(RT_WIN32)
+/* Windows command lines: each argument quoted by the C runtime's rules */
+static void rt_quote_arg(rt_bytes *cmd, const char *a) {
+    if (cmd->n) rt_bytes_put(cmd, " ", 1);
+    if (*a && !strpbrk(a, " \t\n\v\"")) { rt_bytes_put(cmd, a, (int64_t)strlen(a)); return; }
+    rt_bytes_put(cmd, "\"", 1);
+    for (const char *p = a;; p++) {
+        int bs = 0;
+        while (*p == '\\') { p++; bs++; }
+        if (!*p) { for (int i = 0; i < bs * 2; i++) rt_bytes_put(cmd, "\\", 1); break; }
+        if (*p == '"') { for (int i = 0; i < bs * 2 + 1; i++) rt_bytes_put(cmd, "\\", 1); rt_bytes_put(cmd, "\"", 1); }
+        else { for (int i = 0; i < bs; i++) rt_bytes_put(cmd, "\\", 1); rt_bytes_put(cmd, p, 1); }
+    }
+    rt_bytes_put(cmd, "\"", 1);
+}
+#endif
+
 typedef struct { FILE *to, *from; intptr_t pid; } rt_proc;
 
 #if defined(RT_WIN32)
+/* Windows: find a program the way the interpreter (Rust's Command) does: a name with a path is
+   used as given; a bare name is looked up on the PATH only, never in the current directory
+   (CreateProcess would search the current directory first, so a planted curl.exe or python3.exe
+   in a project folder would run). 0 if it isn't found. */
+static int rt_win_find(const char *name, char *out, DWORD outn) {
+    if (strpbrk(name, "\\/:")) { snprintf(out, outn, "%s", name); return 1; }
+    char *path = getenv("PATH");
+    if (!path || !*path) return 0;
+    DWORD n = SearchPathA(path, name, ".exe", outn, out, NULL);
+    return n > 0 && n < outn;
+}
+static int rt_ieq_tail(const char *s, const char *tail) {
+    size_t a = strlen(s), b = strlen(tail);
+    if (a < b) return 0;
+    for (size_t i = 0; i < b; i++) { char x = s[a - b + i]; if (x >= 'A' && x <= 'Z') x += 32; if (x != tail[i]) return 0; }
+    return 1;
+}
+/* A batch file runs under cmd.exe, which re-reads its arguments (`&`, `|`, `%VAR%`, ...): only
+   arguments made of plain characters are passed to one ("BatBadBut"; Rust refuses the rest too) */
+static int rt_batch_args_ok(char **argv) {
+    for (char **a = argv + 1; *a; a++)
+        for (const char *p = *a; *p; p++)
+            if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || strchr(" _-.,/:=+@\\", *p))) return 0;
+    return 1;
+}
 /* Windows: the driver is written to a temporary file (a multi-line -c argument doesn't survive
    command-line quoting), then `python3`, or `python` when that isn't on the PATH, runs it. */
 static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, char *err, size_t errn) {
@@ -473,9 +520,12 @@ static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, c
     const char *exes[] = { "python3", "python" };
     int started = 0;
     for (int i = 0; i < 2 && !started; i++) {
-        char cmd[3 * MAX_PATH + 64];
-        snprintf(cmd, sizeof cmd, "%s \"%s\" \"%s\"", exes[i], drv, script);
-        started = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+        char exe[MAX_PATH];
+        if (!rt_win_find(exes[i], exe, sizeof exe)) continue;
+        rt_bytes cmd = {0};
+        rt_quote_arg(&cmd, exes[i]); rt_quote_arg(&cmd, drv); rt_quote_arg(&cmd, script);
+        started = CreateProcessA(exe, cmd.p, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+        free(cmd.p);
     }
     CloseHandle(in_r);
     CloseHandle(out_w);
@@ -538,26 +588,7 @@ static void rt_proc_wait(intptr_t pid) { int st; waitpid((pid_t)pid, &st, 0); }
    rt_run: run argv[0] (found on the PATH, no shell) with `in` as its standard input; collect its
    output and error output. Returns 0 when it can't be started. *status: the exit status, or
    128 + the signal that stopped it. */
-typedef struct { char *p; int64_t n, cap; } rt_bytes;
-static void rt_bytes_put(rt_bytes *b, const char *p, int64_t n) {
-    if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2 + 256; b->p = realloc(b->p, b->cap); if (!b->p) { fprintf(stderr, "out of memory\n"); exit(1); } }
-    memcpy(b->p + b->n, p, n); b->n += n; b->p[b->n] = 0;
-}
 #if defined(RT_WIN32)
-/* Windows command lines: each argument quoted by the C runtime's rules */
-static void rt_quote_arg(rt_bytes *cmd, const char *a) {
-    if (cmd->n) rt_bytes_put(cmd, " ", 1);
-    if (*a && !strpbrk(a, " \t\n\v\"")) { rt_bytes_put(cmd, a, (int64_t)strlen(a)); return; }
-    rt_bytes_put(cmd, "\"", 1);
-    for (const char *p = a;; p++) {
-        int bs = 0;
-        while (*p == '\\') { p++; bs++; }
-        if (!*p) { for (int i = 0; i < bs * 2; i++) rt_bytes_put(cmd, "\\", 1); break; }
-        if (*p == '"') { for (int i = 0; i < bs * 2 + 1; i++) rt_bytes_put(cmd, "\\", 1); rt_bytes_put(cmd, "\"", 1); }
-        else { for (int i = 0; i < bs; i++) rt_bytes_put(cmd, "\\", 1); rt_bytes_put(cmd, p, 1); }
-    }
-    rt_bytes_put(cmd, "\"", 1);
-}
 typedef struct { HANDLE h; rt_bytes *out; const char *in; int64_t inn; } rt_pipe_job;
 static DWORD WINAPI rt_pipe_reader(LPVOID p) {
     rt_pipe_job *j = p; char t[65536]; DWORD k;
@@ -571,6 +602,9 @@ static DWORD WINAPI rt_pipe_writer(LPVOID p) {
     return 0;
 }
 static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_bytes *err, int *status) {
+    char exe[MAX_PATH];
+    if (!rt_win_find(argv[0], exe, sizeof exe)) return 0;
+    if ((rt_ieq_tail(exe, ".bat") || rt_ieq_tail(exe, ".cmd")) && !rt_batch_args_ok(argv)) return 0;
     rt_bytes cmd = {0};
     for (char **a = argv; *a; a++) rt_quote_arg(&cmd, *a);
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
@@ -584,7 +618,7 @@ static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_by
     STARTUPINFOA si; memset(&si, 0, sizeof si); si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = ir; si.hStdOutput = ow; si.hStdError = ew;
     PROCESS_INFORMATION pi;
-    int ok = CreateProcessA(NULL, cmd.p, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    int ok = CreateProcessA(exe, cmd.p, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
     free(cmd.p);
     CloseHandle(ir); CloseHandle(ow); CloseHandle(ew);
     if (!ok) { CloseHandle(iw); CloseHandle(or_); CloseHandle(er); return 0; }

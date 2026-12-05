@@ -1,0 +1,22 @@
+# Hostile HTTP responses and requests: every engine must give the same answers (tests/golden.rs)
+
+fn show(r: Result[(Int, Map[Str, Str], Str), Str]) -> Str:
+  match r:
+    Ok((st, hs, body)) => "ok " + str(st) + " [" + join(sort(keys(hs)), ",") + "] " + body + " " + str(len(body))
+    Err(e) => "err " + e
+
+fn main(sys: Sys):
+  let port = args(sys)[0]
+  let base = "http://127.0.0.1:" + port
+  for i in range(10):
+    print(str(i) + ": " + show(http(sys, "GET", base + "/r/" + str(i), {}, "")))
+  # a header name that isn't a token (curl would read `@...` as a file of headers)
+  print("at: " + show(http(sys, "GET", base + "/line", {"@x": "1"}, "")))
+  print("space: " + show(http(sys, "GET", base + "/line", {"a b": "1"}, "")))
+  # a long URL: the request line arrives whole
+  var long = "/line?"
+  for i in range(300):
+    long = long + "abcdefghij"
+  print("long: " + show(http(sys, "GET", base + long, {}, "")))
+  # https:// goes through curl (a stand-in on the PATH that prints its arguments)
+  print("curl: " + show(http(sys, "GET", "https://127.0.0.1/{a,b}[1-2]", {"X-T": "1"}, "")))

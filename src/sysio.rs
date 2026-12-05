@@ -896,12 +896,18 @@ pub fn http_request(method: &str, url: &str, headers: &[(String, String)], body:
         return Err(format!("'{}' is not an HTTP method (GET, POST, ...)", method));
     }
     for (k, v) in headers {
-        if k.is_empty() || k.contains(|c: char| c == ':' || c.is_whitespace() || c.is_control()) || v.contains(|c: char| c == '\r' || c == '\n') {
+        // names are RFC 9110 tokens (so never an option or `@file` to curl); values have no line breaks
+        if !is_token(k) || v.contains(|c: char| c == '\r' || c == '\n' || c == '\0') {
             return Err(format!("bad header '{}'", k));
         }
     }
     let raw = if tls { curl(method, url, headers, body)? } else { http_plain(method, &host, port, &path, headers, body)? };
     parse_response(&raw).ok_or_else(|| format!("{} sent a response that isn't HTTP", host))
+}
+
+/// An HTTP header name: letters, digits and `!#$%&'*+-.^_`|~`
+pub fn is_token(k: &str) -> bool {
+    !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 /// The request text for http://
@@ -945,7 +951,9 @@ fn http_plain(method: &str, host: &str, port: i64, path: &str, headers: &[(Strin
 fn curl(method: &str, url: &str, headers: &[(String, String)], body: &str) -> Result<Vec<u8>, String> {
     use std::process::{Command, Stdio};
     let mut c = Command::new("curl");
-    c.args(["-s", "-S", "-i", "--max-time", "60", "-X", method]);
+    // -q first: ignore ~/.curlrc (it could follow redirects to hosts that aren't granted);
+    // -g: no URL globbing ({a,b} and [1-9] would make one call into many requests)
+    c.args(["-q", "-g", "--proto", "=https", "-s", "-S", "-i", "--max-time", "60", "-X", method]);
     for (k, v) in headers {
         c.arg("-H").arg(format!("{}: {}", k, v));
     }
@@ -980,6 +988,11 @@ pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)
         let end = rest.windows(4).position(|w| w == b"\r\n\r\n")?;
         let head = std::str::from_utf8(&rest[..end]).ok()?;
         let after = &rest[end + 4..];
+        // lines end with \r\n only: a lone \r or \n in the head is not HTTP (it is how
+        // responses are smuggled past parsers that disagree; every engine refuses it)
+        if head.split("\r\n").any(|l| l.contains(['\r', '\n'])) {
+            return None;
+        }
         let mut lines = head.split("\r\n");
         let status_line = lines.next()?;
         let mut parts = status_line.splitn(3, ' ');
@@ -987,7 +1000,11 @@ pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)
         if !version.starts_with("HTTP/") {
             return None;
         }
-        let status: i64 = parts.next()?.parse().ok()?;
+        let status_text = parts.next()?;
+        if status_text.len() > 18 {
+            return None;
+        }
+        let status: i64 = status_text.parse().ok()?;
         let reason = parts.next().unwrap_or("");
         if ((100..200).contains(&status) || (status == 200 && reason.eq_ignore_ascii_case("connection established"))) && after.starts_with(b"HTTP/") {
             rest = after;
@@ -996,8 +1013,8 @@ pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)
         let mut headers: Vec<(String, String)> = Vec::new();
         for l in lines {
             let (k, v) = l.split_once(':')?;
-            let k = k.trim().to_ascii_lowercase();
-            let v = v.trim().to_string();
+            let k = k.trim_matches([' ', '\t']).to_ascii_lowercase();
+            let v = v.trim_matches([' ', '\t']).to_string();
             match headers.iter_mut().find(|(n, _)| *n == k) {
                 Some((_, old)) => {
                     old.push_str(", ");
@@ -1012,8 +1029,16 @@ pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)
             let mut b = after;
             loop {
                 let nl = b.windows(2).position(|w| w == b"\r\n")?;
-                let size_text = std::str::from_utf8(&b[..nl]).ok()?;
-                let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
+                // the size in hex; anything after `;` is an extension, ignored (any bytes)
+                let line = &b[..nl];
+                let digits = line.split(|&c| c == b';').next()?;
+                let lead = digits.iter().take_while(|&&c| c == b' ' || c == b'\t').count();
+                let digits = &digits[lead..];
+                let n = digits.iter().take_while(|c| c.is_ascii_hexdigit()).count();
+                if n == 0 || digits[n..].iter().any(|&c| c != b' ' && c != b'\t') {
+                    return None;
+                }
+                let size = usize::from_str_radix(std::str::from_utf8(&digits[..n]).ok()?, 16).ok()?;
                 b = &b[nl + 2..];
                 if size == 0 {
                     break;
@@ -1026,7 +1051,7 @@ pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)
                 b = b.strip_prefix(b"\r\n").unwrap_or(b);
             }
             out
-        } else if let Some(n) = get("content-length").and_then(|n| n.parse::<usize>().ok()) {
+        } else if let Some(n) = get("content-length").filter(|n| !n.is_empty() && n.len() < 20 && n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<usize>().ok()) {
             after[..n.min(after.len())].to_vec()
         } else {
             after.to_vec()

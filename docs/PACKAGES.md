@@ -57,6 +57,11 @@ depends on are pinned in the same lock file: one lock file per project.
   path reaches the generated C, so a build doesn't depend on where the cache is.
 - Git must be on the PATH. Credentials are git's own (SSH keys, credential helpers); trine never
   lets git prompt.
+- `trine.toml` and `trine.lock` come with a project, so they are checked before git sees them:
+  `git` is an `https://`, `http://`, `ssh://`, `git://` or `file://` URL, `user@host:path` or a
+  local path (never something starting with `-`, nor a `name::` transport helper); `rev` can't
+  start with `-`; a lock entry's `commit` is a full hex commit id and its `hash` is `sha256:`
+  and 64 hex digits, or the lock file is reported damaged (SECURITY.md).
 
 ## The shared cache (35c)
 

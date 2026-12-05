@@ -1,0 +1,11 @@
+# Proposes updates to the pinned GitHub Actions (and Cargo, though Trine has no dependencies)
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly

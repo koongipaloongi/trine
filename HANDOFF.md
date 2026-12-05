@@ -19,14 +19,13 @@ contribute in CONTRIBUTING.md.
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
   run 2026-11-30 on a 2-core Xeon: native Trine ≈ 1.04× C, 0.97× Rust, CPython 22× slower.
 
-## What was verified only on Linux x86-64
+## Platforms
 
-CI (Linux, macOS x86-64/arm64, Windows, Linux arm64) last ran green around M0 (2026-11-29).
-Since then (M1-M10) everything was tested on Linux x86-64 only: the Windows runtime paths
-(sockets, processes, the Python bridge, `extern "lib"` loading, call stacks), macOS, arm64 and
-the browser playground build are **unverified** until CI runs again. That includes the Windows
-fixes from the second security review (programs found on the PATH only, batch-file arguments),
-which were only syntax-checked.
+CI runs on every push to main and every pull request: tests on Linux (x86-64, arm64), macOS
+(arm64, x86-64) and Windows, plus WASI, cross builds, the browser playground and native fuzzing.
+First all-green public run: 2026-12-05 (3a6944e). Some tests skip on Windows (the network tests
+need a POSIX shell), so Windows' network and process paths are compiled and partly exercised,
+not fully tested.
 
 ## How work is done
 

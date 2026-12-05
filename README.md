@@ -17,7 +17,22 @@ the verifier can't prove it impossible ([benchmarks](docs/BENCHMARKS.md), with t
 Every figure in this README comes from one command, `python3 tools/benchmarks.py` (last run:
 <!-- n:machine -->Intel(R) Xeon(R) Processor @ 2.10GHz, 2 cores, 2026-11-30<!-- /n -->).
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/koongipaloongi/trine/main/install.sh | sh    # Linux, macOS
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex"   # Windows
+```
+
+Prebuilt for Linux, macOS and Windows on x86-64 and arm64, checked against the release's
+checksums; manual downloads, Homebrew, winget and building from source: [docs/INSTALL.md](docs/INSTALL.md).
+
 ## Try it
+
+From a clone of this repository (`trine` instead of `./target/release/trine` if you installed it):
 
 ```sh
 cargo build --release

@@ -138,9 +138,9 @@ Trine uses no public-key cryptography, which is the part large quantum computers
 | `https://` in `http` | the system's `curl` | whatever curl's TLS library negotiates; OpenSSL 3.5 and later already use a hybrid post-quantum key exchange (X25519MLKEM768) by default. Trine holds no keys |
 | plain `tcp_connect` | none | unencrypted, as documented |
 
-The one place this will matter is **signed releases**: when prebuilt binaries ship (P8), their
-SHA-256 checksums stay safe, but signatures made today (Sigstore, GitHub attestations, GPG) use
-elliptic curves. The plan is to add post-quantum signatures (ML-DSA, FIPS 204) when the signing
+The one place this will matter is **signed releases**: prebuilt binaries (P8) ship with SHA-256
+checksums, which stay safe, and signed build attestations (Sigstore, through GitHub), which use
+elliptic curves like every signature made today. The plan is to add post-quantum signatures (ML-DSA, FIPS 204) when the signing
 tools support them, rather than writing our own.
 
 ## The run cache

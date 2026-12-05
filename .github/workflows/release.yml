@@ -1,0 +1,171 @@
+name: release
+# Prebuilt binaries for a release (roadmap P8). Publishing a GitHub release runs this: it builds
+# Trine from the release's tag on each platform, packs it with the licenses, records a signed
+# build attestation for each archive, attaches the archives, SHA256SUMS, the Homebrew formula and
+# the winget manifests to the release, then installs the release with install.sh / install.ps1
+# on every platform to check what users will get.
+#
+# To (re)build an existing release: Actions > release > Run workflow, and give its tag.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "release tag to build (for example v1.0.0)"
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  CARGO_TERM_COLOR: never
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds on the oldest supported Ubuntu, so they run on glibc 2.35 and newer
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, ext: tar.gz }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, ext: tar.gz }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, ext: tar.gz }
+          - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.gz }
+          # the C runtime linked in, so no Visual C++ redistributable is needed
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: zip, rustflags: "-C target-feature=+crt-static" }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write      # to sign the build attestation
+      attestations: write  # to record it
+    steps:
+      - name: Check out the release's tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: The version in Cargo.toml matches the tag
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$v" != "$TAG" ]; then echo "::error::Cargo.toml says $v but the tag is $TAG"; exit 1; fi
+      - name: Build
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }}
+      - name: Smoke test
+        shell: bash
+        run: |
+          bin=target/${{ matrix.target }}/release/trine
+          "$bin" version
+          printf 'fn main(sys: Sys):\n  print(str(6 * 7))\n' > smoke.tr
+          test "$("$bin" run smoke.tr --interp | tr -d '\r')" = 42
+      - name: Pack (Linux, macOS)
+        if: matrix.ext == 'tar.gz'
+        shell: bash
+        run: |
+          d=trine-${{ matrix.target }}
+          mkdir "$d"
+          cp target/${{ matrix.target }}/release/trine LICENSE-MIT LICENSE-APACHE README.md CHANGELOG.md "$d/"
+          COPYFILE_DISABLE=1 tar czf "$d.tar.gz" "$d"   # no macOS ._ metadata files
+      - name: Pack (Windows)
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          $d = "trine-${{ matrix.target }}"
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/trine.exe", LICENSE-MIT, LICENSE-APACHE, README.md, CHANGELOG.md $d
+          Compress-Archive -Path $d -DestinationPath "$d.zip"
+      - name: Record a signed build attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: trine-${{ matrix.target }}.${{ matrix.ext }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: trine-${{ matrix.target }}.${{ matrix.ext }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # to attach files to the release
+    steps:
+      # the workflow's own commit, for tools/package_manifests.py (the tag may predate it)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums, Homebrew formula, winget manifests
+        run: |
+          cd dist
+          sha256sum trine-* > SHA256SUMS
+          cat SHA256SUMS
+          python3 ../tools/package_manifests.py "$TAG" SHA256SUMS .
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  verify:
+    # install the published release the way users will, on every platform
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-latest, ubuntu-22.04-arm, macos-15-intel, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: install.sh, then run and build a program
+        if: runner.os != 'Windows'
+        run: |
+          TRINE_VERSION="$TAG" TRINE_INSTALL="$RUNNER_TEMP/trine" sh install.sh
+          t="$RUNNER_TEMP/trine/bin/trine"
+          "$t" version | grep -F "trine ${TAG#v} "
+          printf 'fn main(sys: Sys):\n  print(str(6 * 7))\n' > v.tr
+          test "$("$t" run v.tr --interp)" = 42
+          "$t" build v.tr -o v && test "$(./v)" = 42
+          # the checksum check refuses a damaged download
+          mkdir bad && cd bad
+          curl -fsSL -o SHA256SUMS "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS"
+          mkdir -p download/"$TAG" && awk '{print "0000000000000000000000000000000000000000000000000000000000000000", $2}' SHA256SUMS > download/"$TAG"/SHA256SUMS
+          for f in $(awk '{print $2}' SHA256SUMS); do curl -fsSL -o download/"$TAG"/"$f" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$f"; done
+          if TRINE_VERSION="$TAG" TRINE_INSTALL="$RUNNER_TEMP/bad" TRINE_DOWNLOAD_BASE="file://$PWD" sh ../install.sh; then echo "::error::installed despite a wrong checksum"; exit 1; fi
+          test ! -e "$RUNNER_TEMP/bad/bin/trine"
+      - name: install.ps1 under Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:TRINE_VERSION = $env:TAG
+          $env:TRINE_INSTALL = "$env:RUNNER_TEMP\trine"
+          .\install.ps1
+          & "$env:RUNNER_TEMP\trine\bin\trine.exe" version
+          exit 0  # the step's status is the installer's: it throws on any failure
+      - name: install.ps1 again under PowerShell 7 (replaces the installed copy)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:TRINE_VERSION = $env:TAG
+          $env:TRINE_INSTALL = "$env:RUNNER_TEMP\trine"
+          ./install.ps1
+          $t = "$env:RUNNER_TEMP\trine\bin\trine.exe"
+          $v = & $t version
+          if ($v -notlike "trine $($env:TAG.TrimStart('v')) *") { throw "wrong version: $v" }
+          Set-Content -NoNewline v.tr "fn main(sys: Sys):`n  print(str(6 * 7))`n"
+          if ((& $t run v.tr --interp) -ne '42') { throw 'run failed' }
+          & $t build v.tr -o v.exe
+          if ((& .\v.exe) -ne '42') { throw 'native build failed' }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains "$env:RUNNER_TEMP\trine\bin") { throw 'PATH not updated' }

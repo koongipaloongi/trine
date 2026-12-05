@@ -1,5 +1,15 @@
 # Changelog
 
+
+## Unreleased
+
+- **Prebuilt binaries and installers.** Every release now carries Trine for Linux (x86-64,
+  arm64), macOS (Apple silicon, Intel) and Windows x64, with `SHA256SUMS` and a signed build
+  attestation for each archive. Install with `install.sh` (Linux, macOS) or `install.ps1`
+  (Windows), which refuse a download whose checksum doesn't match: docs/INSTALL.md. Each release
+  also carries a Homebrew formula and winget manifests.
+- Fixes from the first CI run on every platform: the browser playground builds again; native
+  builds on Windows are reproducible (the linker no longer stamps the build time in).
 ## 1.0.0 (2026-12-05)
 
 The first stable release. The language is frozen as [SPEC.md 1.0](docs/SPEC.md); what is promised

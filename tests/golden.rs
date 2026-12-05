@@ -2559,3 +2559,100 @@ fn hostile_inputs_are_refused_the_same_everywhere() {
     let _ = server.wait();
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// P8: install.sh installs a release only when its archive matches SHA256SUMS, and
+/// tools/package_manifests.py turns those checksums into the Homebrew formula and winget
+/// manifests. A local release folder stands in for GitHub (the release workflow does the same
+/// against the real release on every platform, and covers install.ps1).
+#[test]
+fn installer_checks_checksums_and_installs() {
+    let os = match std::env::consts::OS {
+        "linux" => "unknown-linux-gnu",
+        "macos" => "apple-darwin",
+        _ => {
+            eprintln!("skipping: install.sh is for Linux and macOS");
+            return;
+        }
+    };
+    if Command::new("python3").arg("--version").output().is_err() || Command::new("curl").arg("--version").output().is_err() {
+        eprintln!("skipping: needs python3 and curl");
+        return;
+    }
+    let target = format!("{}-{}", std::env::consts::ARCH, os);
+    let tmp = std::env::temp_dir().join(format!("trine-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let rel = tmp.join("rel/download/v1.0.0");
+    let pack = tmp.join("pack").join(format!("trine-{}", target));
+    std::fs::create_dir_all(&rel).unwrap();
+    std::fs::create_dir_all(&pack).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_trine"), pack.join("trine")).unwrap();
+    for f in ["LICENSE-MIT", "LICENSE-APACHE", "README.md", "CHANGELOG.md"] {
+        std::fs::copy(root().join(f), pack.join(f)).unwrap();
+    }
+    let archive = format!("trine-{}.tar.gz", target);
+    let sh = |cmd: &str, dir: &Path| Command::new("sh").arg("-c").arg(cmd).current_dir(dir).output().unwrap();
+    let o = sh(&format!("tar czf '{}' 'trine-{}'", rel.join(&archive).display(), target), &tmp.join("pack"));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let sum = |p: &Path| crate_sha256(&std::fs::read(p).unwrap());
+    let good = format!("{}  {}\n", sum(&rel.join(&archive)), archive);
+    let install = |dest: &Path, sums: &str| {
+        std::fs::write(rel.join("SHA256SUMS"), sums).unwrap();
+        Command::new("sh")
+            .arg(root().join("install.sh"))
+            .env("TRINE_VERSION", "1.0.0")
+            .env("TRINE_INSTALL", dest)
+            .env("TRINE_DOWNLOAD_BASE", format!("file://{}", tmp.join("rel").display()))
+            .output()
+            .unwrap()
+    };
+    // a wrong checksum: refused, nothing installed
+    let bad = tmp.join("bad");
+    let o = install(&bad, &format!("{}  {}\n", "0".repeat(64), archive));
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("checksum mismatch"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!bad.exists(), "nothing is installed when the checksum is wrong");
+    // no line for this archive: refused
+    let o = install(&bad, &format!("{}  trine-other.tar.gz\n", "0".repeat(64)));
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("has no line for"));
+    // the right checksum: installed, runs, twice (an update replaces it)
+    let dest = tmp.join("dest");
+    for _ in 0..2 {
+        let o = install(&dest, &good);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("checksum ok"));
+    }
+    let v = Command::new(dest.join("bin/trine")).arg("version").output().unwrap();
+    assert!(String::from_utf8_lossy(&v.stdout).starts_with(&format!("trine {} ", env!("CARGO_PKG_VERSION"))));
+    assert!(dest.join("LICENSE-MIT").exists() && dest.join("LICENSE-APACHE").exists());
+
+    // manifests from checksums: every platform's archive, by URL and hash
+    let mut sums = String::new();
+    let targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
+    for (i, t) in targets.iter().enumerate() {
+        sums.push_str(&format!("{}  trine-{}.tar.gz\n", i.to_string().repeat(64), t));
+    }
+    sums.push_str(&format!("{}  trine-x86_64-pc-windows-msvc.zip\n", "a".repeat(64)));
+    std::fs::write(tmp.join("SUMS"), &sums).unwrap();
+    let o = Command::new("python3").arg(root().join("tools/package_manifests.py")).args(["v1.2.3"]).arg(tmp.join("SUMS")).arg(tmp.join("m")).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let rb = std::fs::read_to_string(tmp.join("m/trine.rb")).unwrap();
+    for (i, t) in targets.iter().enumerate() {
+        assert!(rb.contains(&format!("releases/download/v1.2.3/trine-{}.tar.gz\"\n      sha256 \"{}\"", t, i.to_string().repeat(64))), "{}", rb);
+    }
+    assert!(rb.contains("version \"1.2.3\""));
+    let inst = std::fs::read_to_string(tmp.join("m/koongipaloongi.Trine.installer.yaml")).unwrap();
+    assert!(inst.contains(&format!("InstallerSha256: {}", "A".repeat(64))) && inst.contains("PackageVersion: 1.2.3"), "{}", inst);
+    // and a release missing a platform is refused rather than half-described
+    std::fs::write(tmp.join("SUMS"), sums.lines().skip(1).collect::<Vec<_>>().join("\n")).unwrap();
+    let o = Command::new("python3").arg(root().join("tools/package_manifests.py")).args(["v1.2.3"]).arg(tmp.join("SUMS")).arg(tmp.join("m2")).output().unwrap();
+    assert!(!o.status.success());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// SHA-256 for the tests (the same algorithm as src/hash.rs, via the system's tools)
+fn crate_sha256(bytes: &[u8]) -> String {
+    let p = std::env::temp_dir().join(format!("trine-sha-{}-{}", std::process::id(), bytes.len()));
+    std::fs::write(&p, bytes).unwrap();
+    let o = Command::new("sh").arg("-c").arg(format!("(sha256sum '{0}' 2>/dev/null || shasum -a 256 '{0}') | cut -d' ' -f1", p.display())).output().unwrap();
+    let _ = std::fs::remove_file(&p);
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}

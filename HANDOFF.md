@@ -8,12 +8,13 @@ contribute in CONTRIBUTING.md.
 
 - **Version 1.0.0**, licensed MIT OR Apache-2.0.
 - Every milestone of the Road to 1.0 is done except two pieces:
-  - **M0 P8: prebuilt binaries and installers** (shell, PowerShell, Homebrew, winget). Not
-    started: it needs CI release runners.
+  - **Homebrew and winget publishing.** Prebuilt binaries, `install.sh` and `install.ps1` are
+    done (P8); each release carries a formula and winget manifests, but the tap repository and
+    the winget-pkgs submission are by hand (docs/INSTALL.md).
   - **M10: the outside reading of the security model.** The threat model is written and every
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it.
-- Tests: 69 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
+- Tests: 70 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
   escapes, tutorial) + 3 unit; conformance 113 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last

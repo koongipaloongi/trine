@@ -32,3 +32,8 @@ tools/release_check.sh            # stops at the first failure
 12. Version: bump `Cargo.toml`, tag `vX.Y.Z`, write the release notes in CHANGELOG.md from the
     log rows since the previous tag (what changed for users first, internals after).
 13. The tarball contains no build output (`target/`, `.trine/`, `site/`).
+14. Publish the GitHub release for the tag (title "Trine X.Y.Z", notes from CHANGELOG.md). The
+    release workflow builds, attests and attaches the binaries, then installs them on every
+    platform: check that its `verify` jobs pass (docs/INSTALL.md).
+15. Homebrew and winget: commit the release's `trine.rb` to the tap, and submit its winget
+    manifests (docs/INSTALL.md).

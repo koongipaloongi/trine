@@ -50,7 +50,7 @@ claude.ai account:
    the plugin and without it; the `Δ` column is what the plugin adds. Results go to
    `plugin/evals/results/` (ignored by git).
 2. Open https://claude.ai/directory/manage, **Submit new**, **Plugin bundle**; repository
-   `koongipaloongi/trine`, plugin path `plugin`. Select **Validate** and fix anything marked
+   `koongipaloongi/trine`, plugin path `plugin` (exactly; validating the repository root flags `Cargo.lock`). Select **Validate** and fix anything marked
    **Blocking** (the CLI's checks pass in CI; the portal adds its own).
 3. The icon (`plugin/.claude-plugin/icon.png`) is taken the first time the plugin is saved in the
    portal and can't be changed afterwards: it's final as committed.

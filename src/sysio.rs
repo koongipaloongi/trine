@@ -451,6 +451,12 @@ fn resolve(root: &Path, name: &str, for_write: bool) -> Result<PathBuf, String> 
     if name.is_empty() || Path::new(name).is_absolute() || b[0] == b'/' || (cfg!(windows) && (b[0] == b'\\' || drive || name.contains(':') || name.contains('\\'))) {
         return Err(format!("'{}' is outside the directory", name));
     }
+    // Windows drops a trailing dot or space from a name ("a.txt." opens "a.txt"), but only
+    // where the path goes through Win32's normalization: refused in every engine instead, so
+    // they agree and a check on names can't be fooled by it (#11)
+    if cfg!(windows) && name.split('/').any(|p| p != "." && p != ".." && (p.ends_with('.') || p.ends_with(' '))) {
+        return Err(format!("'{}': Windows doesn't keep a name that ends in a dot or a space", name));
+    }
     // `..` climbing above the directory is outside, whether or not the target exists (nothing
     // about the outside is revealed, and WASI, which can't see it, says the same)
     let mut depth = 0i64;

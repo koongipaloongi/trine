@@ -21,9 +21,17 @@ pub fn parse_int(s: &str) -> Option<i64> {
     Some(v)
 }
 
-/// Decimal floats only: optional sign, digits with an optional fraction (at least one digit),
-/// optional exponent. No spaces, no "inf"/"nan", no hex. Correctly rounded.
+/// Decimal floats: optional sign, digits with an optional fraction (at least one digit),
+/// optional exponent. No spaces, no hex. Correctly rounded. Also exactly what `str` prints for the
+/// values that aren't finite, `inf`, `-inf` (or `+inf`) and `NaN`, so every Float round-trips
+/// (#18); other spellings (`Infinity`, `nan`) aren't accepted.
 pub fn parse_float(s: &str) -> Option<f64> {
+    match s {
+        "inf" | "+inf" => return Some(f64::INFINITY),
+        "-inf" => return Some(f64::NEG_INFINITY),
+        "NaN" => return Some(f64::NAN),
+        _ => {}
+    }
     if !float_syntax(s.as_bytes()) {
         return None;
     }

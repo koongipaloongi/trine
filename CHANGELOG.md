@@ -3,6 +3,36 @@
 
 ## Unreleased
 
+- **Faster updates in the interpreter and the VM (#8).** `g[i][j] = v`, a list updated inside a
+  record (`st = bump(st, i)` with `St(xs, n) => ... ys[i] = v`), and values passed on in general
+  no longer copy what they update: the interpreter moves a local variable's value on its last use
+  (a small liveness analysis, `src/lastuse.rs`) and takes a row out of its container while it is
+  updated, and the VM uses the same ownership analysis as native code by default (`--no-reuse`
+  turns it off). The issue's examples went from 9 to 14 seconds down to under 0.1 on both engines.
+- **`--max-mem` on every engine (#10).** The interpreter and the VM count what a program allocates
+  and stop with the same `memory limit reached` error as native code (they used to refuse the
+  flag, and `--untrusted`'s 1G limit wasn't enforced on them). Running out of memory is an
+  `out of memory` error naming the file on every engine, not an abort; a limit hit outside the
+  program's code no longer shows the position `0:0`.
+- **`trine fix --apply` no longer breaks a tuple `var` (#9)**: when only some names in
+  `var (a, b)` are reassigned, the warning says how to split the binding and no "certain" fix
+  turns it into `let`.
+- **Stack traces through lambdas match (#12)**: the interpreter showed an extra frame for a call
+  through a lambda (a spawned task's included); a lambda's body is part of its function, as in
+  the VM and native code.
+- **Built executables take their arguments (#13)**: `./program a b` passes `a b` (only arguments
+  after `--` used to reach the program, and everything else was dropped silently); an unknown
+  option before them is an error.
+- **`parse_float` reads `inf`, `-inf` and `NaN` (#18)**, exactly as `str` prints them, so every
+  Float round-trips.
+- **Windows: names ending in a dot or a space are refused (#11)** on every engine; Win32 drops
+  them, so native code used to open `inside.txt` for `inside.txt.` and the others didn't.
+- **Int `/` and `%` now follow the spec (#7)**: floor division, and a remainder with the sign of
+  the divisor, as in Python. 1.0.0 used Euclidean division instead, which gives different
+  answers when the divisor is negative (`7 / -2` was `-3`, now `-4`; `7 % -2` was `1`, now `-1`);
+  results with a positive divisor are unchanged. Float `%` takes the sign of the divisor as well
+  (`7.0 % -2.0` is `-1.0`). The bounds-check verifier's model of `%` was corrected to match,
+  so an index computed with a negative divisor keeps its check.
 - **A Claude plugin.** `claude plugin marketplace add koongipaloongi/trine`, then
   `claude plugin install trine-lang@trine-lang`: one skill that teaches Claude the language card,
   the check-and-fix loop and the most common mistakes, with the spec and reference pages to open

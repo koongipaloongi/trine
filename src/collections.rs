@@ -47,6 +47,10 @@ impl Table {
         let i = *self.index.get(&key(k)?)?;
         self.entries[i].as_ref().map(|(_, v)| v)
     }
+    pub fn get_mut(&mut self, k: &Value) -> Option<&mut Value> {
+        let i = *self.index.get(&key(k)?)?;
+        self.entries[i].as_mut().map(|(_, v)| v)
+    }
     pub fn contains(&self, k: &Value) -> bool {
         key(k).map_or(false, |k| self.index.contains_key(&k))
     }

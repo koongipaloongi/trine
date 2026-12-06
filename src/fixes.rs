@@ -252,7 +252,8 @@ pub fn suggest(e: &Error, src: &str) -> Vec<Fix> {
             }
         }
         "var-never-reassigned" => {
-            if let Some(at) = find_word(line, "var", col) {
+            // only when `let` is right for the whole binding (not a `var (a, b)` with b reassigned)
+            if let Some(at) = find_word(line, "var", col).filter(|_| m.contains("declare it with `let`")) {
                 out.push(fix("declare it with `let`".into(), "certain", vec![replace_on_line(li, at, 3, "let")]));
             }
         }

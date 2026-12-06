@@ -25,7 +25,7 @@ Claude still writes Trine and says the code hasn't been checked.
 
 ## Version
 
-Plugin 1.0.4, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
+Plugin 1.0.5, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
 problems at https://github.com/koongipaloongi/trine/issues.
 
 ## License

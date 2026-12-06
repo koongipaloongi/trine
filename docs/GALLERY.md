@@ -84,6 +84,7 @@ keeps it current.
 | example | what it shows |
 |---|---|
 | [`comprehensions.tr`](../examples/comprehensions.tr) | M1 conveniences: comprehensions, updates like `+=`, nested index assignment, repetition, |
+| [`division.tr`](../examples/division.tr) | Floor division: `/` and `%` on Ints round toward negative infinity, as in Python. |
 | [`ffi.tr`](../examples/ffi.tr) | C math from Trine: `extern fn` declares a libm function on numbers (no permission needed for pure math). |
 | [`higher_order.tr`](../examples/higher_order.tr) | Generic functions with zero annotations: map/filter/fold are inferred polymorphic |
 | [`immediates.tr`](../examples/immediates.tr) | Small values without allocation: Ints, Bools and nullary constructors are immediates, and Option of them is cheap. |

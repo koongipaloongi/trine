@@ -9,6 +9,13 @@ trine run program.tr --native              # build and run
 
 **Done when:** all golden programs run natively with identical output. **Status: done.**
 
+A built executable takes the same permissions and limits as `trine run` (`--allow-read=dir`,
+`--max-time=5`, `--untrusted`, ...), then the program's own arguments: everything from the first
+argument that isn't an option, or everything after `--`. So `./program input.txt` and
+`./program --allow-read=. -- --verbose` both work; an option the runtime doesn't know, before the
+program's arguments, is an error that says to put it after `--` (it used to be dropped silently,
+with any arguments after it).
+
 ## How it works
 
 `src/cgen.rs` transcribes the ownership IR into C after the Perceus pass (borrowing and drop-reuse)

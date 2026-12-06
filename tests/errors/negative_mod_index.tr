@@ -1,0 +1,8 @@
+# `%` takes the sign of the divisor, so `n % -3` is never positive and an index made from it
+# must keep its bounds check (issue #7: the verifier assumed `%` is never negative)
+fn pick(xs: List[Int], n: Int) -> Int:
+  xs[n % -3]
+
+fn main():
+  print(pick([10, 20, 30], 3))
+  print(pick([10, 20, 30], 1))

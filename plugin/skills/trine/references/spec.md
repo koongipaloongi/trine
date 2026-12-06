@@ -311,8 +311,10 @@ name.
 
 - Evaluation is strict, left to right (arguments, operands, list/map literals, fields).
 - Int is 64-bit two's complement and **never wraps**: overflow is a run-time error. `/` on
-  Ints is floor division and `%` its matching remainder (sign of the divisor); dividing by
-  zero is an error. Float is IEEE-754 double; comparing NaN with `< <= > >=` is an error.
+  Ints is floor division (rounding toward negative infinity) and `%` its matching remainder,
+  with the sign of the divisor, so `a == (a / b) * b + a % b`: `7 / -2` is `-4` and `7 % -2`
+  is `-1`, as in Python. `%` on Floats takes the sign of the divisor too. Dividing by zero is
+  an error. Float is IEEE-754 double; comparing NaN with `< <= > >=` is an error.
 - Slices: `x[a:b]` is a new List or Str holding elements (characters) `a` to `b - 1` of `x`;
   `x[:b]` starts at 0 and `x[a:]` runs to the end. They need `0 <= a <= b <= len(x)`: anything
   else is an error (`slice [2:9] is out of bounds for a string of length 5`), as an index out

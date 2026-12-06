@@ -85,7 +85,8 @@ fn main():
 ## Rules that differ from Python
 
 - Ints are 64-bit and **never wrap**: overflow stops the program with an error. `/` on Ints is
-  floor division; `%` matches it. No implicit Int↔Float: use `float(i)`, `int(x)`.
+  floor division and `%` has the sign of the divisor, as in Python (`7 / -2` is `-4`, `7 % -2`
+  is `-1`). No implicit Int↔Float: use `float(i)`, `int(x)`.
 - Values, not references: `var b = a` then `b[0] = 9` leaves `a` unchanged (copy-on-write, so
   it's free unless both are used). Functions can't change their arguments: return the new value.
 - `push(xs, x)` **returns** the new list: write `xs = push(xs, x)` (in place when `xs` is unique).

@@ -94,7 +94,7 @@ trine run p.tr --max-steps=1000000 --max-time=5 --max-mem=256M --max-output=1M
 |---|---|---|
 | `--max-steps=N` | more than N steps: a step is one call of a function you wrote or a lambda, or one loop iteration (each loop test, the last one included) | **identical in all three engines** (tested), so a program stops at the same point everywhere: deterministic, unlike time. Loops inside scheduled kernels (`.sched`) aren't counted. Native builds count only when built for it (a separate cached build; a plain `trine build` executable refuses the flag instead of ignoring it), because counting costs speed (fib: 7 → 55 ms) |
 | `--max-time=S` | S seconds of wall-clock time | all engines; output already written stays |
-| `--max-mem=SIZE` | the heap would grow past SIZE (`64M`, `1G`) | native code (address-space cap) |
+| `--max-mem=SIZE` | the heap would grow past SIZE (`64M`, `1G`) | all engines: native code caps its address space; the interpreter and the VM count what the program allocates |
 | `--max-output=SIZE` | printing a line would exceed SIZE bytes | the line that doesn't fit isn't printed |
 
 Each limit ends the run with a runtime error naming the flag (`step limit reached
@@ -115,7 +115,7 @@ never runs it otherwise: no build scripts, no macros, no code from packages at c
 | gap | consequence | plan |
 |---|---|---|
 | **Limits are opt-in** | without flags, an infinite loop runs forever and an allocation loop runs until the OS stops it | `--untrusted` turns them all on (30 s, 16M of output, 1G of memory) and refuses the grants that give everything |
-| **`--max-mem` is native-only and approximate** | it caps the process's address space (Linux); the interpreter can't cap its own memory cleanly (capping its process would crash it rather than report the limit), so `--interp`/`--vm` refuse the flag and plain `trine run` compiles first | an allocator-level cap if needed |
+| **`--max-mem` on the interpreter and the VM** (closed) | **closed:** they count every allocation the program makes and stop with the same `memory limit reached` error as native code, so `--untrusted`'s 1G applies to them too (before, they refused the flag, and the preset's limit went unenforced). A failed allocation is an `out of memory` error on every engine, not an abort (#10). Native code's cap is on its address space, so it is approximate there | |
 | **Standard output is ungated** | any program can print | intended: output is how programs answer; `--max-output` caps its size |
 | **Resolve-then-open race (macOS, Windows, old Linux)** | a *different* process that can modify a granted directory tree can swap a directory for a link between Trine's path check and the open, redirecting one operation | **closed on Linux 5.6+:** every open and listing goes through `openat2(RESOLVE_BENEATH)` from the granted directory, so the kernel refuses any step out (tested by racing it). Elsewhere the check-then-open remains; Trine programs themselves can't race (tasks can't hold a `Dir`) |
 | **Type-checker blowup on purpose** (closed) | **closed:** a type that would have over 100,000 parts written out stops checking at once with `type-too-large` (a file that took over a minute now fails in milliseconds); sizes are measured on the shared form, so real programs pay nothing | |

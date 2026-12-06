@@ -194,7 +194,9 @@ static void rt_error(int line, int col, const char *msg) {
         rt_main_error(t);                 /* does not return */
     }
     fflush(stdout);
-    fprintf(stderr, "%s:%d: runtime error: %s\n%s", w, col, msg, st);
+    /* no position (a limit noticed outside the program's code): the file alone, not `file:0:0` */
+    if (line == 0) fprintf(stderr, "%s: runtime error: %s\n", trine_path, msg);
+    else fprintf(stderr, "%s:%d: runtime error: %s\n%s", w, col, msg, st);
     exit(1);
 }
 static void rt_errorf(int line, int col, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -231,7 +233,7 @@ static void rt_oom(void) {
         char m[96]; snprintf(m, sizeof m, "memory limit reached (--max-mem=%lld)", (long long)rt_max_mem);
         rt_error(0, 0, m);
     }
-    fflush(stdout); fprintf(stderr, "out of memory\n"); exit(1);
+    fflush(stdout); fprintf(stderr, "%s: runtime error: out of memory\n", trine_path); exit(1);
 }
 /* a call's depth or step budget ran out (the check is one predictable branch per call) */
 static void rt_call_limit(int64_t dp, int line, int col);
@@ -904,6 +906,27 @@ static int rt_cmp(V a, V b, int line, int col) {
 /* ---------------- arithmetic ---------------- */
 
 #define OVERFLOW_MSG "integer overflow (Trine Ints never silently wrap)"
+/* Int division rounds toward negative infinity and `%` takes the sign of the divisor (floor
+   division, SPEC 4; Python's // and %); Float `%` follows the same sign rule */
+static inline int64_t rt_idiv(int64_t x, int64_t y, int line, int col) {
+    if (y == 0) rt_error(line, col, "division by zero");
+    if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
+    int64_t q = x / y, r = x % y;
+    if (r != 0 && ((r < 0) != (y < 0))) q -= 1;
+    return q;
+}
+static inline int64_t rt_imod(int64_t x, int64_t y, int line, int col) {
+    if (y == 0) rt_error(line, col, "division by zero");
+    if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
+    int64_t r = x % y;
+    if (r != 0 && ((r < 0) != (y < 0))) r += y;
+    return r;
+}
+static inline double rt_fmod(double x, double y) {
+    double r = fmod(x, y);
+    if (r != 0 && ((r < 0) != (y < 0))) r += y;
+    return r;
+}
 static V arith_slow(int op, V a, V b, int line, int col);
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD };
 static inline V rt_add(V a, V b, int line, int col) {
@@ -925,10 +948,7 @@ static V arith_slow(int op, V a, V b, int line, int col) {
         int64_t x = a.u.i, y = b.u.i;
         if (y == 0) rt_error(line, col, "division by zero");
         if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
-        int64_t q = x / y, r = x % y;
-        if (op == OP_DIV) { if (r < 0) q = y > 0 ? q - 1 : q + 1; return mk_int(q); }
-        if (r < 0) r += y < 0 ? -y : y;
-        return mk_int(r);
+        return mk_int(op == OP_DIV ? rt_idiv(x, y, line, col) : rt_imod(x, y, line, col));
     }
     if (a.tag == T_FLOAT && b.tag == T_FLOAT) {
         double x = a.u.f, y = b.u.f;
@@ -937,7 +957,7 @@ static V arith_slow(int op, V a, V b, int line, int col) {
         case OP_SUB: return mk_float(x - y);
         case OP_MUL: return mk_float(x * y);
         case OP_DIV: return mk_float(x / y);
-        default: { double r = fmod(x, y); if (r < 0) r += fabs(y); return mk_float(r); }
+        default: return mk_float(rt_fmod(x, y));
         }
     }
     if (op == OP_ADD && IS_OBJ(a, K_STR) && IS_OBJ(b, K_STR)) {
@@ -1002,22 +1022,6 @@ static V rt_str_i(int64_t v) {
     if (v < 0) t[23 - n++] = '-';
     return str_v_ascii(t + 24 - n, n);
 }
-/* unboxed Int division / remainder (Euclidean, as in the interpreter) and Float remainder */
-static inline int64_t rt_idiv(int64_t x, int64_t y, int line, int col) {
-    if (y == 0) rt_error(line, col, "division by zero");
-    if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
-    int64_t q = x / y, r = x % y;
-    if (r < 0) q = y > 0 ? q - 1 : q + 1;
-    return q;
-}
-static inline int64_t rt_imod(int64_t x, int64_t y, int line, int col) {
-    if (y == 0) rt_error(line, col, "division by zero");
-    if (x == INT64_MIN && y == -1) rt_error(line, col, OVERFLOW_MSG);
-    int64_t r = x % y;
-    if (r < 0) r += y < 0 ? -y : y;
-    return r;
-}
-static inline double rt_fmod(double x, double y) { double r = fmod(x, y); if (r < 0) r += fabs(y); return r; }
 
 static V rt_neg(V a, int line, int col) {
     if (a.tag == T_INT) { if (a.u.i == INT64_MIN) rt_error(line, col, "integer overflow"); return mk_int(-a.u.i); }
@@ -1366,6 +1370,17 @@ static V cap_resolve(const char *root, const char *name, int for_write, char *ou
 #if defined(RT_WIN32)
     /* "a.txt:stream" (an alternate data stream) and "dir\\..\\x" (another separator) */
     if (strchr(name, ':') || strchr(name, '\\')) return cap_errf("'%s' is outside the directory", name);
+    /* a part ending in a dot or a space: Win32 drops it ("a.txt." opens "a.txt"); refused, as in
+       sysio.rs, so every engine agrees (#11) */
+    for (const char *q = name; *q;) {
+        const char *e = strchr(q, '/');
+        size_t len = e ? (size_t)(e - q) : strlen(q);
+        int dots = (len == 1 && q[0] == '.') || (len == 2 && q[0] == '.' && q[1] == '.');
+        if (len && !dots && (q[len - 1] == '.' || q[len - 1] == ' '))
+            return cap_errf("'%s': Windows doesn't keep a name that ends in a dot or a space", name);
+        q += len;
+        if (*q == '/') q++;
+    }
 #endif
     /* `..` climbing above the directory is outside, whether or not the target exists */
     {
@@ -1502,7 +1517,20 @@ static void rt_parse_grants(int argc, char **argv) {
                 list[(*cnt)++] = t;
             }
         }
-        /* anything else is ignored (as the interpreter ignores its own flags) */
+        /* the program's own arguments start at its first one that isn't an option, so
+           `prog input.txt` works; an option that isn't the runtime's is a mistake, not ignored
+           (a built program used to drop both silently, #13) */
+        else if (strncmp(a, "--", 2)) { for (int j = i; j < argc; j++) g_args[g_nargs++] = argv[j]; break; }
+        else {
+            const char *me = strrchr(argv[0], '/');
+#if defined(RT_WIN32)
+            const char *me2 = strrchr(argv[0], '\\');
+            if (me2 && (!me || me2 > me)) me = me2;
+#endif
+            me = me ? me + 1 : argv[0];
+            fprintf(stderr, "%s: unknown option '%s' (the program's own options go after `--`: %s -- %s)\n", me, a, me, a);
+            exit(2);
+        }
     }
     /* --untrusted: limits on unless given, and no grant that gives everything (as sysio.rs) */
     if (untrusted) {
@@ -1655,7 +1683,12 @@ static V rt_text_builtin(int id, V *a, int n, int line, int col) {
             } break;
     case 42: if (n == 1 && IS_OBJ(a[0], K_STR)) {                                   /* parse_float */
                 Str *s = AS_STR(a[0]);
-                if ((int64_t)strlen(s->data) != s->len || !float_syntax(s->data, s->len)) return cap_none();
+                if ((int64_t)strlen(s->data) != s->len) return cap_none();
+                /* what `str` prints for the values that aren't finite reads back (as text.rs) */
+                if (!strcmp(s->data, "inf") || !strcmp(s->data, "+inf")) return cap_some(mk_float(INFINITY));
+                if (!strcmp(s->data, "-inf")) return cap_some(mk_float(-INFINITY));
+                if (!strcmp(s->data, "NaN")) return cap_some(mk_float(NAN));
+                if (!float_syntax(s->data, s->len)) return cap_none();
                 return cap_some(mk_float(strtod(s->data, NULL)));
             } break;
     case 43: case 44: if (n == 2 && IS_OBJ(a[0], K_STR) && IS_OBJ(a[1], K_STR)) {     /* starts_with, ends_with */

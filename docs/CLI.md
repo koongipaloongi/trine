@@ -35,7 +35,9 @@ tests. Stable.
 
 ### `trine build`
 
-`trine build <file.tr> [-o exe]`: a native executable (NATIVE.md). Stable. `--debug` (bounds
+`trine build <file.tr> [-o exe]`: a native executable (NATIVE.md), which takes the same
+permissions and limits as `trine run`, then its own arguments (from the first that isn't an
+option, or after `--`). Stable. `--debug` (bounds
 re-checked, call stacks in errors), `--release` (-O3), `--pgo` (profile-guided: trains by running
 it once with the arguments after `--`), `--target T` (cross-compile with zig cc), `--emit-c FILE`.
 
@@ -124,7 +126,9 @@ it compiles. Stable.
 
 ### `trine ir`
 
-`trine ir <file.tr> [--naive | --no-borrow | --reuse]`: the ownership IR. Internal.
+`trine ir <file.tr> [--naive | --no-borrow | --no-reuse]`: the ownership IR. Internal. The VM
+(`trine run --vm`) takes the same flags; like native code, it reuses by default (takes and
+drop-reuse), and `--no-reuse` turns that off.
 
 ### `trine rc`
 

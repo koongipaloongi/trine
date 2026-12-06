@@ -1848,6 +1848,12 @@ fn assign_at(target: Expr, value: Expr, span: Span, aspan: Span, path: &str) -> 
     }
 }
 
+/// A container `nested_assign` takes a row into (`#a.r1`, `#a.r2`, ...): the interpreter moves
+/// the row out of its container instead of sharing it, since it is put back right after.
+pub fn is_row_take(name: &str) -> bool {
+    name.starts_with('#') && name.rsplit_once(".r").map_or(false, |(_, k)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// `g[r][c] = v`: the value, then the indexes left to right, then the row is taken out
 /// (`var row = g[r]`: a take, so a unique row is updated in place), updated and put back.
 fn nested_assign(target: Expr, value: Expr, span: Span, path: &str) -> Option<Stmt> {

@@ -321,6 +321,9 @@ pub struct Interp {
     next_handler: usize,
     /// a `return` in a loop body is unwinding through generator bodies to the loop with this id
     escaping: Option<usize>,
+    /// `Var` reads that are a local variable's last use (lastuse.rs): they move the value out
+    /// instead of sharing it, so it stays unique and updates to it happen in place (#8)
+    moves: std::collections::HashSet<usize>,
 }
 
 const MAX_DEPTH: usize = 20_000;
@@ -342,7 +345,8 @@ impl Interp {
                 Item::Trait(_) | Item::Impl(_) => {}
             }
         }
-        Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None }
+        let moves = fns.values().flat_map(|f| crate::lastuse::last_uses(f)).collect();
+        Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None, moves }
     }
 
     /// Run one function that takes nothing (a test, M7)
@@ -401,6 +405,30 @@ impl Interp {
             return Ok(Value::Builtin(b));
         }
         Err(rt(span, format!("unknown name `{}`", n)))
+    }
+
+    /// a last use: the variable's value, moved out (the variable is never read again)
+    fn take_var(&mut self, n: &str) -> Option<Value> {
+        self.var_mut(n).map(|v| std::mem::replace(v, Value::Unit))
+    }
+
+    /// `c[ix]` moved out of a unique list or map `c`, leaving a placeholder until it is put back;
+    /// `None` (read it the usual way) when `c` is shared or `ix` isn't there
+    fn take_row(&mut self, c: &str, ix: &str) -> Option<Value> {
+        let i = self.scopes.iter().rev().find_map(|s| s.get(ix)).cloned()?;
+        match self.var_mut(c)? {
+            Value::List(rc) => {
+                let v = Rc::get_mut(rc)?;
+                let Value::Int(i) = i else { return None };
+                let slot = v.get_mut(usize::try_from(i).ok()?)?;
+                Some(std::mem::replace(slot, Value::Unit))
+            }
+            Value::Map(rc) => {
+                let t = Rc::get_mut(rc)?;
+                t.get_mut(&i).map(|slot| std::mem::replace(slot, Value::Unit))
+            }
+            _ => None,
+        }
     }
 
     fn var_mut(&mut self, n: &str) -> Option<&mut Value> {
@@ -472,12 +500,11 @@ impl Interp {
                     frame.insert(p.clone(), a);
                 }
                 let saved = std::mem::replace(&mut self.scopes, vec![frame]);
-                let mut r = self.expr(&c.body);
+                let r = self.expr(&c.body);
                 self.scopes = saved;
                 self.depth -= 1;
-                if let Err(Ctrl::Err(e)) = &mut r {
-                    e.unwound(span);
-                }
+                // no frame of its own: a lambda's body is part of the function that wrote it, as
+                // in the VM and native stacks (a call through one, or a task's, showed twice, #12)
                 // `return` / `?` inside a lambda leaves the lambda (as in the IR engines)
                 match r {
                     Err(Ctrl::Return(v)) => Ok(v),
@@ -574,6 +601,18 @@ impl Interp {
     fn stmt(&mut self, s: &Stmt) -> R<Value> {
         match s {
             Stmt::Let { name, value, .. } => {
+                // `g[r][c] = v`'s row comes out of its container (put back after the update), so
+                // a unique row updates in place; native code and the VM do the same (#8)
+                if crate::parser::is_row_take(name) {
+                    if let ExprKind::Index(b, i) = &value.kind {
+                        if let (ExprKind::Var(c), ExprKind::Var(ix)) = (&b.kind, &i.kind) {
+                            if let Some(row) = self.take_row(c, ix) {
+                                self.scopes.last_mut().unwrap().insert(name.clone(), row);
+                                return Ok(Value::Unit);
+                            }
+                        }
+                    }
+                }
                 let v = self.expr(value)?;
                 self.scopes.last_mut().unwrap().insert(name.clone(), v);
                 Ok(Value::Unit)
@@ -780,7 +819,14 @@ impl Interp {
             ExprKind::Str(s) => Value::Str(s.as_str().into()),
             ExprKind::Bool(b) => Value::Bool(*b),
             ExprKind::Unit => Value::Unit,
-            ExprKind::Var(n) => self.lookup(n, sp)?,
+            ExprKind::Var(n) => {
+                if self.moves.contains(&(e as *const Expr as usize)) {
+                    if let Some(v) = self.take_var(n) {
+                        return Ok(v);
+                    }
+                }
+                self.lookup(n, sp)?
+            }
             ExprKind::Map(pairs) => {
                 let mut kv = Vec::with_capacity(pairs.len());
                 for (k, v) in pairs {
@@ -887,6 +933,9 @@ impl Interp {
                 for arm in arms {
                     let mut binds = Vec::new();
                     if match_pattern(&arm.pattern, &v, &mut binds) {
+                        // the bindings are all the arm needs: letting go of the matched value
+                        // first leaves them unique when it was (a moved record's fields, #8)
+                        drop(v);
                         self.scopes.push(binds.into_iter().collect());
                         let r = self.block(&arm.body);
                         self.scopes.pop();
@@ -1630,6 +1679,25 @@ fn compare(a: &Value, b: &Value, sp: Span) -> R<std::cmp::Ordering> {
     }
 }
 
+/// `/` on Ints: floor division, rounding toward negative infinity (SPEC 4; Python's `//`).
+/// `None` on overflow (`MIN / -1`); the caller has ruled out division by zero.
+pub fn floor_div(a: i64, b: i64) -> Option<i64> {
+    let (q, r) = (a.checked_div(b)?, a.checked_rem(b)?);
+    Some(if r != 0 && (r < 0) != (b < 0) { q - 1 } else { q })
+}
+
+/// `%` on Ints: the remainder matching floor division, with the sign of the divisor.
+pub fn floor_mod(a: i64, b: i64) -> Option<i64> {
+    let r = a.checked_rem(b)?;
+    Some(if r != 0 && (r < 0) != (b < 0) { r + b } else { r })
+}
+
+/// `%` on Floats: the same rule, the sign of the divisor (Python's `%`).
+pub fn float_mod(a: f64, b: f64) -> f64 {
+    let r = a % b;
+    if r != 0.0 && (r < 0.0) != (b < 0.0) { r + b } else { r }
+}
+
 pub fn binop_value(op: BinOp, l: Value, r: Value, sp: Span) -> Result<Value, Error> {
     binop(op, l, r, sp).map_err(Error::from)
 }
@@ -1645,13 +1713,13 @@ fn binop(op: BinOp, l: Value, r: Value, sp: Span) -> R<Value> {
         (Sub, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_sub(*b).ok_or_else(overflow)?),
         (Mul, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_mul(*b).ok_or_else(overflow)?),
         (Div, Value::Int(_), Value::Int(0)) | (Mod, Value::Int(_), Value::Int(0)) => return Err(rt(sp, "division by zero")),
-        (Div, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_div_euclid(*b).ok_or_else(overflow)?),
-        (Mod, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_rem_euclid(*b).ok_or_else(overflow)?),
+        (Div, Value::Int(a), Value::Int(b)) => Value::Int(floor_div(*a, *b).ok_or_else(overflow)?),
+        (Mod, Value::Int(a), Value::Int(b)) => Value::Int(floor_mod(*a, *b).ok_or_else(overflow)?),
         (Add, Value::Float(a), Value::Float(b)) => Value::Float(a + b),
         (Sub, Value::Float(a), Value::Float(b)) => Value::Float(a - b),
         (Mul, Value::Float(a), Value::Float(b)) => Value::Float(a * b),
         (Div, Value::Float(a), Value::Float(b)) => Value::Float(a / b),
-        (Mod, Value::Float(a), Value::Float(b)) => Value::Float(a.rem_euclid(*b)),
+        (Mod, Value::Float(a), Value::Float(b)) => Value::Float(float_mod(*a, *b)),
         (Add, Value::List(a), Value::List(b)) => {
             let mut v = Vec::with_capacity(a.len() + b.len());
             v.extend(a.iter().cloned());

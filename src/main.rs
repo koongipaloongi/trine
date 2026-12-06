@@ -11,6 +11,8 @@ mod graph;
 mod hash;
 mod hygiene;
 mod interp;
+mod lastuse;
+mod memcap;
 mod ir;
 mod irvm;
 mod perceus;
@@ -432,10 +434,8 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 return Err(format!("{}{}", interp::EXIT, code));
             }
         }
-        "run" if sysio::grants().max_mem.is_some() && !sysio::grants().mem_from_preset && args.iter().any(|a| a == "--interp" || a == "--vm") => {
-            return Err("--max-mem is enforced by native code: drop --interp/--vm (the interpreter can't cap its own memory)".into());
-        }
         "run" if args.iter().any(|a| a == "--vm") => {
+            cap_memory(path);
             let strat = strategy(&args);
             let mut ir = perceus::prepare(&ir::lower_checked(prog, exec), strat);
             if args.iter().any(|a| a == "--prove") {
@@ -507,6 +507,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 eprintln!("[run: VM; building natively in the background]");
             }
             runcache::spawn_background_build(path, key);
+            cap_memory(path);
             let started = std::time::Instant::now();
             // tier up: once the background build lands, stop interpreting and continue natively
             // (replaying from the start and skipping the output already written)
@@ -546,6 +547,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         }
         "run" => {
             let stats = args.iter().any(|a| a == "--stats");
+            cap_memory(path);
             let mut it = interp::Interp::new(prog);
             it.run_main().map_err(|e| e.render(path, &src))?;
             if stats {
@@ -897,11 +899,22 @@ fn load_schedule(path: &str, args: &[String]) -> Result<Option<sched::Schedule>,
     sched::parse(&src).map(Some).map_err(|e| format!("{}: {}", p.display(), e))
 }
 
+/// The interpreter and the VM: `--max-mem` (or `--untrusted`'s preset) caps what the program
+/// allocates from here on, and running out of memory is a Trine error, not an abort (#10)
+fn cap_memory(path: &str) {
+    match sysio::grants().max_mem {
+        Some(m) => memcap::limit(m, path),
+        None => memcap::name(path),
+    }
+}
+
 fn strategy(args: &[String]) -> perceus::Strategy {
     if args.iter().any(|a| a == "--naive") {
         perceus::Strategy::Naive
     } else {
-        perceus::Strategy::Perceus { borrow: !args.iter().any(|a| a == "--no-borrow"), reuse: args.iter().any(|a| a == "--reuse") }
+        // reuse (takes and drop-reuse) is on by default, as in native code, so the VM updates
+        // the same things in place (#8); `--no-reuse` turns it off (`--reuse` is still accepted)
+        perceus::Strategy::Perceus { borrow: !args.iter().any(|a| a == "--no-borrow"), reuse: !args.iter().any(|a| a == "--no-reuse") }
     }
 }
 

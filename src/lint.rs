@@ -159,7 +159,17 @@ fn function(f: &FnDef, out: &mut Vec<Error>) {
         if d.reads == 0 {
             out.push(Error::new(d.span, format!("`{}` is never used", d.name)).kind("warning"));
         } else if d.mutable && d.writes == 0 {
-            out.push(Error::new(d.span, format!("`{}` is never reassigned: declare it with `let`", d.name)).kind("warning"));
+            // `var (a, b) = ...` makes every name mutable: when another of them is reassigned,
+            // `let` would break it (#9), so say how to split instead
+            let written: Vec<&str> = w.decls.iter().filter(|o| o.span == d.span && o.mutable && o.writes > 0).map(|o| o.name.as_str()).collect();
+            let msg = match written.first() {
+                None => format!("`{}` is never reassigned: declare it with `let`", d.name),
+                Some(o) => format!(
+                    "`{}` is never reassigned, but `{}` in the same `var (...)` is: to make only `{}` mutable, bind the tuple with `let` and copy it (`var {} = ...`)",
+                    d.name, o, o, o
+                ),
+            };
+            out.push(Error::new(d.span, msg).kind("warning"));
         }
     }
 }

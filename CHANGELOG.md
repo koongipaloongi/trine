@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+- **Security: a heap overflow in native code is closed.** A list's size in bytes was computed
+  without an overflow check, so `range(2**62)` wrapped around to a tiny buffer and the runtime
+  wrote past it (a crash; on another platform, memory corruption). Sizes that can't be allocated
+  are now "out of memory" on every engine, and the string buffer checks its growth too. Found
+  while making running out of memory a clean error (#10).
 - **List patterns in `match` (#15):** `[] => ...`, `[x] => ...`, `[first, ..rest] => ...`,
   `[..init, last] => ...`, `[a, .., z] => ...`, nested in other patterns as well
   (`("len", [VList(xs)]) => ...`). A match of list patterns that covers every length needs no

@@ -445,8 +445,10 @@ fn issues_from_the_first_outside_review_stay_fixed() {
     assert!(ok && !err.contains("applied"), "{}", err);
     let (ok, out, err) = trine(&["run", &tuple]);
     assert!(ok && out == "1 3\n", "{}", err);
-    // #10: running out of memory is an error naming the file on every engine, not an abort
-    let big = file("big.tr", "fn main():\n  let xs = range(4000000000000)\n  print(len(xs))\n");
+    // #10: running out of memory is an error naming the file on every engine, not an abort (a
+    // list no machine can allocate: 4e12 elements, tried first, are lazily granted by macOS,
+    // which then kills the program as it fills them)
+    let big = file("big.tr", "fn main():\n  let xs = range(2305843009213693952)\n  print(len(xs))\n");
     for engine in ["--interp", "--vm", "--native"] {
         let (ok, _, err) = trine(&["run", &big, engine]);
         assert!(!ok && err.contains("big.tr: runtime error: out of memory"), "{}: {}", engine, err);
@@ -2972,6 +2974,21 @@ fn readme_code_sample_prints_what_it_says() {
 /// - Linux: a granted directory swapped for a link mid-open can't leak what's outside it.
 #[test]
 fn known_security_gaps_stay_closed() {
+    // native code computed a list's size in bytes without checking for overflow: range(2**62)
+    // wrapped around to a tiny buffer and wrote past it (a heap overflow; found while fixing #10)
+    {
+        let dir = std::env::temp_dir().join(format!("trine-range-overflow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (k, n) in ["4611686018427387904", "9223372036854775807", "-9223372036854775807 - 1, 9223372036854775807"].iter().enumerate() {
+            let p = dir.join(format!("r{}.tr", k));
+            std::fs::write(&p, format!("fn main():\n  let xs = range({})\n  print(len(xs))\n", n)).unwrap();
+            for engine in ["--native", "--interp", "--vm"] {
+                let (ok, _, err) = trine(&["run", p.to_str().unwrap(), engine]);
+                assert!(!ok && err.contains("runtime error: out of memory"), "range({}) {}: {}", n, engine, err);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     let tmp = std::env::temp_dir().join(format!("trine-gaps-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();

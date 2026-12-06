@@ -444,8 +444,11 @@ static List *list_new(int64_t n) {
 static void list_grow(List *l, int64_t need) {
     if (need <= l->cap) return;
     int64_t c = l->cap ? l->cap : 4;
-    while (c < need) c *= 2;
+    while (c < need) c = c > INT64_MAX / 2 ? need : c * 2;
     size_t w = st_width(l->st == ST_EMPTY ? ST_V : l->st);
+    /* a size in bytes that doesn't fit in memory can't be allocated: checked before multiplying,
+       so it can't wrap around to a small buffer (range(2**62) did) */
+    if ((uint64_t)c > SIZE_MAX / (w > sizeof(V) ? w : sizeof(V))) rt_oom(); /* (and as tagged values, list_generalize) */
     if (l->dcls == 0 && l->d && w * c > POOL_MAX) {
         l->d = realloc(l->d, w * c);
         if (!l->d) rt_oom();
@@ -532,7 +535,11 @@ static V rt_char_str(const char *p, int64_t n) {
 /* growable byte buffer for formatting */
 typedef struct { char *p; int64_t n, cap; } Buf;
 static void buf_put(Buf *b, const char *s, int64_t n) {
-    if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2; b->p = realloc(b->p, b->cap); }
+    if (b->n + n + 1 > b->cap) {
+        if (n > INT64_MAX / 4 - b->n) rt_oom();
+        b->cap = (b->n + n + 1) * 2; b->p = realloc(b->p, b->cap);
+        if (!b->p) rt_oom();
+    }
     memcpy(b->p + b->n, s, n); b->n += n; b->p[b->n] = 0;
 }
 static void buf_s(Buf *b, const char *s) { buf_put(b, s, strlen(s)); }
@@ -1097,7 +1104,10 @@ static V rt_len(V v, int line, int col) {
 static V rt_range2(int64_t a, int64_t z) {
     List *l = list_new(0);
     l->st = ST_INT;
-    if (z > a) { list_grow(l, z - a); for (int64_t i = a; i < z; i++) LI(l)[i - a] = i; l->len = z - a; }
+    if (z > a) {
+        if ((uint64_t)z - (uint64_t)a > (uint64_t)INT64_MAX) rt_oom(); /* more elements than an Int counts */
+        list_grow(l, z - a); for (int64_t i = a; i < z; i++) LI(l)[i - a] = i; l->len = z - a;
+    }
     return mk_obj(l);
 }
 static V rt_chars(V s) {

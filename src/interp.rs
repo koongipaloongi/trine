@@ -1131,6 +1131,18 @@ fn list_own(b: &'static str, args: Vec<Value>, sp: Span) -> Result<Value, Error>
     }
 }
 
+/// `range(a, z)` as a list; one too large to allocate is "out of memory" (as native code says),
+/// not a panic or an abort
+fn int_range(a: i64, z: i64) -> Vec<Value> {
+    let n = if z > a { (z as i128 - a as i128) as usize } else { 0 };
+    let mut v = Vec::new();
+    if v.try_reserve_exact(n).is_err() {
+        crate::memcap::out_of_memory();
+    }
+    v.extend((a..z).map(Value::Int));
+    v
+}
+
 /// `checked_add` and the rest (#16): `None` where the operator would stop the program (overflow,
 /// division by zero); `/` and `%` round as the operators do (floor division)
 fn checked(b: &str, args: &[Value]) -> Option<Option<i64>> {
@@ -1367,11 +1379,11 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
             }
             ("range", [Value::Int(n)]) => {
                 bump(|s| s.allocations += 1);
-                Value::List(Rc::new((0..*n).map(Value::Int).collect()))
+                Value::List(Rc::new(int_range(0, *n)))
             }
             ("range", [Value::Int(a), Value::Int(z)]) => {
                 bump(|s| s.allocations += 1);
-                Value::List(Rc::new((*a..*z).map(Value::Int).collect()))
+                Value::List(Rc::new(int_range(*a, *z)))
             }
             ("range", [Value::Int(a), Value::Int(z), Value::Int(st)]) => {
                 if *st == 0 {

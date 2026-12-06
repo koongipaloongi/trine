@@ -87,6 +87,12 @@ unsafe impl GlobalAlloc for Cap {
     }
 }
 
+/// A collection too large to allocate at all (more bytes than memory can address): reported as
+/// running out of memory, as native code does, instead of Rust's "capacity overflow" panic
+pub fn out_of_memory() -> ! {
+    stop(1)
+}
+
 /// Cap what the program run from `path` may allocate from now on at `bytes` (as native code's
 /// `--max-mem`); messages name the file as native code's do.
 pub fn limit(bytes: u64, path: &str) {

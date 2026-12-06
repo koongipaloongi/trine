@@ -5,8 +5,8 @@
 
 No dependencies: a small Markdown converter that covers what the docs use (headings, fenced
 code, lists, tables, block quotes, paragraphs, inline code, bold, italics, links). Links
-between .md files are rewritten to the .html pages. Every page gets the same navigation, and
-`index.html` lists the pages in reading order. The build fails if a link points at a document
+between .md files are rewritten to the .html pages. Every page gets the same top bar (a few main links), and
+`docs.html` lists every page, grouped. The build fails if a link points at a document
 that doesn't exist, so the site can't ship with dead internal links.
 """
 import html
@@ -30,15 +30,40 @@ ORDER = [
     ("docs/PYTHON.md", "Python bridge"), ("docs/NATIVE.md", "Native code"), ("docs/PERF.md", "Performance"),
     ("docs/BENCHMARKS.md", "Benchmarks"), ("docs/FBIP.md", "In-place updates"), ("docs/FUZZING.md", "Fuzzing"),
     ("docs/SELFHOST.md", "Self-hosting"), ("docs/RELEASE.md", "Release checklist"), ("ROADMAP.md", "Roadmap"),
+    ("docs/BET1.md", "Bet 1: reference counting"), ("docs/BET2.md", "Bet 2: bounds checks"),
+    ("docs/BET3.md", "Bet 3: schedules"), ("docs/BET4.md", "Bet 4: the hashed store"), ("docs/LIBRARY.md", "The library"),
+]
+# links to repository files that aren't pages of the site go to GitHub
+REPO = "https://github.com/koongipaloongi/trine/blob/main/"
+SITE = set()  # the site's pages, by source path (set by main)
+
+# the top bar on every page: (target, label, the page it highlights on)
+TOP = [
+    ("playground/", "Playground", None), ("install.html", "Install", "docs/INSTALL.md"),
+    ("tutorial.html", "Tutorial", "docs/TUTORIAL.md"), ("card.html", "Card", "docs/CARD.md"),
+    ("spec.html", "Spec", "docs/SPEC.md"), ("docs.html", "Docs", "docs.html"),
+    ("benchmarks.html", "Benchmarks", "docs/BENCHMARKS.md"), ("https://github.com/koongipaloongi/trine", "GitHub", None),
+]
+# every page, grouped, on docs.html (pages not listed here go under "Under the hood")
+GROUPS = [
+    ("Start", ["README.md", "docs/INSTALL.md", "docs/TUTORIAL.md", "docs/TOUR.md", "docs/GALLERY.md", "docs/CARD.md"]),
+    ("The language", ["docs/SPEC.md", "docs/RECORDS.md", "docs/COLLECTIONS.md", "docs/GENERICS.md", "docs/TRAITS.md", "docs/TEXT.md",
+                      "docs/CONST.md", "docs/EFFECTS.md", "docs/MODULES.md", "docs/CAPABILITIES.md", "docs/PARALLEL.md"]),
+    ("Tools", ["docs/CLI.md", "docs/RUN.md", "docs/TESTING.md", "docs/PACKAGES.md", "docs/EDITOR.md", "docs/AGENTS.md",
+               "docs/FFI.md", "docs/PYTHON.md"]),
+    ("Under the hood", ["docs/NATIVE.md", "docs/PERF.md", "docs/BENCHMARKS.md", "docs/FBIP.md", "docs/BET1.md", "docs/BET2.md",
+                        "docs/BET3.md", "docs/BET4.md", "docs/FUZZING.md", "docs/SELFHOST.md"]),
+    ("The project", ["docs/COMPATIBILITY.md", "CHANGELOG.md", "docs/SECURITY.md", "CONTRIBUTING.md", "ROADMAP.md", "docs/RELEASE.md"]),
 ]
 
 CSS = """
-body{font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;color:#1d1d1f;background:#fbfbfa;display:flex}
-nav{width:15rem;flex:none;padding:1.2rem 1rem;border-right:1px solid #e4e4e0;height:100vh;position:sticky;top:0;overflow:auto;box-sizing:border-box;font-size:14px}
-nav a{display:block;color:#333;text-decoration:none;padding:.15rem .4rem;border-radius:4px}
+body{font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;color:#1d1d1f;background:#fbfbfa}
+nav{position:sticky;top:0;z-index:1;background:#fbfbfaee;backdrop-filter:blur(6px);border-bottom:1px solid #e4e4e0;padding:.55rem 1.5rem;display:flex;flex-wrap:wrap;align-items:center;gap:.15rem .3rem;font-size:15px}
+nav a{color:#333;text-decoration:none;padding:.2rem .55rem;border-radius:5px;white-space:nowrap}
+nav a:hover{background:#efefeb}
 nav a.here{background:#e8eef9;color:#1a4fb5;font-weight:600}
-nav .brand{font-weight:700;font-size:18px;margin-bottom:.8rem;display:block}
-main{max-width:52rem;padding:1.5rem 2.5rem 4rem;min-width:0}
+nav .brand{font-weight:700;font-size:18px;margin-right:.6rem;padding-left:0}
+main{max-width:52rem;margin:0 auto;padding:1.5rem 1.5rem 4rem;min-width:0}
 pre{background:#f2f2ef;padding:.8rem 1rem;border-radius:6px;overflow:auto;font-size:13.5px;line-height:1.45}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em}
 p code,li code,td code{background:#f0f0ec;padding:.05rem .3rem;border-radius:3px}
@@ -48,7 +73,9 @@ th{background:#f4f4f1}
 h1{font-size:1.9rem;margin-top:.3rem}h2{margin-top:2rem;border-bottom:1px solid #eee;padding-bottom:.2rem}
 blockquote{border-left:3px solid #ccd;margin:0;padding-left:1rem;color:#555}
 a{color:#1a4fb5}
-@media (max-width:760px){body{display:block}nav{width:auto;height:auto;position:static;border:0;border-bottom:1px solid #e4e4e0}main{padding:1rem}}
+.groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(14rem,1fr));gap:.5rem 2rem}
+.groups ul{padding-left:1.1rem;margin:.3rem 0 1rem}
+@media (max-width:760px){nav{padding:.45rem .7rem;font-size:14px}nav a{padding:.2rem .4rem}main{padding:1rem}}
 """
 
 
@@ -65,6 +92,8 @@ def inline(text, links, src_path):
         if p.startswith("`") and p.endswith("`") and len(p) > 1:
             out.append("<code>" + html.escape(p[1:-1]) + "</code>")
             continue
+        # HTML comments (the README's figure markers, the tour's program markers) aren't shown
+        p = re.sub(r"<!--.*?-->", "", p)
         p = html.escape(p, quote=False)
 
         def link(m):
@@ -72,9 +101,11 @@ def inline(text, links, src_path):
             if not re.match(r"^[a-z]+:", target) and not target.startswith("#"):
                 path, _, frag = target.partition("#")
                 full = os.path.normpath(os.path.join(os.path.dirname(src_path), path))
-                if path.endswith(".md"):
-                    links.append((src_path, full))
+                links.append((src_path, full))
+                if path.endswith(".md") and full in SITE:
                     target = page_name(full) + ("#" + frag if frag else "")
+                else:
+                    target = REPO + full.replace(os.sep, "/") + ("#" + frag if frag else "")
             return '<a href="%s">%s</a>' % (target, label)
 
         p = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, p)
@@ -177,6 +208,17 @@ def convert(md, links, src_path):
     return "\n".join(out)
 
 
+def page(title, body, here):
+    """one page of the site: the top bar, then the content"""
+    links = "".join('<a href="%s"%s>%s</a>' % (href, ' class="here"' if md == here else "", html.escape(label)) for href, label, md in TOP)
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>%s · Trine</title><style>%s</style></head><body>"
+        "<nav><a class=\"brand\" href=\"index.html\">Trine</a>%s</nav><main>%s</main></body></html>\n"
+    ) % (html.escape(title), CSS, links, body)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "site")
     os.makedirs(out_dir, exist_ok=True)
@@ -186,19 +228,25 @@ def main():
     for f in sorted(os.listdir(os.path.join(ROOT, "docs"))):
         if f.endswith(".md") and "docs/" + f not in known:
             pages.append(("docs/" + f, f[:-3].title()))
+    SITE.update(os.path.normpath(p) for p, _ in pages)
     links = []
     for p, title in pages:
         md = open(os.path.join(ROOT, p), encoding="utf-8").read()
         body = convert(md, links, p)
-        nav = "".join('<a href="%s"%s>%s</a>' % (page_name(q), ' class="here"' if q == p else "", html.escape(t)) for q, t in pages)
-        doc = (
-            "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            "<title>%s · Trine</title><style>%s</style></head><body>"
-            "<nav><a class=\"brand\" href=\"index.html\">Trine</a><a href=\"playground/\">Playground</a><a href=\"benchmarks.html\">Benchmarks</a>%s</nav><main>%s</main></body></html>\n"
-        ) % (html.escape(title), CSS, nav, body)
         with open(os.path.join(out_dir, page_name(p)), "w", encoding="utf-8") as f:
-            f.write(doc)
+            f.write(page(title, body, p))
+    # the Docs page: every page, grouped
+    titles = dict(pages)
+    listed = [m for _, ms in GROUPS for m in ms]
+    groups = [(g, [m for m in ms if m in titles]) for g, ms in GROUPS]
+    groups[3][1].extend(m for m, _ in pages if m not in listed)
+    body = "<h1>Documentation</h1><p>Every page of the Trine documentation. New here? Start with the " \
+        "<a href=\"tutorial.html\">tutorial</a>, or <a href=\"playground/\">try Trine in your browser</a>.</p><div class=\"groups\">"
+    for g, ms in groups:
+        body += "<section><h2>%s</h2><ul>%s</ul></section>" % (html.escape(g), "".join(
+            '<li><a href="%s">%s</a></li>' % (page_name(m), html.escape(titles[m])) for m in ms))
+    with open(os.path.join(out_dir, "docs.html"), "w", encoding="utf-8") as f:
+        f.write(page("Documentation", body + "</div>", "docs.html"))
     have = {os.path.normpath(p) for p, _ in pages}
     dead = sorted({(a, b) for a, b in links if os.path.normpath(b) not in have and not os.path.exists(os.path.join(ROOT, b))})
     if dead:

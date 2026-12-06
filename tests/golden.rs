@@ -1344,6 +1344,20 @@ fn docs_site_builds_without_dead_links() {
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     let index = std::fs::read_to_string(out.join("index.html")).unwrap();
     assert!(index.contains("href=\"spec.html\"") && index.contains("href=\"card.html\""));
+    // every page has the same short top bar, and docs.html lists every page
+    let pages: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map_or(false, |x| x == "html")).collect();
+    let docs = std::fs::read_to_string(out.join("docs.html")).unwrap();
+    for p in &pages {
+        let text = std::fs::read_to_string(p).unwrap();
+        let nav = &text[text.find("<nav>").unwrap()..text.find("</nav>").unwrap()];
+        assert_eq!(nav.matches("<a ").count(), 9, "{}: the top bar is the brand and eight links", p.display());
+        let name = p.file_name().unwrap().to_str().unwrap();
+        assert!(name == "docs.html" || docs.contains(&format!("href=\"{}\"", name)), "docs.html doesn't list {}", name);
+        // markers like the README's figures (<!-- n:... -->) are comments, never shown
+        let shown: String = text.split("<code>").map(|t| t.split_once("</code>").map_or(t, |(_, rest)| rest)).collect();
+        assert!(!shown.contains("&lt;!--"), "{} shows an HTML comment as text", name);
+    }
+    let _ = std::fs::remove_dir_all(&out);
 }
 
 #[test]

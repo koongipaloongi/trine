@@ -377,6 +377,23 @@ fn bet2_never_erases_a_needed_check() {
 /// Programs found by the fuzzer (roadmap S3) that once exposed real bugs. Each must behave
 /// identically on the interpreter and on every VM strategy, with no ownership or verifier bug.
 #[test]
+fn fuzz_generator_writes_programs_that_check() {
+    // seeds whose generated program the checker once rejected (a generator bug, not the compiler's):
+    // 41141 repeated an unannotated parameter with `*`, which SPEC 3.3 reads as a number
+    let dir = std::env::temp_dir().join(format!("trine-gen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for seed in ["41141"] {
+        let (ok, src, err) = trine(&["fuzz", "--show", seed]);
+        assert!(ok, "{}", err);
+        let p = dir.join(format!("case-{}.tr", seed));
+        std::fs::write(&p, src).unwrap();
+        let (ok, _, err) = trine(&["check", p.to_str().unwrap()]);
+        assert!(ok, "seed {}: {}", seed, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fuzz_regressions_stay_fixed() {
     let dir = root().join("tests/fuzz_regressions");
     let mut n = 0;

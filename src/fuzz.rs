@@ -494,7 +494,9 @@ impl Gen {
                                 format!("[{e} for {x} in {src}{cond}]")
                             }
                         }
-                        2 => format!("({} * {})", self.expr(Ty::List, d - 1), self.rng.range(-1, 3)),
+                        // repetition needs a list known to be one where `*` is checked (SPEC 3.3): an
+                        // unannotated parameter isn't, so il() pins it (seed 41141: `len((v1 * 3))`)
+                        2 => format!("(il({}) * {})", self.expr(Ty::List, d - 1), self.rng.range(-1, 3)),
                         _ => format!("range({}, {}, {})", self.rng.range(-3, 3), self.rng.range(-3, 6), [-2, -1, 1, 2, 3][self.rng.below(5) as usize]),
                     },
                     3 => format!("range({}, {})", self.rng.range(-1, 2), self.rng.range(0, 5)),

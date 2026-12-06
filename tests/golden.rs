@@ -1943,7 +1943,22 @@ fn parallel_fetcher_is_deterministic_and_concurrent() {
             fastest = fastest.min(secs);
         }
     }
-    assert!(fastest < 1.0, "the five 300 ms requests should overlap natively (took {:.2} s)", fastest);
+    // Overlap, measured against the same program fetching the same pages without the delay, so a
+    // slow machine (process start, a debug build's leak checks, name lookups) doesn't count:
+    // overlapping requests add about 0.3 s to that, one after another at least 1.5 s.
+    let mut quick_args = vec!["--allow-net=localhost".to_string(), "--".to_string()];
+    quick_args.extend(urls.iter().map(|u| u.replace("/slow/300/", "/slow/0/")));
+    let mut baseline = f64::MAX;
+    for _ in 0..2 {
+        baseline = baseline.min(run(Command::new(&exe).args(&quick_args)).1);
+    }
+    assert!(
+        fastest - baseline < 0.9,
+        "the five 300 ms requests should overlap natively: they added {:.2} s ({:.2} s, against {:.2} s without the delay)",
+        fastest - baseline,
+        fastest,
+        baseline
+    );
     // isolation: what would race doesn't compile
     for (f, needle) in [
         ("task_conn_twice.tr", "moved into the task started at line 8"),

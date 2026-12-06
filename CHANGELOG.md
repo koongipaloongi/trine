@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+- **Docs for deciding about Trine:** an "In plain words" summary at the top of the README, a
+  FAQ for skeptics (docs/FAQ.md: why not Python, is it safe for untrusted code, who would use
+  it) and a maturity page (docs/MATURITY.md: what has been shown and how, what hasn't, and what
+  would justify relying on it). Their figures come from the benchmark measurements.
 - **Security: a heap overflow in native code is closed.** A list's size in bytes was computed
   without an overflow check, so `range(2**62)` wrapped around to a tiny buffer and the runtime
   wrote past it (a crash; on another platform, memory corruption). Sizes that can't be allocated

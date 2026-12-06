@@ -1952,13 +1952,21 @@ fn m2_tools_and_io_work_everywhere() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// M5: every figure in the README is produced by `python3 tools/benchmarks.py`, which writes it
-/// between `<!-- n:KEY -->` and `<!-- /n -->`. Outside those (and code), no measurement may
-/// appear: a number followed by a unit (ms, s, ×, x, %, k), or a decimal, in prose or tables.
+/// M5: every figure in the README (and in the FAQ and the maturity page, which quote the same
+/// measurements) is produced by `python3 tools/benchmarks.py`, which writes it between
+/// `<!-- n:KEY -->` and `<!-- /n -->`. Outside those (and code), no measurement may appear: a
+/// number followed by a unit (ms, s, ×, x, %, k), or a decimal, in prose or tables.
 #[test]
 fn readme_figures_come_from_the_benchmark_command() {
-    let text = std::fs::read_to_string(root().join("README.md")).unwrap();
     let script = std::fs::read_to_string(root().join("tools/benchmarks.py")).unwrap();
+    for (page, at_least) in [("README.md", 8), ("docs/FAQ.md", 2), ("docs/MATURITY.md", 2)] {
+        assert!(script.contains(&format!("\"{}\"", page)), "tools/benchmarks.py doesn't write the figures in {}", page);
+        figures_are_generated(page, &script, at_least);
+    }
+}
+
+fn figures_are_generated(page: &str, script: &str, at_least: usize) {
+    let text = std::fs::read_to_string(root().join(page)).unwrap();
     // drop code blocks, inline code and the generated figures (checking each figure's key)
     let mut prose = String::new();
     let mut in_code = false;
@@ -1980,12 +1988,12 @@ fn readme_figures_come_from_the_benchmark_command() {
         plain.push_str(&rest[..i]);
         let after = &rest[i + 7..];
         let key = &after[..after.find(" -->").unwrap()];
-        assert!(script.contains(&format!("\"{}\": ", key)), "README asks for figure `{}`, which tools/benchmarks.py doesn't produce", key);
+        assert!(script.contains(&format!("\"{}\": ", key)), "{} asks for figure `{}`, which tools/benchmarks.py doesn't produce", page, key);
         keys += 1;
         rest = &after[after.find("<!-- /n -->").expect("unclosed figure") + 11..];
     }
     plain.push_str(rest);
-    assert!(keys >= 8, "the README's figures should be generated ({} found)", keys);
+    assert!(keys >= at_least, "{}'s figures should be generated ({} found)", page, keys);
     let mut out = String::new();
     let mut code = false;
     for c in plain.chars() {
@@ -2015,7 +2023,7 @@ fn readme_figures_come_from_the_benchmark_command() {
             // (a version number isn't a measurement: "Trine 1.0", "Version 2.0", "at 1.0")
             let before: String = cs[start.saturating_sub(8)..start].iter().collect();
             let version = before.ends_with("Trine ") || before.ends_with("ersion ") || before.ends_with(" at ");
-            assert!(!measured || version, "README.md has a figure not produced by tools/benchmarks.py: `{}`", shown);
+            assert!(!measured || version, "{} has a figure not produced by tools/benchmarks.py: `{}`", page, shown);
         }
         i += 1;
     }

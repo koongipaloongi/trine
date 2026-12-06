@@ -29,6 +29,11 @@ light and dark, the docs layout, highlighting, search) and the landing page, who
 from `bench/numbers.json`. `docs/benchmarks.html` (from `tools/benchmarks.py`) and
 `playground/index.html` copy the same palette by hand: change all three together.
 
+For readers who aren't programmers or are deciding whether to trust Trine: the README's "In
+plain words", `docs/FAQ.md` (the skeptics' questions) and `docs/MATURITY.md` (what is shown,
+what isn't, what would justify relying on it). Their speed figures are generated like the
+README's; their as-of dates and gaps are reviewed each release (RELEASE.md item 17).
+
 ## Platforms
 
 CI runs on every push to main and every pull request: tests on Linux (x86-64, arm64), macOS

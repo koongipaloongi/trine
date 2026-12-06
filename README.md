@@ -35,6 +35,17 @@ fn main():
 > [gallery](docs/GALLERY.md) lists every example, and the [language card](docs/CARD.md) is the
 > whole language on one page (<!-- n:card -->~2.6k tokens<!-- /n -->, every example in it run by the tests).
 
+## In plain words
+
+Trine is a programming language: a way of writing instructions for a computer. Code in it
+reads much like Python, one of the easiest languages to learn, but runs about as fast as C and
+Rust, which usually ask far more care of the programmer. It catches whole kinds of mistakes
+before a program runs, and a program can only touch the files, network or other programs you
+explicitly allow, which matters when running code you didn't write, such as code an AI
+produced. It is young: one author, no outside users or audit yet. The
+[FAQ](docs/FAQ.md) answers the skeptical questions, and [how mature is Trine?](docs/MATURITY.md)
+separates what has been shown from what hasn't.
+
 ## Why Trine?
 
 | | Result | How |

@@ -20,7 +20,8 @@ Machine: Intel(R) Xeon(R) Processor @ 2.10GHz, 2 cores · Linux 6.18.44-fc-v1045
   too). Changes to Trine are checked with deterministic instruction counts as well
   (`python3 tools/bench.py --instructions`, the regression gate).
 - **Reproduce:** `python3 tools/benchmarks.py` (needs cc, rustc and python3) measures all of it
-  and writes this page, `docs/BENCHMARKS.md`, `bench/numbers.json` and the README's figures.
+  and writes this page, `docs/BENCHMARKS.md`, `bench/numbers.json` and the figures in the
+  README, the FAQ and the maturity page.
 
 ## Native code vs C, Rust and Python (bench/v1)
 

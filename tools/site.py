@@ -38,6 +38,7 @@ ORDER = [
     ("docs/SELFHOST.md", "Self-hosting"), ("docs/RELEASE.md", "Release checklist"), ("ROADMAP.md", "Roadmap"),
     ("docs/BET1.md", "Bet 1: reference counting"), ("docs/BET2.md", "Bet 2: bounds checks"),
     ("docs/BET3.md", "Bet 3: schedules"), ("docs/BET4.md", "Bet 4: the hashed store"), ("docs/LIBRARY.md", "The library"),
+    ("docs/FAQ.md", "Questions"), ("docs/MATURITY.md", "Maturity"),
 ]
 # links to repository files that aren't pages of the site go to GitHub
 REPO = "https://github.com/koongipaloongi/trine/blob/main/"
@@ -52,7 +53,7 @@ GROUPS = [
                "docs/FFI.md", "docs/PYTHON.md"]),
     ("Under the hood", ["docs/NATIVE.md", "docs/PERF.md", "docs/BENCHMARKS.md", "docs/FBIP.md", "docs/BET1.md", "docs/BET2.md",
                         "docs/BET3.md", "docs/BET4.md", "docs/FUZZING.md", "docs/SELFHOST.md"]),
-    ("The project", ["docs/COMPATIBILITY.md", "CHANGELOG.md", "docs/SECURITY.md", "CONTRIBUTING.md", "ROADMAP.md", "docs/RELEASE.md"]),
+    ("The project", ["docs/FAQ.md", "docs/MATURITY.md", "docs/COMPATIBILITY.md", "CHANGELOG.md", "docs/SECURITY.md", "CONTRIBUTING.md", "ROADMAP.md", "docs/RELEASE.md"]),
 ]
 
 

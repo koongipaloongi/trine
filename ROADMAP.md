@@ -162,7 +162,7 @@ error (for example `python()` in the browser).
 These run alongside every phase. Each step on the main track must leave them no worse.
 
 **Security**
-- [x] **S1. No `unsafe`.** The compiler and runtime contain zero `unsafe` blocks. *Invariant:* checked on every release.
+- [x] **S1. No `unsafe` in value handling.** Parsing, checking, the interpreter and the VM's values use no `unsafe`; it is confined to calls into the OS and C, the counting allocator, and one documented pointer read in the IR (SECURITY.md). *Invariant:* checked on every release. (Stated as "zero `unsafe` blocks" until 2026-12-06, which C calls had made untrue.)
 - [x] **S2. Hostile-input limits.** Nesting ≤ 256, operator chains ≤ 10,000, recursion depth ≤ 20,000: each fails fast with a clear error. Fixed a cubic type-checker blowup (depth 1,000 took 36 s; now milliseconds). Tested in `tests/hostile/`.
 - [x] **S3. Fuzzing.** Random-program generator plus cargo-fuzz on lexer, parser, checker and VM. *Done when:* 1M cases run with no panics, hangs, or strategy disagreements.
 - [x] **S4. Resource limits for untrusted code.** Memory cap and step/time budget (`trine run --max-mem --max-steps`). Done (`docs/SECURITY.md`): `--max-steps` counted identically by interpreter, VM and native code (tested on every example: equal counts), `--max-time` (all engines), `--max-mem` (native address-space cap; plain `run` compiles first, `--interp/--vm` refuse it), `--max-output`. Step counting is compiled in only when asked for (separate cached build), since it costs speed.

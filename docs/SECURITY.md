@@ -33,7 +33,14 @@ A Trine program can't read or write memory it doesn't own, in any engine.
 - **Match is exhaustive, map lookups of missing keys trap,** recursion deeper than 20,000
   calls (or `--max-depth`) stops with an error instead of overflowing the stack.
 
-What backs it: the compiler and VM are Rust with **zero `unsafe` blocks** (S1). The native
+What backs it: the compiler, interpreter and VM are Rust, and the code that handles Trine's values
+(parsing, checking, the interpreter, the VM's values) uses no `unsafe` (S1). `unsafe` appears only
+where Rust can't check the other side: calls into the operating system and C (loading and calling
+C functions for `extern fn`, Linux's `openat2` sandbox, the OS's random source, a user-id check on
+the caches), the allocator that counts memory for `--max-mem` (Rust requires `unsafe` for any
+allocator), and one pointer read in the IR's generator inlining, with its safety argument written
+beside it. (Earlier versions of this page said "zero `unsafe` blocks"; that stopped being true
+when C calls arrived.) The native
 runtime (`runtime/trine_rt.h`) and generated code are C, which Rust can't vouch for; that part
 is covered by testing rather than by construction:
 - the differential fuzzer runs random programs on the interpreter, the VM and native code

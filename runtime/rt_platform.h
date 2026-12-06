@@ -420,12 +420,12 @@ static void rt_fd_close(int fd) {
 }
 
 /* The names in a directory (without "." and ".."), malloc'd; 0 if it can't be read. */
-/* the entries of root, or of the open directory fd when it isn't -1 (it is then consumed) */
-static int rt_list_dir(const char *root, int fd, char ***names, int64_t *count) {
+/* the entries of root, or of the open directory dfd when it isn't -1 (it is then consumed) */
+static int rt_list_dir(const char *root, int dfd, char ***names, int64_t *count) {
     char **v = NULL;
     int64_t k = 0, cap = 0;
 #if defined(RT_WIN32)
-    (void)fd;
+    (void)dfd;
     char pat[PATH_MAX + 4];
     snprintf(pat, sizeof pat, "%s/*", root);
     WIN32_FIND_DATAA fd;
@@ -437,8 +437,8 @@ static int rt_list_dir(const char *root, int fd, char ***names, int64_t *count) 
     do {
         const char *nm = fd.cFileName;
 #else
-    DIR *d = fd >= 0 ? fdopendir(fd) : opendir(root);
-    if (!d) { if (fd >= 0) close(fd); return 0; }
+    DIR *d = dfd >= 0 ? fdopendir(dfd) : opendir(root);
+    if (!d) { if (dfd >= 0) close(dfd); return 0; }
     struct dirent *de;
     while ((de = readdir(d))) {
         const char *nm = de->d_name;

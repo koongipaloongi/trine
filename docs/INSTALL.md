@@ -66,16 +66,28 @@ it matches a checksum published next to it.
 
 ## Homebrew and winget
 
-Each release also carries a Homebrew formula (`trine.rb`) and winget manifests
-(`koongipaloongi.Trine*.yaml`), generated from its checksums by `tools/package_manifests.py`.
+```sh
+brew install koongipaloongi/trine/trine      # macOS and Linux, from the tap koongipaloongi/homebrew-trine
+```
 
-- **Homebrew**, once the tap exists: `brew install koongipaloongi/trine/trine`. Setting up the
-  tap (maintainers): create the repository `koongipaloongi/homebrew-trine` and commit the
-  release's `trine.rb` as `Formula/trine.rb`; each release, replace it with the new one.
-- **winget**, once accepted: `winget install koongipaloongi.Trine`. Submitting (maintainers):
-  put the three manifests in `manifests/k/koongipaloongi/Trine/<version>/` in a fork of
-  [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) and open a pull request
-  (or use `wingetcreate submit`).
+```powershell
+winget install koongipaloongi.Trine          # Windows, once accepted into winget's catalog
+```
+
+Each release carries a Homebrew formula (`trine.rb`) and winget manifests
+(`koongipaloongi.Trine*.yaml`), generated from its checksums by `tools/package_manifests.py`.
+Publishing them (maintainers):
+
+- **Homebrew:** replace `Formula/trine.rb` in
+  [koongipaloongi/homebrew-trine](https://github.com/koongipaloongi/homebrew-trine) with the
+  release's `trine.rb`; that repository's workflow installs and tests it on macOS and Linux.
+- **winget:** put the three manifests in `manifests/k/koongipaloongi/Trine/<version>/` in a fork
+  of [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) and open a pull request
+  (or `wingetcreate submit`). Their bot validates and installs it; a reviewer merges it.
+
+Both pin each archive's checksum, so a published release's files must not change: the release
+workflow refuses to replace them unless it is run with **replace** ticked, and then the tap and
+winget need the new files too.
 
 ## From source
 

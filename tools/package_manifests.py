@@ -12,7 +12,7 @@ The release workflow runs this and attaches the files to the release.
 import os, sys
 
 REPO = "koongipaloongi/trine"
-DESC = "A fast, safe programming language with capabilities, three engines and native builds"
+DESC = "Programming language with Python-like syntax, native speed and safety checks"
 UNIX = {
     ("macos", "arm"): "aarch64-apple-darwin",
     ("macos", "intel"): "x86_64-apple-darwin",
@@ -113,6 +113,7 @@ PackageLocale: en-US
 Publisher: The Trine contributors
 PublisherUrl: https://github.com/{REPO}
 PackageName: Trine
+Moniker: trine
 PackageUrl: https://trine-lang.org
 License: MIT OR Apache-2.0
 LicenseUrl: https://github.com/{REPO}/blob/{tag}/LICENSE-MIT

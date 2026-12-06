@@ -1315,7 +1315,15 @@ pub fn run_mode(cases: u64, seed: u64, threads: u64, mode: Mode) -> Summary {
                             Ok(Verdict::Fail(why)) => Some(why),
                             Err(_) => Some(format!("PANIC: {}", LAST_PANIC.with(|p| p.borrow().clone()))),
                         };
-                        let limit = if mode == Mode::Native { 30 } else { 5 };
+                        // a case that runs this long is taken for a hang. Native cases compile C first,
+                        // and under the sanitizers both compiling and running are several times
+                        // slower (a 15 s case here took 30 s on a slower CI machine)
+                        let sanitized = crate::cgen::SANITIZE.load(std::sync::atomic::Ordering::Relaxed);
+                        let limit = match mode {
+                            Mode::Native if sanitized => 120,
+                            Mode::Native => 30,
+                            _ => 5,
+                        };
                         let failure = failure.or_else(|| if took > Duration::from_secs(limit) { Some(format!("HANG: case took {:?}", took)) } else { None });
                         if let Some(why) = failure {
                             if s.failures.len() < 20 {

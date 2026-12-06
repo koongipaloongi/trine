@@ -5,3 +5,4 @@ fuzz-failures/
 *.exe
 build.txt
 test.txt
+tools/__pycache__/

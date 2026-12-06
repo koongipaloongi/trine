@@ -5,14 +5,20 @@
 
 No dependencies: a small Markdown converter that covers what the docs use (headings, fenced
 code, lists, tables, block quotes, paragraphs, inline code, bold, italics, links). Links
-between .md files are rewritten to the .html pages. Every page gets the same top bar (a few main links), and
-`docs.html` lists every page, grouped. The build fails if a link points at a document
+between .md files are rewritten to the .html pages. Every page gets the same top bar, a sidebar of every page (grouped, as on
+`docs.html`), an outline of its sections and previous/next links; index.html is the landing page
+(tools/site_theme.py has the look). The build fails if a link points at a document
 that doesn't exist, so the site can't ship with dead internal links.
 """
 import html
+import json
 import os
 import re
+import shutil
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import site_theme as theme  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -37,13 +43,6 @@ ORDER = [
 REPO = "https://github.com/koongipaloongi/trine/blob/main/"
 SITE = set()  # the site's pages, by source path (set by main)
 
-# the top bar on every page: (target, label, the page it highlights on)
-TOP = [
-    ("playground/", "Playground", None), ("install.html", "Install", "docs/INSTALL.md"),
-    ("tutorial.html", "Tutorial", "docs/TUTORIAL.md"), ("card.html", "Card", "docs/CARD.md"),
-    ("spec.html", "Spec", "docs/SPEC.md"), ("docs.html", "Docs", "docs.html"),
-    ("benchmarks.html", "Benchmarks", "docs/BENCHMARKS.md"), ("https://github.com/koongipaloongi/trine", "GitHub", None),
-]
 # every page, grouped, on docs.html (pages not listed here go under "Under the hood")
 GROUPS = [
     ("Start", ["README.md", "docs/INSTALL.md", "docs/TUTORIAL.md", "docs/TOUR.md", "docs/GALLERY.md", "docs/CARD.md"]),
@@ -56,32 +55,11 @@ GROUPS = [
     ("The project", ["docs/COMPATIBILITY.md", "CHANGELOG.md", "docs/SECURITY.md", "CONTRIBUTING.md", "ROADMAP.md", "docs/RELEASE.md"]),
 ]
 
-CSS = """
-body{font:16px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;margin:0;color:#1d1d1f;background:#fbfbfa}
-nav{position:sticky;top:0;z-index:1;background:#fbfbfaee;backdrop-filter:blur(6px);border-bottom:1px solid #e4e4e0;padding:.55rem 1.5rem;display:flex;flex-wrap:wrap;align-items:center;gap:.15rem .3rem;font-size:15px}
-nav a{color:#333;text-decoration:none;padding:.2rem .55rem;border-radius:5px;white-space:nowrap}
-nav a:hover{background:#efefeb}
-nav a.here{background:#e8eef9;color:#1a4fb5;font-weight:600}
-nav .brand{font-weight:700;font-size:18px;margin-right:.6rem;padding-left:0}
-main{max-width:52rem;margin:0 auto;padding:1.5rem 1.5rem 4rem;min-width:0}
-pre{background:#f2f2ef;padding:.8rem 1rem;border-radius:6px;overflow:auto;font-size:13.5px;line-height:1.45}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em}
-p code,li code,td code{background:#f0f0ec;padding:.05rem .3rem;border-radius:3px}
-table{border-collapse:collapse;margin:1rem 0;font-size:14px;display:block;overflow:auto}
-th,td{border:1px solid #ddd;padding:.35rem .6rem;text-align:left;vertical-align:top}
-th{background:#f4f4f1}
-h1{font-size:1.9rem;margin-top:.3rem}h2{margin-top:2rem;border-bottom:1px solid #eee;padding-bottom:.2rem}
-blockquote{border-left:3px solid #ccd;margin:0;padding-left:1rem;color:#555}
-a{color:#1a4fb5}
-.groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(14rem,1fr));gap:.5rem 2rem}
-.groups ul{padding-left:1.1rem;margin:.3rem 0 1rem}
-@media (max-width:760px){nav{padding:.45rem .7rem;font-size:14px}nav a{padding:.2rem .4rem}main{padding:1rem}}
-"""
 
 
 def page_name(md_path):
     base = os.path.basename(md_path)
-    return "index.html" if md_path == "README.md" else base[:-3].lower() + ".html"
+    return "overview.html" if md_path == "README.md" else base[:-3].lower() + ".html"
 
 
 def inline(text, links, src_path):
@@ -150,8 +128,7 @@ def convert(md, links, src_path):
                 body.append(lines[i])
                 i += 1
             i += 1
-            cls = ' class="lang-%s"' % lang if lang else ""
-            out.append("<pre><code%s>%s</code></pre>" % (cls, html.escape("\n".join(body))))
+            out.append(theme.code_block(lang, "\n".join(body)))
             continue
         m = re.match(r"^(#{1,6})\s+(.*)$", l)
         if m:
@@ -208,8 +185,8 @@ def convert(md, links, src_path):
     return "\n".join(out)
 
 
-SITE_URL = "https://trine-lang.org/"
-TAGLINE = "Python-like syntax. Native speed with the safety checks left on. No annotations, no tracing garbage collector, no borrow checker."
+SITE_URL = theme.SITE_URL
+TAGLINE = theme.TAGLINE
 
 
 def describe(md):
@@ -227,29 +204,6 @@ def describe(md):
     return TAGLINE
 
 
-def page(title, body, here, desc=TAGLINE, name="index.html"):
-    """one page of the site: link-preview tags, the top bar, then the content"""
-    links = "".join('<a href="%s"%s>%s</a>' % (href, ' class="here"' if md == here else "", html.escape(label)) for href, label, md in TOP)
-    full = "Trine: a fast, safe programming language" if name == "index.html" else "%s · Trine" % title
-    url = SITE_URL + ("" if name == "index.html" else name)
-    meta = "".join('<meta %s="%s" content="%s">' % (k, n, html.escape(v, quote=True)) for k, n, v in [
-        ("name", "description", desc),
-        ("property", "og:type", "website"), ("property", "og:site_name", "Trine"),
-        ("property", "og:title", full), ("property", "og:description", desc), ("property", "og:url", url),
-        ("property", "og:image", SITE_URL + "og.png"), ("property", "og:image:width", "1200"), ("property", "og:image:height", "630"),
-        ("property", "og:image:alt", "Trine: Python-like syntax, native speed with the safety checks left on"),
-        ("name", "twitter:card", "summary_large_image"), ("name", "twitter:title", full),
-        ("name", "twitter:description", desc), ("name", "twitter:image", SITE_URL + "og.png"),
-    ])
-    return (
-        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>%s</title>%s<link rel=\"canonical\" href=\"%s\"><link rel=\"icon\" href=\"favicon.svg\" type=\"image/svg+xml\">"
-        "<style>%s</style></head><body>"
-        "<nav><a class=\"brand\" href=\"index.html\">Trine</a>%s</nav><main>%s</main></body></html>\n"
-    ) % (html.escape(full), meta, url, CSS, links, body)
-
-
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "site")
     os.makedirs(out_dir, exist_ok=True)
@@ -260,35 +214,51 @@ def main():
         if f.endswith(".md") and "docs/" + f not in known:
             pages.append(("docs/" + f, f[:-3].title()))
     SITE.update(os.path.normpath(p) for p, _ in pages)
-    links = []
-    for p, title in pages:
-        md = open(os.path.join(ROOT, p), encoding="utf-8").read()
-        body = convert(md, links, p)
-        with open(os.path.join(out_dir, page_name(p)), "w", encoding="utf-8") as f:
-            f.write(page(title, body, p, TAGLINE if p == "README.md" else describe(md), page_name(p)))
-    # the Docs page: every page, grouped
     titles = dict(pages)
+    # the sidebar: every page, grouped; previous and next follow it
     listed = [m for _, ms in GROUPS for m in ms]
     groups = [(g, [m for m in ms if m in titles]) for g, ms in GROUPS]
     groups[3][1].extend(m for m, _ in pages if m not in listed)
+    side = [(g, [(page_name(m), titles[m]) for m in ms]) for g, ms in groups]
+    flat = [x for _, items in side for x in items]
+    links, index = [], []
+    for p, title in pages:
+        md = open(os.path.join(ROOT, p), encoding="utf-8").read()
+        body = convert(md, links, p)
+        name = page_name(p)
+        k = next(n for n, (h, _) in enumerate(flat) if h == name)
+        prev = flat[k - 1] if k > 0 else None
+        nxt = flat[k + 1] if k + 1 < len(flat) else None
+        with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+            f.write(theme.docs_page(title, TAGLINE if p == "README.md" else describe(md), name, body, side, name, prev, nxt, p))
+        heads = [(re.sub(r"<[^>]+>", "", t), i) for _, i, t in re.findall(r'<h([23]) id="([^"]+)">(.*?)</h\1>', body)]
+        index.append({"u": name, "t": title, "h": heads})
+    # the Docs page: every page, grouped
     body = "<h1>Documentation</h1><p>Every page of the Trine documentation. New here? Start with the " \
         "<a href=\"tutorial.html\">tutorial</a>, or <a href=\"playground/\">try Trine in your browser</a>.</p><div class=\"groups\">"
-    for g, ms in groups:
-        body += "<section><h2>%s</h2><ul>%s</ul></section>" % (html.escape(g), "".join(
-            '<li><a href="%s">%s</a></li>' % (page_name(m), html.escape(titles[m])) for m in ms))
+    for g, items in side:
+        body += "<section><h2 id=\"%s\">%s</h2><ul>%s</ul></section>" % (slug(g), html.escape(g), "".join(
+            '<li><a href="%s">%s</a></li>' % (h, html.escape(t)) for h, t in items))
     with open(os.path.join(out_dir, "docs.html"), "w", encoding="utf-8") as f:
-        f.write(page("Documentation", body + "</div>", "docs.html", "Every page of the Trine documentation: the tutorial, the language, the tools, and how it works inside.", "docs.html"))
-    # the link-preview image and the icon
-    import shutil
+        f.write(theme.docs_page("Documentation", "Every page of the Trine documentation: the tutorial, the language, the tools, and how it works inside.",
+                                "docs.html", body + "</div>", side, "docs.html", None, None, None))
+    # the landing page, the style sheet, the search index, the link-preview image, the icon, the fonts
+    with open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8") as f:
+        f.write(theme.landing())
+    with open(os.path.join(out_dir, "site.css"), "w", encoding="utf-8") as f:
+        f.write(theme.CSS.strip() + "\n")
+    with open(os.path.join(out_dir, "search.json"), "w", encoding="utf-8") as f:
+        json.dump(index, f, separators=(",", ":"))
     for a in ("og.png", "favicon.svg"):
         shutil.copy(os.path.join(ROOT, "assets", a), os.path.join(out_dir, a))
+    shutil.copytree(os.path.join(ROOT, "assets", "fonts"), os.path.join(out_dir, "fonts"), dirs_exist_ok=True)
     have = {os.path.normpath(p) for p, _ in pages}
     dead = sorted({(a, b) for a, b in links if os.path.normpath(b) not in have and not os.path.exists(os.path.join(ROOT, b))})
     if dead:
         for a, b in dead:
             print("dead link in %s: %s" % (a, b), file=sys.stderr)
         sys.exit(1)
-    print("site: %d pages in %s" % (len(pages), out_dir))
+    print("site: %d pages and the landing page in %s" % (len(pages), out_dir))
 
 
 if __name__ == "__main__":

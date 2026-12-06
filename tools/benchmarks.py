@@ -383,10 +383,14 @@ def write_html(d):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trine benchmarks</title>
 <style>
-:root {{ color-scheme:light dark; --ink:light-dark(#1d1d1f,#f2f2f7); --muted:light-dark(#6e6e73,#a1a1a6); --line:light-dark(#e5e5ea,#38383a); --accent:light-dark(#3b5bdb,#748ffc); --bg:light-dark(#fbfbfd,#111113); }}
+@font-face {{ font-family:Inter; src:url(fonts/inter.woff2) format("woff2"); font-weight:100 900; font-display:swap; }}
+:root {{ color-scheme:light dark; --ink:light-dark(#16171A,#E7E9EE); --muted:light-dark(#55565C,#A9AFBB); --line:light-dark(#E4E4DE,#222832); --accent:light-dark(#1A4FB5,#8FB4FF); --bg:light-dark(#FBFBFA,#0D1014); }}
 :root[data-theme=light] {{ color-scheme:light; }} :root[data-theme=dark] {{ color-scheme:dark; }}
 * {{ box-sizing:border-box; min-width:0; }} .wide {{ overflow-x:auto; }}
-body {{ margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 -apple-system, "Segoe UI", system-ui, sans-serif; }}
+body {{ margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 Inter, -apple-system, "Segoe UI", system-ui, sans-serif; }}
+.top {{ border-bottom:1px solid var(--line); }} .top nav {{ max-width:1360px; margin:0 auto; padding:14px 32px; display:flex; flex-wrap:wrap; align-items:center; gap:6px 22px; font-size:15px; }}
+.top a {{ color:var(--muted); text-decoration:none; font-weight:500; }} .top a:hover, .top a.here {{ color:var(--ink); }} .top a.here {{ font-weight:700; }}
+.top .brand {{ display:flex; align-items:center; gap:10px; color:var(--ink); font-weight:800; font-size:21px; letter-spacing:-.4px; margin-right:6px; }} .top .gh {{ margin-left:auto; }}
 main {{ max-width:960px; margin:0 auto; padding:40px 20px 64px; }}
 h1 {{ font-size:2rem; margin:0 0 4px; letter-spacing:-0.02em; }} h2 {{ margin:40px 0 12px; font-size:1.25rem; }}
 .sub, .what, .meta {{ color:var(--muted); }} .what {{ font-size:.85rem; }} .meta {{ font-size:.85rem; }}
@@ -401,7 +405,9 @@ th {{ font-weight:600; color:var(--muted); font-size:.8rem; text-transform:upper
 .bar span {{ position:absolute; right:8px; top:1px; font-size:.85rem; font-variant-numeric:tabular-nums; }}
 code {{ font-family:ui-monospace, Menlo, monospace; font-size:.88em; }} li {{ margin:6px 0; }}
 .two {{ display:grid; grid-template-columns:1fr 1fr; gap:24px; }} @media (max-width:640px) {{ .two {{ grid-template-columns:1fr; }} }}
-</style></head><body><main>
+</style></head><body>
+<header class=top><nav aria-label="Site"><a class=brand href="index.html"><svg width="26" height="24" viewBox="0 0 78 70" aria-hidden="true"><circle cx="39" cy="15" r="13" fill="var(--accent)"/><circle cx="16" cy="54" r="13" fill="var(--accent)" opacity=".72"/><circle cx="62" cy="54" r="13" fill="var(--accent)" opacity=".45"/></svg>Trine</a><a href="docs.html">Docs</a><a href="tutorial.html">Tutorial</a><a href="playground/">Playground</a><a class=here href="benchmarks.html">Benchmarks</a><a class=gh href="https://github.com/koongipaloongi/trine">GitHub</a></nav></header>
+<main>
 <h1>Trine benchmarks</h1>
 <div class=sub>Native Trine against C, Rust and Python, with overflow and bounds checks kept. Measured {e(m['date'])} on {e(m['cpu'])} ({m['cores']} cores), Trine {e(m['trine'])}.</div>
 <div class=big>

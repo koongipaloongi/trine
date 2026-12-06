@@ -1344,19 +1344,30 @@ fn docs_site_builds_without_dead_links() {
     let out = std::env::temp_dir().join(format!("trine-site-{}", std::process::id()));
     let r = Command::new("python3").arg(root().join("tools/site.py")).arg(&out).output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    // index.html is the landing page: the playground, the tutorial, the install commands, the measured figures
     let index = std::fs::read_to_string(out.join("index.html")).unwrap();
-    assert!(index.contains("href=\"spec.html\"") && index.contains("href=\"card.html\""));
-    // every page has the same short top bar, and docs.html lists every page
+    for want in ["href=\"playground/\"", "href=\"tutorial.html\"", "install.sh | sh", "install.ps1 | iex", "Rust's time", "How Trine was built"] {
+        assert!(index.contains(want), "the landing page has no {}", want);
+    }
+    // every page has the same top bar, and docs.html lists every page
     let pages: Vec<_> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().map_or(false, |x| x == "html")).collect();
     let docs = std::fs::read_to_string(out.join("docs.html")).unwrap();
+    let search = std::fs::read_to_string(out.join("search.json")).unwrap();
     for p in &pages {
         let text = std::fs::read_to_string(p).unwrap();
-        let nav = &text[text.find("<nav>").unwrap()..text.find("</nav>").unwrap()];
-        assert_eq!(nav.matches("<a ").count(), 9, "{}: the top bar is the brand and eight links", p.display());
+        let start = text.find("<nav aria-label=\"Site\">").unwrap_or_else(|| panic!("{}: no top bar", p.display()));
+        let nav = &text[start..start + text[start..].find("</nav>").unwrap()];
+        assert_eq!(nav.matches("<a ").count(), 6, "{}: the top bar is the brand, four links and GitHub or Install", p.display());
+        assert!(text.contains("href=\"site.css\""), "{}: no style sheet", p.display());
         let name = p.file_name().unwrap().to_str().unwrap();
-        assert!(name == "docs.html" || docs.contains(&format!("href=\"{}\"", name)), "docs.html doesn't list {}", name);
+        if name != "index.html" {
+            // a docs page: in the sidebar (marked as the current page) and in the search index
+            assert!(name == "docs.html" || docs.contains(&format!("href=\"{}\"", name)), "docs.html doesn't list {}", name);
+            assert!(text.contains(&format!("<a href=\"{}\" class=\"here\"", name)), "{}: the sidebar doesn't mark it", name);
+            assert!(name == "docs.html" || search.contains(&format!("\"u\":\"{}\"", name)), "search.json has no {}", name);
+        }
         // markers like the README's figures (<!-- n:... -->) are comments, never shown
-        let shown: String = text.split("<code>").map(|t| t.split_once("</code>").map_or(t, |(_, rest)| rest)).collect();
+        let shown: String = text.split("<code").map(|t| t.split_once("</code>").map_or(t, |(_, rest)| rest)).collect();
         assert!(!shown.contains("&lt;!--"), "{} shows an HTML comment as text", name);
         // a link preview: title, description and the image, with the page's own address
         for tag in ["property=\"og:title\"", "property=\"og:description\"", "property=\"og:image\" content=\"https://trine-lang.org/og.png\"", "name=\"twitter:card\" content=\"summary_large_image\""] {
@@ -1364,6 +1375,12 @@ fn docs_site_builds_without_dead_links() {
         }
         let url = if name == "index.html" { "https://trine-lang.org/".to_string() } else { format!("https://trine-lang.org/{}", name) };
         assert!(text.contains(&format!("property=\"og:url\" content=\"{}\"", url)), "{}: og:url", name);
+    }
+    // Trine code is highlighted, shell sessions show their prompts, and the fonts are served from the site
+    let tutorial = std::fs::read_to_string(out.join("tutorial.html")).unwrap();
+    assert!(tutorial.contains("<span class=\"k\">fn</span>") && tutorial.contains("<span class=\"p\">$ </span>"));
+    for f in ["fonts/inter.woff2", "fonts/jetbrains-mono.woff2", "fonts/LICENSE-Inter.txt", "favicon.svg"] {
+        assert!(out.join(f).exists(), "the site has no {}", f);
     }
     // the image itself: a 1200 x 630 PNG (its size is in the PNG header)
     let png = std::fs::read(out.join("og.png")).unwrap();

@@ -21,6 +21,14 @@ contribute in CONTRIBUTING.md.
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
   run 2026-11-30 on a 2-core Xeon: native Trine ≈ 1.04× C, 0.97× Rust, CPython 22× slower.
 
+## The website
+
+https://trine-lang.org, deployed by `.github/workflows/pages.yml` on every push to main.
+`tools/site.py` turns the Markdown into pages; `tools/site_theme.py` holds the look (colors for
+light and dark, the docs layout, highlighting, search) and the landing page, whose figures come
+from `bench/numbers.json`. `docs/benchmarks.html` (from `tools/benchmarks.py`) and
+`playground/index.html` copy the same palette by hand: change all three together.
+
 ## Platforms
 
 CI runs on every push to main and every pull request: tests on Linux (x86-64, arm64), macOS

@@ -1358,7 +1358,16 @@ fn docs_site_builds_without_dead_links() {
         // markers like the README's figures (<!-- n:... -->) are comments, never shown
         let shown: String = text.split("<code>").map(|t| t.split_once("</code>").map_or(t, |(_, rest)| rest)).collect();
         assert!(!shown.contains("&lt;!--"), "{} shows an HTML comment as text", name);
+        // a link preview: title, description and the image, with the page's own address
+        for tag in ["property=\"og:title\"", "property=\"og:description\"", "property=\"og:image\" content=\"https://trine-lang.org/og.png\"", "name=\"twitter:card\" content=\"summary_large_image\""] {
+            assert!(text.contains(tag), "{} has no {}", name, tag);
+        }
+        let url = if name == "index.html" { "https://trine-lang.org/".to_string() } else { format!("https://trine-lang.org/{}", name) };
+        assert!(text.contains(&format!("property=\"og:url\" content=\"{}\"", url)), "{}: og:url", name);
     }
+    // the image itself: a 1200 x 630 PNG (its size is in the PNG header)
+    let png = std::fs::read(out.join("og.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG") && u32::from_be_bytes(png[16..20].try_into().unwrap()) == 1200 && u32::from_be_bytes(png[20..24].try_into().unwrap()) == 630);
     let _ = std::fs::remove_dir_all(&out);
 }
 

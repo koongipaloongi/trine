@@ -208,15 +208,46 @@ def convert(md, links, src_path):
     return "\n".join(out)
 
 
-def page(title, body, here):
-    """one page of the site: the top bar, then the content"""
+SITE_URL = "https://trine-lang.org/"
+TAGLINE = "Python-like syntax. Native speed with the safety checks left on. No annotations, no tracing garbage collector, no borrow checker."
+
+
+def describe(md):
+    """a page's first paragraph as plain text, for link previews (at most about 200 characters)"""
+    for para in re.split(r"\n\s*\n", md):
+        p = para.strip()
+        if not p or p[0] in "#`|<>-*!" or p.startswith("[") or p[0].isdigit():
+            continue
+        p = re.sub(r"<!--.*?-->", "", p)
+        p = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", p)
+        p = re.sub(r"[*`_]", "", " ".join(p.split()))
+        if len(p) > 200:
+            p = p[:197].rsplit(" ", 1)[0] + "…"
+        return p
+    return TAGLINE
+
+
+def page(title, body, here, desc=TAGLINE, name="index.html"):
+    """one page of the site: link-preview tags, the top bar, then the content"""
     links = "".join('<a href="%s"%s>%s</a>' % (href, ' class="here"' if md == here else "", html.escape(label)) for href, label, md in TOP)
+    full = "Trine: a fast, safe programming language" if name == "index.html" else "%s · Trine" % title
+    url = SITE_URL + ("" if name == "index.html" else name)
+    meta = "".join('<meta %s="%s" content="%s">' % (k, n, html.escape(v, quote=True)) for k, n, v in [
+        ("name", "description", desc),
+        ("property", "og:type", "website"), ("property", "og:site_name", "Trine"),
+        ("property", "og:title", full), ("property", "og:description", desc), ("property", "og:url", url),
+        ("property", "og:image", SITE_URL + "og.png"), ("property", "og:image:width", "1200"), ("property", "og:image:height", "630"),
+        ("property", "og:image:alt", "Trine: Python-like syntax, native speed with the safety checks left on"),
+        ("name", "twitter:card", "summary_large_image"), ("name", "twitter:title", full),
+        ("name", "twitter:description", desc), ("name", "twitter:image", SITE_URL + "og.png"),
+    ])
     return (
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>%s · Trine</title><style>%s</style></head><body>"
+        "<title>%s</title>%s<link rel=\"canonical\" href=\"%s\"><link rel=\"icon\" href=\"favicon.svg\" type=\"image/svg+xml\">"
+        "<style>%s</style></head><body>"
         "<nav><a class=\"brand\" href=\"index.html\">Trine</a>%s</nav><main>%s</main></body></html>\n"
-    ) % (html.escape(title), CSS, links, body)
+    ) % (html.escape(full), meta, url, CSS, links, body)
 
 
 def main():
@@ -234,7 +265,7 @@ def main():
         md = open(os.path.join(ROOT, p), encoding="utf-8").read()
         body = convert(md, links, p)
         with open(os.path.join(out_dir, page_name(p)), "w", encoding="utf-8") as f:
-            f.write(page(title, body, p))
+            f.write(page(title, body, p, TAGLINE if p == "README.md" else describe(md), page_name(p)))
     # the Docs page: every page, grouped
     titles = dict(pages)
     listed = [m for _, ms in GROUPS for m in ms]
@@ -246,7 +277,11 @@ def main():
         body += "<section><h2>%s</h2><ul>%s</ul></section>" % (html.escape(g), "".join(
             '<li><a href="%s">%s</a></li>' % (page_name(m), html.escape(titles[m])) for m in ms))
     with open(os.path.join(out_dir, "docs.html"), "w", encoding="utf-8") as f:
-        f.write(page("Documentation", body + "</div>", "docs.html"))
+        f.write(page("Documentation", body + "</div>", "docs.html", "Every page of the Trine documentation: the tutorial, the language, the tools, and how it works inside.", "docs.html"))
+    # the link-preview image and the icon
+    import shutil
+    for a in ("og.png", "favicon.svg"):
+        shutil.copy(os.path.join(ROOT, "assets", a), os.path.join(out_dir, a))
     have = {os.path.normpath(p) for p, _ in pages}
     dead = sorted({(a, b) for a, b in links if os.path.normpath(b) not in have and not os.path.exists(os.path.join(ROOT, b))})
     if dead:

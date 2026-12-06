@@ -2,6 +2,8 @@
 name = "trine"
 version = "1.0.0"
 license = "MIT OR Apache-2.0"
+homepage = "https://trine-lang.org"
+repository = "https://github.com/koongipaloongi/trine"
 description = "Trine: easy by default, safe by proof, fast by schedule"
 edition = "2024"
 

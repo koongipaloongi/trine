@@ -2,7 +2,8 @@ name: pages
 # Publishes the website to GitHub Pages on every push to main: the documentation (tools/site.py:
 # README, tutorial, tour, card, spec, guides), the benchmarks page, and the browser playground
 # (the compiler built for WebAssembly) under /playground/.
-# Needs Pages turned on once: Settings > Pages > Build and deployment > Source: GitHub Actions.
+# Served at https://trine-lang.org. Needs Pages turned on once: Settings > Pages > Build and deployment >
+# Source: GitHub Actions, and Custom domain: trine-lang.org (with a workflow, no CNAME file is used).
 on:
   push:
     branches: [main]

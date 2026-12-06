@@ -28,7 +28,7 @@ fn main():
   print(area(Rect(w: 2.0, h: 3.0)))  # 6.0
 ```
 
-**[Try it in your browser](https://koongipaloongi.github.io/trine/playground/)** · [Website](https://koongipaloongi.github.io/trine/) · [Install](#quickstart) · [Tutorial](docs/TUTORIAL.md) · [Language card](docs/CARD.md)
+**[Try it in your browser](https://trine-lang.org/playground/)** · [Website](https://trine-lang.org) · [Install](#quickstart) · [Tutorial](docs/TUTORIAL.md) · [Language card](docs/CARD.md)
 
 > **New here?** The [tutorial](docs/TUTORIAL.md) builds a program from nothing to a native binary
 > in half an hour. The [tour](docs/TOUR.md) shows one feature per program, the

@@ -114,14 +114,14 @@ never runs it otherwise: no build scripts, no macros, no code from packages at c
 
 | gap | consequence | plan |
 |---|---|---|
-| **Limits are opt-in** | without flags, an infinite loop runs forever and an allocation loop runs until the OS stops it | pass the limits below when running code you don't trust |
-| **`--max-mem` is native-only and approximate** | it caps the process's address space (Linux); the interpreter can't cap its own memory, so `--interp`/`--vm` refuse the flag and plain `trine run` compiles first | an allocator-level cap if needed |
+| **Limits are opt-in** | without flags, an infinite loop runs forever and an allocation loop runs until the OS stops it | `--untrusted` turns them all on (30 s, 16M of output, 1G of memory) and refuses the grants that give everything |
+| **`--max-mem` is native-only and approximate** | it caps the process's address space (Linux); the interpreter can't cap its own memory cleanly (capping its process would crash it rather than report the limit), so `--interp`/`--vm` refuse the flag and plain `trine run` compiles first | an allocator-level cap if needed |
 | **Standard output is ungated** | any program can print | intended: output is how programs answer; `--max-output` caps its size |
-| **Resolve-then-open race** | a *different* process that can modify a granted directory tree can swap a directory for a link between Trine's path check and the open, redirecting one operation | use `openat2(RESOLVE_BENEATH)` on Linux; Trine programs themselves can't race (tasks can't hold a `Dir`) |
-| **Type-checker blowup on purpose** | Hindley-Milner types can grow exponentially in contrived programs (`let b = (a, a)` repeated); checking such a file is slow or runs out of memory | as in every ML-family language; run `trine check` on untrusted code with OS limits |
-| **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`). URLs, revs and lock entries are checked first (below), but git itself still talks to whatever server the URL names | use `--locked` for projects you don't trust, so nothing new is fetched |
-| **The shared build cache** | native builds are reused across projects from `$TRINE_HOME/build`, keyed by the C source and compiler; anyone who can write there can replace an executable | same trust as your home directory; `TRINE_NO_BUILD_CACHE=1` |
-| **No cryptographic randomness** | `random`/`random_below` are SplitMix64: anyone who sees a few outputs can predict the rest. `seed(sys)` reads the OS (`/dev/urandom`, `rand_s` on Windows) but falls back to the clock and process id when that fails, silently; the interpreter on Windows always falls back (it reads `/dev/urandom`) | never use them for tokens, passwords or keys: use `run(sys, ["openssl", "rand", "-hex", "32"])` or Python's `secrets` (PYTHON.md). After 1.0: a `secure_random(sys)` that fails instead of falling back |
+| **Resolve-then-open race (macOS, Windows, old Linux)** | a *different* process that can modify a granted directory tree can swap a directory for a link between Trine's path check and the open, redirecting one operation | **closed on Linux 5.6+:** every open and listing goes through `openat2(RESOLVE_BENEATH)` from the granted directory, so the kernel refuses any step out (tested by racing it). Elsewhere the check-then-open remains; Trine programs themselves can't race (tasks can't hold a `Dir`) |
+| **Type-checker blowup on purpose** (closed) | **closed:** a type that would have over 100,000 parts written out stops checking at once with `type-too-large` (a file that took over a minute now fails in milliseconds); sizes are measured on the shared form, so real programs pay nothing | |
+| **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`). URLs, revs and lock entries are checked first (below); a downloaded package can't name local paths or repositories; each fetch is shown. Git itself still talks to whatever server the URL names | use `--locked` for projects you don't trust, so nothing new is fetched |
+| **The shared caches of executables** | native builds are reused from `$TRINE_HOME/build` and `$TRINE_HOME/run`; anyone who can write there can replace an executable | **narrowed:** created private (0700), and refused with a warning when owned by another user or writable by others (the `/tmp/trine-cache` fallback with no home directory). Same trust as your home directory; `TRINE_NO_BUILD_CACHE=1` |
+| **No cryptographic randomness** (closed) | **closed:** `seed(sys)` reads the OS's cryptographic source on every engine and platform and fails rather than fall back (the interpreter on Windows used to fall back to the clock every time); `random` stays a predictable generator, for simulations | |
 | **Side channels** | timing and memory use reveal information about secrets | out of scope |
 | **The C compiler** | native builds trust the system `cc` | out of scope (same as any compiled language) |
 | **Proofs for native code** | memory safety of generated C rests on fuzzing and sanitizers, not on a proof | the verifier's facts are re-checked in debug builds; a verified backend is far off |
@@ -145,12 +145,13 @@ tools support them, rather than writing our own.
 
 ## The run cache
 
-`trine run` keeps native builds in `.trine/bin/` keyed by a hash of the program and the
-compiler, and runs a cached executable without recompiling. Anyone who can write to `.trine/`
-can replace that executable; that's the same trust as the project folder itself (an attacker
-who can write there can also edit the source). The cache never crosses projects, and
-`TRINE_NO_CACHE=1` disables it. Since M3, native builds are also kept in a cache shared by
-every project of the same user (`$TRINE_HOME/build`, PACKAGES.md), with the same trust.
+`trine run` keeps native builds keyed by a hash of the program and the compiler, and runs a
+cached executable without recompiling. They live in your private cache (`$TRINE_HOME/run`,
+checked as above), never in the project: a project folder can come from anyone, and while
+edited source still runs inside Trine's checks, a planted executable would not. (Before this was
+fixed they lived in `.trine/bin`; the key included the `trine` binary's modification time to the
+nanosecond, which kept a planted file from matching, by luck rather than design.)
+`TRINE_NO_CACHE=1` disables the cache; `TRINE_NO_BUILD_CACHE=1` the shared build cache.
 
 ## The 1.0 review (M10)
 
@@ -189,6 +190,20 @@ unless named otherwise.
 | HTTP requests (native) | the request line was built in a 700-byte buffer: longer URLs were cut short (safe, but a broken request) | any length |
 | the C runtime's HTTP parser | 4,800 fuzzed hostile responses (a server sending mutations of valid responses) against native code under AddressSanitizer and UBSan | no memory errors or undefined behaviour |
 
+### Closing the known gaps (after 1.0)
+
+| gap | now | found on the way |
+|---|---|---|
+| randomness | `seed(sys)` = the OS's cryptographic source everywhere, an error instead of a fallback | the interpreter on Windows read `/dev/urandom`, so it always used the clock |
+| type blowup | `type-too-large` past 100,000 parts | |
+| shared caches | private, and refused when others can write | the run cache lived in the project's `.trine/bin`, where a downloaded project could plant an executable (moved to the private cache); with no home directory the cache was `/tmp/trine-cache`, which another user could create first |
+| fetching | shown; downloaded packages confined to themselves and remote repositories | |
+| the open race | `openat2(RESOLVE_BENEATH)` on Linux, both engines: racing it (a directory swapped for a link 9,600 times) leaked the outside file 34 times before, 0 after | on ARM and PowerPC Linux the interpreter's `O_NOFOLLOW` value was `O_LARGEFILE`, so "never follow a link at the last step" was silently off (the path check before it still held) |
+| opt-in limits | `--untrusted` | native programs read `--max-mem=1G` as 1 byte (sizes are parsed now) |
+
+The test `known_security_gaps_stay_closed` holds every row. The Windows-only parts were
+type-checked here and run in CI.
+
 Not yet done: a reading of this model and its code by someone other than its authors. Until
 that happens, the claims above are tested, not independently audited.
 
@@ -197,7 +212,9 @@ that happens, the claims above are tested, not independently audited.
 1. Run `trine caps program.tr` and read what each function can reach.
 2. Grant the least you can: a read-only directory (`--allow-read=data`), named environment
    variables only (`--allow-env=HOME`).
-3. Set limits: `--max-steps` (deterministic) or `--max-time`, plus `--max-mem` and `--max-output`.
+3. Set limits: `--untrusted` turns on time, output and memory limits together (and refuses
+   `--allow-c`, `--allow-python` and an unnamed `--allow-run`); add `--max-steps` for a
+   deterministic stop.
 4. Prefer the interpreter for one-off untrusted runs (`trine run --interp`): it involves no C
    compiler and no cached executables.
 

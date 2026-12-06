@@ -80,6 +80,7 @@ An error:
 | `async-as-value` | an `async fn` used as a value instead of called | needs a decision |
 | `yield-outside-generator` | `yield` in a function that isn't a generator | needs a decision (declare `yields T`) |
 | `generator-returns` | `return` with a value in a generator | needs a decision |
+| `type-too-large` | a type would have over 100,000 parts written out (it doubles, as `let b = (a, a)` repeated does); checking stops instead of taking exponential time | needs a decision |
 | `limit` | a `--max-*` resource limit was reached (runtime) | needs a decision |
 | `index-out-of-bounds`, `overflow`, `missing-key`, `todo`, `permission`, `no-main` | runtime | needs a decision |
 | `syntax`, `error`, `runtime` | everything else | needs a decision |

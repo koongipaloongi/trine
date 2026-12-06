@@ -1329,8 +1329,9 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     // executable, so one built by any project on this machine is reused (keyed by all of them).
     let cache = build_cache_key(&cmd, &c, &dir).filter(|_| PGO.lock().unwrap().is_none() && std::env::var_os("TRINE_NO_BUILD_CACHE").is_none());
     if let Some(k) = &cache {
-        let hit = crate::packages::cache_home().join("build").join(format!("{}{}", k, crate::toolchain::exe_suffix()));
-        if hit.is_file() && std::fs::copy(&hit, &exe).is_ok() {
+        let hit = crate::packages::private_dir("build").map(|d| d.join(format!("{}{}", k, crate::toolchain::exe_suffix())));
+        if let Some(hit) = hit.filter(|h| h.is_file() && std::fs::copy(h, &exe).is_ok()) {
+            let _ = hit;
             if out.is_some() {
                 std::fs::remove_dir_all(&dir).ok();
             }
@@ -1345,11 +1346,10 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     if !output.status.success() {
         return Err(format!("C compilation failed (this is a Trine bug):\n{}", String::from_utf8_lossy(&output.stderr)));
     }
-    if let Some(k) = &cache {
-        let bdir = crate::packages::cache_home().join("build");
+    if let (Some(k), Some(bdir)) = (&cache, crate::packages::private_dir("build")) {
         let dest = bdir.join(format!("{}{}", k, crate::toolchain::exe_suffix()));
         let tmp = bdir.join(format!("tmp-{}-{}", std::process::id(), id));
-        if std::fs::create_dir_all(&bdir).is_ok() && std::fs::copy(&exe, &tmp).is_ok() && std::fs::rename(&tmp, &dest).is_err() {
+        if std::fs::copy(&exe, &tmp).is_ok() && std::fs::rename(&tmp, &dest).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }

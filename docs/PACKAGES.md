@@ -62,6 +62,11 @@ depends on are pinned in the same lock file: one lock file per project.
   local path (never something starting with `-`, nor a `name::` transport helper); `rev` can't
   start with `-`; a lock entry's `commit` is a full hex commit id and its `hash` is `sha256:`
   and 64 hex digits, or the lock file is reported damaged (SECURITY.md).
+- A **downloaded package's own** `trine.toml` may depend on remote git repositories and on paths
+  inside the package, but not on anything else on your machine (a path out of the package, a
+  local repository): only your project names those. Local mirrors and monorepos you trust can
+  opt in with `TRINE_ALLOW_LOCAL_PACKAGES=1`. Fetching prints `trine: fetching URL` in a
+  terminal, so you see when Trine talks to another machine; `--locked` fetches nothing new.
 
 ## The shared cache (35c)
 

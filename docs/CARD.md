@@ -174,7 +174,7 @@ function can only reach what it is passed, and its type says so. Run with grants
 - **Sys:** `args(sys)`, `env(sys, "NAME")`, `read_line(sys) -> Option[Str]`, `read_all(sys)`,
   `now(sys) -> Float` (seconds), `seed(sys) -> Int` (OS entropy)
 - **Random numbers (pure):** `s = random(s)` advances a generator state; `random_below(s, n)`.
-  Predictable: not for tokens, passwords or keys (CAPABILITIES.md)
+  Predictable: for secrets, use `seed(sys)` (OS randomness) directly (CAPABILITIES.md)
 - **Directories:** `dir(sys, "path") -> Result[Dir, Str]`, `read_file(d, name)`,
   `write_file(d, name, text)`, `append_file`, `read_lines(d, name)`, `list_dir(d)`,
   `subdir(d, name)`, `readonly(d)`; big files: `for line in each_line(open_lines(d, name)?)`

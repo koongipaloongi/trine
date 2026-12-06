@@ -91,6 +91,9 @@ typedef intptr_t ssize_t;
 #include <netdb.h>
 #include <netinet/in.h>
 #endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #endif
 #include <limits.h>
@@ -220,11 +223,6 @@ static double rt_now(void) {
     timespec_get(&ts, TIME_UTC);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
-static long rt_now_nsec(void) {
-    struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
-    return (long)ts.tv_nsec;
-}
 static void rt_sleep_us(long us) {
 #if defined(RT_WIN32)
     Sleep((DWORD)((us + 999) / 1000));
@@ -244,20 +242,15 @@ static int rt_ncpu(void) {
     return c < 1 ? 1 : (int)c;
 #endif
 }
-static int64_t rt_pid(void) {
-#if defined(RT_WIN32)
-    return (int64_t)GetCurrentProcessId();
-#else
-    return (int64_t)getpid();
-#endif
-}
-/* 8 random bytes from the operating system; 0 if there are none */
+/* 8 random bytes from the operating system's cryptographic source; 0 if there are none */
 static int rt_os_random(uint64_t *v) {
 #if defined(RT_WIN32)
     unsigned int a, b;
-    if (rand_s(&a) || rand_s(&b)) return 0;
+    if (rand_s(&a) || rand_s(&b)) return 0;  /* rand_s: RtlGenRandom, the system CSPRNG */
     *v = (uint64_t)a << 32 | b;
     return 1;
+#elif defined(__wasi__)
+    return getentropy(v, 8) == 0;
 #else
     FILE *f = fopen("/dev/urandom", "rb");
     if (!f) return 0;
@@ -363,6 +356,29 @@ static int rt_is_file(const char *p) {
 /* Open a file for reading, or for writing (created, truncated), never following a symbolic link
    at the last step (it could point outside a granted directory). A file descriptor, or -1. */
 /* mode: 0 read; 1 write (created, truncated); 2 append (created) */
+/* Linux: open `rel` inside the directory `grant` with openat2(RESOLVE_BENEATH), so the kernel
+   refuses every step out of it while it opens (a directory swapped for a link between the check
+   and the open can't redirect it). -2 where openat2 isn't available (Linux before 5.6, or a
+   sandbox that blocks it): the caller opens by path. Elsewhere always -2. (as sysio.rs) */
+static int rt_open_beneath(const char *grant, const char *rel, int flags) {
+#if defined(__linux__)
+    struct { uint64_t flags, mode, resolve; } how;
+    how.flags = (uint64_t)(flags | O_CLOEXEC);
+    how.mode = (flags & O_CREAT) ? 0666 : 0;  /* a mode only with O_CREAT */
+    how.resolve = 0x08 /* RESOLVE_BENEATH */ | 0x02 /* RESOLVE_NO_MAGICLINKS */;
+    int dfd = open(grant, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) return -2;
+    long r = syscall(437 /* SYS_openat2, the same on every architecture */, dfd, rel[0] ? rel : ".", &how, sizeof how);
+    int e = errno;
+    close(dfd);
+    if (r < 0 && (e == ENOSYS || e == EPERM || e == E2BIG)) return -2;
+    errno = e;
+    return (int)r;
+#else
+    (void)grant; (void)rel; (void)flags;
+    return -2;
+#endif
+}
 static int rt_open_nofollow(const char *p, int mode) {
 #if defined(RT_WIN32)
     DWORD a = GetFileAttributesA(p);
@@ -404,10 +420,12 @@ static void rt_fd_close(int fd) {
 }
 
 /* The names in a directory (without "." and ".."), malloc'd; 0 if it can't be read. */
-static int rt_list_dir(const char *root, char ***names, int64_t *count) {
+/* the entries of root, or of the open directory fd when it isn't -1 (it is then consumed) */
+static int rt_list_dir(const char *root, int fd, char ***names, int64_t *count) {
     char **v = NULL;
     int64_t k = 0, cap = 0;
 #if defined(RT_WIN32)
+    (void)fd;
     char pat[PATH_MAX + 4];
     snprintf(pat, sizeof pat, "%s/*", root);
     WIN32_FIND_DATAA fd;
@@ -419,8 +437,8 @@ static int rt_list_dir(const char *root, char ***names, int64_t *count) {
     do {
         const char *nm = fd.cFileName;
 #else
-    DIR *d = opendir(root);
-    if (!d) return 0;
+    DIR *d = fd >= 0 ? fdopendir(fd) : opendir(root);
+    if (!d) { if (fd >= 0) close(fd); return 0; }
     struct dirent *de;
     while ((de = readdir(d))) {
         const char *nm = de->d_name;

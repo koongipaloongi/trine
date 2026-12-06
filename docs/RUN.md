@@ -19,8 +19,10 @@
   appears in error messages) and the compiler build (size and modification time of the `trine`
   executable). On a hit, nothing is parsed. The whole hit path is one SHA-256 over the file, a
   `stat` call and running the program.
-- **The cache lives in the store,** under `.trine/bin/` (the 32 most recent builds) and
-  `.trine/runs/` (per-file timings), so git never sees it (bet 4). Builds are written to a
+- **The executables live in your private cache,** `$TRINE_HOME/run/` (the 128 most recent
+  builds), never in the project: a project folder may come from anyone, and an executable found
+  there must not run in place of its source (SECURITY.md). Per-file timings stay in
+  `.trine/runs/`, which git never sees (bet 4). Builds are written to a
   temporary file and renamed, so an entry is never half written. One lock per key keeps builds
   of the same program from running twice.
 - **Tier-up by replay.** Every few thousand interpreter steps (calls and loop iterations), the

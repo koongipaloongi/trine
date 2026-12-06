@@ -8,6 +8,21 @@
   attestation for each archive. Install with `install.sh` (Linux, macOS) or `install.ps1`
   (Windows), which refuse a download whose checksum doesn't match: docs/INSTALL.md. Each release
   also carries a Homebrew formula and winget manifests.
+- **Security: the known gaps, closed or narrowed** (docs/SECURITY.md, "Closing the known gaps"):
+  - `seed(sys)` is the OS's cryptographic random source on every engine and platform, and fails
+    instead of falling back to the clock (the interpreter on Windows always fell back). Use it
+    for secrets; `random` stays a predictable generator.
+  - A type that doubles in size (`let b = (a, a)` repeated) stops checking at once with the new
+    code `type-too-large`, instead of taking minutes or all memory.
+  - `trine run`'s cached executables moved from the project's `.trine/bin` to your private
+    cache, so a downloaded project can't plant one; the caches of executables are created
+    private and refused when others can write to them.
+  - A downloaded package can't depend on paths or repositories on your machine; fetching is shown.
+  - Linux: files are opened with `openat2(RESOLVE_BENEATH)`, so a directory swapped for a link
+    mid-open can't redirect it. On ARM and PowerPC Linux the interpreter's no-follow flag had
+    the wrong value and is fixed.
+  - New `--untrusted`: limits on by default, and the grants that give everything refused.
+  - Native programs accept sizes like `--max-mem=1G` when run directly (it read as 1 byte).
 - Fixes from the first CI run on every platform: the browser playground builds again; native
   builds on Windows are reproducible (the linker no longer stamps the build time in).
 ## 1.0.0 (2026-12-05)

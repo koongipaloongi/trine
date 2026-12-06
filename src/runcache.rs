@@ -1,7 +1,8 @@
 //! Fast `trine run` (roadmap #43): native code when it's ready, the interpreter when it isn't.
 //!
 //! * **Cache hit** — the program (source bytes, schedule, path, and this compiler build) was built
-//!   before: the cached native executable in `.trine/bin/` runs directly, before parsing anything.
+//!   before: the cached native executable (in the user's private cache, `run/`) runs directly,
+//!   before parsing anything.
 //! * **Cache miss** — the program runs in the interpreter right away (no waiting for the C
 //!   compiler), and a background `trine` builds the native executable for next time.
 //! * **Adaptive** — if this file's last interpreter run took longer than its native build does, a
@@ -55,16 +56,16 @@ pub fn root_of(path: &str) -> PathBuf {
     Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf()
 }
 
-fn bin_dir(root: &Path) -> Option<PathBuf> {
-    let base = crate::hash::open_store(root).ok()?;
-    let d = base.join("bin");
-    std::fs::create_dir_all(&d).ok()?;
-    Some(d)
+/// Where cached executables live: the user's private cache, never the project. A project folder
+/// is untrusted (it may come from anywhere), so an executable found there must not be run in
+/// place of compiling its source.
+fn bin_dir(_root: &Path) -> Option<PathBuf> {
+    crate::packages::private_dir("run")
 }
 
 /// The cached executable for `key`, if there is one.
 pub fn lookup(root: &Path, key: &str) -> Option<PathBuf> {
-    let p = root.join(".trine").join("bin").join(&key[..32]);
+    let p = bin_dir(root)?.join(&key[..32]);
     p.is_file().then_some(p)
 }
 
@@ -207,7 +208,7 @@ pub fn build_into_cache(prog: &crate::ast::Program, checked: &crate::types::Chec
     let dst = dir.join(&key[..32]);
     std::fs::rename(&exe, &dst).map_err(|e| e.to_string())?;
     record(&root, path, None, Some(t.elapsed().as_millis() as u64));
-    prune(&dir, 32);
+    prune(&dir, 128);
     Ok(dst)
 }
 
@@ -262,7 +263,8 @@ pub fn spawn_background_build(path: &str, key: &str) {
 /// `trine __cache-build <path> <key>`: the background half of a cache miss.
 pub fn background_main(path: &str, key: &str, prog: &crate::ast::Program, checked: &crate::types::Checked, sched: Option<&crate::sched::Schedule>) {
     let root = root_of(path);
-    let lock = root.join(".trine").join("bin").join(format!("{}.lock", &key[..32]));
+    let Some(dir) = bin_dir(&root) else { return };
+    let lock = dir.join(format!("{}.lock", &key[..32]));
     // the source may have changed since the run that asked for this build: build only if it
     // still has this key (a stale build would never be looked up anyway)
     let fresh = std::fs::read(path).map(|s| self::key(path, &s) == key).unwrap_or(false);

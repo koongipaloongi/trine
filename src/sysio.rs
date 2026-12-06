@@ -209,6 +209,32 @@ pub struct Grants {
     pub max_mem: Option<u64>,
     pub max_time: Option<f64>,
     pub max_output: Option<u64>,
+    /// `--untrusted`: limits on by default (UNTRUSTED_*), and no grant that gives everything
+    pub untrusted: bool,
+    /// the memory limit came from `--untrusted`, not from `--max-mem` (so `--interp`, which
+    /// can't enforce it, runs without it instead of refusing)
+    pub mem_from_preset: bool,
+}
+
+/// `--untrusted`'s limits, unless given explicitly
+pub const UNTRUSTED_TIME: f64 = 30.0;
+pub const UNTRUSTED_OUTPUT: u64 = 16 << 20;
+pub const UNTRUSTED_MEM: u64 = 1 << 30;
+
+/// The grants `--untrusted` refuses: each gives a program everything (any C function, any Python
+/// code, any program). None if there are none.
+pub fn untrusted_conflict(g: &Grants) -> Option<&'static str> {
+    if !g.untrusted {
+        None
+    } else if g.allow_c {
+        Some("--allow-c")
+    } else if g.allow_python {
+        Some("--allow-python")
+    } else if g.run.as_ref().map_or(false, |r| r.is_empty()) {
+        Some("--allow-run (with no program names)")
+    } else {
+        None
+    }
 }
 
 /// `512`, `64K`, `256M`, `2G` (powers of 1024)
@@ -264,12 +290,22 @@ pub fn parse_cli(args: &[String]) -> (Grants, Vec<String>) {
             g.max_time = v.trim_end_matches('s').parse().ok().filter(|t: &f64| *t > 0.0);
         } else if let Some(v) = a.strip_prefix("--max-output=") {
             g.max_output = parse_size(v);
+        } else if a == "--untrusted" {
+            g.untrusted = true;
         } else if let Some(ns) = a.strip_prefix("--allow-env=") {
             let mut names = g.env.take().unwrap_or_default();
             names.extend(ns.split(',').filter(|s| !s.is_empty()).map(String::from));
             g.env = Some(names);
         } else {
             rest.push(a.clone());
+        }
+    }
+    if g.untrusted {
+        g.max_time = g.max_time.or(Some(UNTRUSTED_TIME));
+        g.max_output = g.max_output.or(Some(UNTRUSTED_OUTPUT));
+        if g.max_mem.is_none() {
+            g.max_mem = Some(UNTRUSTED_MEM);
+            g.mem_from_preset = true;
         }
     }
     (g, rest)
@@ -334,6 +370,45 @@ thread_local! {
 }
 
 /// Has the program read input or touched files? (Then it can't be replayed natively: tier-up stops.)
+/// `seed(sys)`: 64 bits from the operating system's cryptographic random source, or None if it
+/// has none (never a guessable fallback such as the clock: a seed may be used as a secret)
+pub fn seed() -> Option<i64> {
+    effect();
+    os_random().map(|v| v as i64)
+}
+
+/// 8 bytes from the OS: getrandom-backed /dev/urandom on Unix, BCryptGenRandom on Windows,
+/// WASI's random_get in WebAssembly
+fn os_random() -> Option<u64> {
+    let mut b = [0u8; 8];
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(alg: *mut core::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+        // SAFETY: b is 8 writable bytes; a null algorithm handle with this flag is the documented use
+        let status = unsafe { BCryptGenRandom(core::ptr::null_mut(), b.as_mut_ptr(), 8, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        return if status == 0 { Some(u64::from_le_bytes(b)) } else { None };
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        #[link(wasm_import_module = "wasi_snapshot_preview1")]
+        unsafe extern "C" {
+            fn random_get(buf: *mut u8, len: usize) -> u16;
+        }
+        // SAFETY: b is 8 writable bytes
+        let errno = unsafe { random_get(b.as_mut_ptr(), 8) };
+        return if errno == 0 { Some(u64::from_le_bytes(b)) } else { None };
+    }
+    #[cfg(not(any(windows, target_os = "wasi")))]
+    {
+        let got = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b));
+        got.ok().map(|_| u64::from_le_bytes(b))
+    }
+}
+
 pub fn had_effects() -> bool {
     EFFECTS.with(|e| e.get())
 }
@@ -436,16 +511,6 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
         ("now", [Value::Cap(c)]) if matches!(**c, Cap::Sys) => {
             effect();
             Value::Float(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0))
-        }
-        ("seed", [Value::Cap(c)]) if matches!(**c, Cap::Sys) => {
-            effect();
-            let mut b = [0u8; 8];
-            let got = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b));
-            if got.is_err() {
-                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-                b = (t ^ (std::process::id() as u64) << 32).to_le_bytes();
-            }
-            Value::Int(i64::from_le_bytes(b))
         }
         ("read_line", [Value::Cap(c)]) if matches!(**c, Cap::Sys) => {
             effect();
@@ -574,7 +639,7 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             let c = cap(d)?;
             let Cap::Dir { root, .. } = &*c else { return None };
             effect();
-            match std::fs::read_dir(root) {
+            match read_dir_beneath(root) {
                 Err(_) => err(format!("can't read '{}'", d_shown(&c))),
                 Ok(rd) => {
                     // byte order, then made valid (as the native runtime does)
@@ -1088,6 +1153,17 @@ fn set_mode(o: &mut std::fs::OpenOptions, mode: u8) {
 #[cfg(unix)]
 fn open_nofollow(p: &Path, mode: u8) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_os = "linux")]
+    {
+        let flags = match mode {
+            WRITE => 0o1 | 0o100 | 0o1000,  // O_WRONLY | O_CREAT | O_TRUNC
+            APPEND => 0o1 | 0o100 | 0o2000, // O_WRONLY | O_CREAT | O_APPEND
+            _ => 0,                         // O_RDONLY
+        };
+        if let Some(r) = open_beneath(p, flags | nofollow(), 0o666) {
+            return r;
+        }
+    }
     let mut o = std::fs::OpenOptions::new();
     set_mode(&mut o, mode);
     o.custom_flags(nofollow()).open(p)
@@ -1188,12 +1264,79 @@ fn d_shown(c: &Cap) -> String {
 
 #[cfg(unix)]
 fn nofollow() -> i32 {
-    // O_NOFOLLOW (Linux and the BSDs/macOS differ; these are the common values)
-    if cfg!(target_os = "linux") {
+    // O_NOFOLLOW. Linux's value depends on the processor: on ARM and PowerPC 0o400000 is
+    // O_LARGEFILE (so using it there silently dropped this protection); macOS and the BSDs: 0x100.
+    if cfg!(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64"))) {
+        0o100000
+    } else if cfg!(target_os = "linux") {
         0o400000
     } else {
         0x0100
     }
+}
+
+/// Linux: open `p` through the granted directory that contains it with openat2(RESOLVE_BENEATH),
+/// so the kernel refuses every step out of that directory while it opens: a directory swapped
+/// for a link between Trine's check and the open can't redirect it. None where openat2 isn't
+/// available (Linux before 5.6, or a sandbox that blocks it): the caller then opens by path.
+#[cfg(target_os = "linux")]
+fn open_beneath(p: &Path, flags: i32, create_mode: u64) -> Option<std::io::Result<std::fs::File>> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    unsafe extern "C" {
+        fn syscall(num: i64, ...) -> i64;
+    }
+    #[repr(C)]
+    struct OpenHow {
+        flags: u64,
+        mode: u64,
+        resolve: u64,
+    }
+    const SYS_OPENAT2: i64 = 437; // the same on every Linux architecture
+    const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+    const RESOLVE_BENEATH: u64 = 0x08;
+    const O_PATH: i32 = 0o10000000;
+    let o_directory: i32 = if cfg!(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64")) { 0o40000 } else { 0o200000 };
+    // the innermost granted directory holding p
+    let grant = grants().read.iter().chain(&grants().write).filter_map(|g| std::fs::canonicalize(g).ok()).filter(|g| inside(p, g)).max_by_key(|g| g.as_os_str().len())?;
+    let rel = p.strip_prefix(&grant).ok()?;
+    let rel = if rel.as_os_str().is_empty() { Path::new(".") } else { rel };
+    let dir = std::fs::OpenOptions::new().read(true).custom_flags(O_PATH | o_directory).open(&grant).ok()?;
+    let name = std::ffi::CString::new(rel.as_os_str().as_bytes()).ok()?;
+    // (a mode is only allowed with O_CREAT: openat2 refuses one otherwise)
+    let mode = if flags & 0o100 != 0 { create_mode } else { 0 };
+    let how = OpenHow { flags: (flags | 0o2000000) as u64, mode, resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS };
+    // SAFETY: a valid directory fd, a NUL-terminated name, and an open_how of the size given
+    let fd = unsafe { syscall(SYS_OPENAT2, dir.as_raw_fd() as i64, name.as_ptr(), &how as *const OpenHow, std::mem::size_of::<OpenHow>()) };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        // ENOSYS: no openat2; EPERM: blocked by a seccomp filter; E2BIG: an older open_how
+        return match e.raw_os_error() {
+            Some(38) | Some(1) | Some(7) => None,
+            _ => Some(Err(e)),
+        };
+    }
+    // SAFETY: fd is a new descriptor that nothing else owns
+    Some(Ok(unsafe { std::fs::File::from_raw_fd(fd as i32) }))
+}
+
+/// Linux: the entries of a directory, opened beneath its grant (see open_beneath)
+#[cfg(target_os = "linux")]
+fn read_dir_beneath(root: &Path) -> std::io::Result<std::fs::ReadDir> {
+    use std::os::unix::io::AsRawFd;
+    let o_directory: i32 = if cfg!(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64")) { 0o40000 } else { 0o200000 };
+    match open_beneath(root, o_directory | nofollow(), 0) {
+        // the descriptor pins the directory that was checked; /proc names it
+        Some(Ok(d)) if Path::new("/proc/self/fd").is_dir() => std::fs::read_dir(format!("/proc/self/fd/{}", d.as_raw_fd())),
+        Some(Err(e)) => Err(e),
+        _ => std::fs::read_dir(root),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_dir_beneath(root: &Path) -> std::io::Result<std::fs::ReadDir> {
+    std::fs::read_dir(root)
 }
 
 pub fn repr(c: &Cap) -> String {

@@ -1322,6 +1322,43 @@ static int granted(char **gs, int n, const char *canon) {
     for (int i = 0; i < n; i++) { char r[PATH_MAX]; if (rt_realpath(gs[i], r) && path_inside(canon, r)) return 1; }
     return 0;
 }
+/* open the checked path p (0 read, 1 write, 2 append) through the innermost granted directory
+   holding it, with the kernel refusing any step out (rt_open_beneath); by path where it can't */
+static int cap_open(const char *p, int mode) {
+#if defined(__linux__)
+    if (mode == 3) {  /* a directory, to list */
+        char best[PATH_MAX] = "";
+        for (int w = 0; w < 2; w++) {
+            char **gs = w ? g_write : g_read; int n = w ? g_nwrite : g_nread;
+            for (int i = 0; i < n; i++) {
+                char r[PATH_MAX];
+                if (rt_realpath(gs[i], r) && path_inside(p, r) && strlen(r) > strlen(best)) snprintf(best, sizeof best, "%s", r);
+            }
+        }
+        if (!best[0]) return -1;
+        const char *rel = p + strlen(best);
+        while (*rel == '/') rel++;
+        int fd = rt_open_beneath(best, rel, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        return fd == -2 ? -1 : fd;
+    }
+    char best[PATH_MAX] = "";
+    for (int w = 0; w < 2; w++) {
+        char **gs = w ? g_write : g_read; int n = w ? g_nwrite : g_nread;
+        for (int i = 0; i < n; i++) {
+            char r[PATH_MAX];
+            if (rt_realpath(gs[i], r) && path_inside(p, r) && strlen(r) > strlen(best)) snprintf(best, sizeof best, "%s", r);
+        }
+    }
+    if (best[0]) {
+        const char *rel = p + strlen(best);
+        while (*rel == '/') rel++;
+        int flags = mode == 2 ? O_WRONLY | O_CREAT | O_APPEND : mode ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY;
+        int fd = rt_open_beneath(best, rel, flags | O_NOFOLLOW);
+        if (fd != -2) return fd;
+    }
+#endif
+    return rt_open_nofollow(p, mode);
+}
 /* resolve `name` inside `root` into out (as sysio.rs `resolve`); NULL on success, else the error */
 static V cap_resolve(const char *root, const char *name, int for_write, char *out, int *ok) {
     *ok = 0;
@@ -1416,7 +1453,16 @@ static V rt_ffi_str(const char *s, int opt, const char *sym, int line, int col) 
     V r = str_v(s, (int64_t)strlen(s));
     return opt ? cap_some(r) : r;
 }
+/* `512`, `64K`, `256M`, `2G` (powers of 1024; as sysio.rs parse_size); -1 if it isn't one */
+static int64_t rt_parse_size(const char *v) {
+    char *end;
+    long long n = strtoll(v, &end, 10);
+    int64_t mul = *end == 'k' || *end == 'K' ? 1 << 10 : *end == 'm' || *end == 'M' ? 1 << 20 : *end == 'g' || *end == 'G' ? (int64_t)1 << 30 : 1;
+    if (end == v || n < 0 || (mul > 1 && end[1]) || (mul == 1 && *end)) return -1;
+    return (int64_t)n * mul;
+}
 static void rt_parse_grants(int argc, char **argv) {
+    int untrusted = 0;
     g_read = calloc(argc + 1, sizeof(char *)); g_write = calloc(argc + 1, sizeof(char *));
     g_env = calloc(argc + 1, sizeof(char *)); g_args = calloc(argc + 1, sizeof(char *));
     g_net = calloc(argc * 16 + 1, sizeof(char *)); g_run = calloc(argc * 16 + 1, sizeof(char *));
@@ -1435,9 +1481,10 @@ static void rt_parse_grants(int argc, char **argv) {
 #endif
             rt_max_steps = atoll(a + 12); rt_steps = rt_max_steps;
         }
-        else if (!strncmp(a, "--max-mem=", 10)) rt_max_mem = atoll(a + 10);
+        else if (!strncmp(a, "--max-mem=", 10)) rt_max_mem = rt_parse_size(a + 10);
         else if (!strncmp(a, "--max-time=", 11)) rt_max_time = atof(a + 11);
-        else if (!strncmp(a, "--max-output=", 13)) rt_max_output = atoll(a + 13);
+        else if (!strncmp(a, "--max-output=", 13)) rt_max_output = rt_parse_size(a + 13);
+        else if (!strcmp(a, "--untrusted")) untrusted = 1;
         else if (!strncmp(a, "--allow-env=", 12)) {
             if (g_nenv < 0) g_nenv = 0;
             char *names = strdup(a + 12);
@@ -1456,6 +1503,14 @@ static void rt_parse_grants(int argc, char **argv) {
             }
         }
         /* anything else is ignored (as the interpreter ignores its own flags) */
+    }
+    /* --untrusted: limits on unless given, and no grant that gives everything (as sysio.rs) */
+    if (untrusted) {
+        const char *bad = rt_allow_c ? "--allow-c" : rt_allow_python ? "--allow-python" : g_nrun == 0 ? "--allow-run (with no program names)" : NULL;
+        if (bad) { fprintf(stderr, "--untrusted refuses %s: it would give the program everything (drop one of the two)\n", bad); exit(2); }
+        if (rt_max_time <= 0) rt_max_time = 30.0;
+        if (rt_max_output < 0) rt_max_output = (int64_t)16 << 20;
+        if (rt_max_mem <= 0) rt_max_mem = (int64_t)1 << 30;
     }
 }
 
@@ -1513,7 +1568,7 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 V e = cap_resolve(AS_CAP(a[0])->root, name, 0, p, &ok);
                 if (!ok) return e;
                 if (is_dir(p)) return cap_errf("'%s' is a directory", name);
-                int fd = rt_open_nofollow(p, 0);
+                int fd = cap_open(p, 0);
                 if (fd < 0) return cap_errf("can't read '%s'", name);
                 Buf b = {0}; char t[1 << 16]; ssize_t k;
                 while ((k = rt_fd_read(fd, t, sizeof t)) > 0) buf_put(&b, t, k);
@@ -1528,7 +1583,7 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 V e = cap_resolve(AS_CAP(a[0])->root, name, 1, p, &ok);
                 if (!ok) return e;
                 if (is_dir(p)) return cap_errf("'%s' is a directory", name);
-                int fd = rt_open_nofollow(p, 1);
+                int fd = cap_open(p, 1);
                 if (fd < 0) return cap_errf("can't write '%s'", name);
                 Str *s = AS_STR(a[2]); int64_t off = 0;
                 while (off < s->len) { ssize_t k = rt_fd_write(fd, s->data + off, (size_t)(s->len - off)); if (k <= 0) break; off += k; }
@@ -1538,7 +1593,13 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
             } break;
     case 38: if (dir && n == 1) {
                 char **names = NULL; int64_t k = 0;
-                if (!rt_list_dir(AS_CAP(a[0])->root, &names, &k)) return cap_errf("can't read '%s'", AS_CAP(a[0])->shown);
+                /* Linux: the directory opened beneath its grant (cap_open), else by path */
+#if defined(__linux__)
+                int dfd = cap_open(AS_CAP(a[0])->root, 3);
+#else
+                int dfd = -1;
+#endif
+                if (!rt_list_dir(AS_CAP(a[0])->root, dfd, &names, &k)) return cap_errf("can't read '%s'", AS_CAP(a[0])->shown);
                 if (k) qsort(names, k, sizeof(char *), cmp_cstr);
                 List *l = list_new(0);
                 for (int64_t i = 0; i < k; i++) { list_push_raw(l, str_lossy(names[i], (int64_t)strlen(names[i]))); free(names[i]); }
@@ -1999,7 +2060,7 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
                 V e = cap_resolve(c->root, name, 1, p, &ok);
                 if (!ok) return e;
                 if (is_dir(p)) return cap_errf("'%s' is a directory", name);
-                int fd = rt_open_nofollow(p, 2);
+                int fd = cap_open(p, 2);
                 if (fd < 0) return cap_errf("can't write '%s'", name);
                 Str *s = AS_STR(a[2]); int64_t off = 0;
                 while (off < s->len) { ssize_t k = rt_fd_write(fd, s->data + off, (size_t)(s->len - off)); if (k <= 0) break; off += k; }
@@ -2012,7 +2073,7 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
                 V e = cap_resolve(c->root, name, 0, p, &ok);
                 if (!ok) return e;
                 if (is_dir(p)) return cap_errf("'%s' is a directory", name);
-                int fd = rt_open_nofollow(p, 0);
+                int fd = cap_open(p, 0);
                 if (fd < 0) return cap_errf("can't read '%s'", name);
 #if defined(RT_WIN32)
                 FILE *f = _fdopen(fd, "rb");
@@ -2325,7 +2386,8 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     }
     if (id == 51 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* seed */
         uint64_t v = 0;
-        if (!rt_os_random(&v)) v = (uint64_t)rt_now_nsec() ^ ((uint64_t)rt_pid() << 32);
+        /* never a guessable fallback such as the clock: a seed may be used as a secret */
+        if (!rt_os_random(&v)) rt_errorf(line, col, "seed: the operating system gave no random bytes (Trine never falls back to a guessable seed)");
         return mk_int((int64_t)v);
     }
     if (id == 52 && n == 1 && a[0].tag == T_INT) {                                     /* random: SplitMix64 */

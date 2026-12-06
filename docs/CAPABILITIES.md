@@ -69,7 +69,7 @@ from elsewhere: you review the signature, not the body.
 | `subdir(d, name)`         | `(Dir, Str) -> Result[Dir, Str]`    | narrower; keeps `d`'s write permission |
 | `readonly(d)`             | `(Dir) -> Dir`                      | the same directory, read-only |
 | `now(sys)`                | `(Sys) -> Float`                    | seconds since 1970 (wall clock) |
-| `seed(sys)`               | `(Sys) -> Int`                      | 64 random bits from the OS, to seed the generator |
+| `seed(sys)`               | `(Sys) -> Int`                      | 64 bits from the OS's cryptographic random source |
 | `random(state)`           | `(Int) -> Int`                      | the next generator state (SplitMix64); **pure**: no capability, same sequence in every engine |
 | `random_below(state, n)`  | `(Int, Int) -> Int`                 | the state as a number in 0..n-1 |
 | `append_file(d, name, s)` | `(Dir, Str, Str) -> Result[Unit, Str]` | adds to the end; creates the file |
@@ -91,11 +91,13 @@ stop `trine run` from switching to native code mid-run, like input does). The ge
 is an ordinary function: `s = random(s)`, then `random_below(s, 6) + 1` is a die roll; seed it
 with a constant for reproducible runs, or with `seed(sys)`.
 
-**Not for secrets.** SplitMix64 is fast and well spread but predictable: a few outputs reveal
-the rest. Use it for games, simulations, sampling and tests, never for tokens, passwords, keys
-or anything an attacker shouldn't guess; `seed(sys)` can also fall back to the clock when the
-OS source fails (SECURITY.md). For secrets, ask the OS through a granted program
-(`run(sys, ["openssl", "rand", "-hex", "32"])`) or Python's `secrets` module (PYTHON.md).
+**Secrets come from `seed(sys)`, not from `random`.** SplitMix64 is fast and well spread but
+predictable: a few outputs reveal the rest. Use `random` for games, simulations, sampling and
+tests. `seed(sys)` itself reads the operating system's cryptographic source on every engine and
+platform (`/dev/urandom`, `BCryptGenRandom`/`RtlGenRandom` on Windows, WASI's `random_get`), and
+stops with an error rather than ever falling back to something guessable, so each call is 64
+secret bits: a token of 128 bits is two calls (`f"{seed(sys)}-{seed(sys)}"`, or formatted as you
+like).
 
 Failures are values (`Err`), not crashes: the messages say what to grant
 (`no permission to read $HOME (run with --allow-env=HOME)`).

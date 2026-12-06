@@ -700,6 +700,9 @@ pub fn resolve(base: &Path, name: &str) -> Result<PathBuf, String> {
     let d = manifest.parent().unwrap();
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("can't read {}: {}", manifest.display(), e))?;
     let deps = manifest_deps(&text).map_err(|e| format!("{}: {}", manifest.display(), e))?;
+    if let Some((n, dep)) = deps.iter().find(|(n, _)| n == name) {
+        crate::packages::check_package_dep(&manifest, n, dep)?;
+    }
     match deps.into_iter().find(|(n, _)| n == name) {
         Some((_, Dep::Path(p))) => {
             let target = d.join(&p);

@@ -85,6 +85,8 @@ any command: --json (diagnostics as JSON lines, with codes and fixes)  --locked 
 permissions (run): --allow-read=DIR --allow-write=DIR --allow-env[=NAMES] --allow-run --allow-net[=HOSTS]
                    --allow-python --allow-c
 limits (run): --max-steps=N --max-time=SECONDS --max-mem=SIZE --max-output=SIZE
+              --untrusted (30 s, 16M of output, 1G of memory unless given; refuses --allow-c,
+              --allow-python and --allow-run without names)
 ";
 
 /// `trine new dir`: a package at the latest edition, with a main file
@@ -165,6 +167,9 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     }
     // capability grants and program arguments (everything after `--`); see sysio.rs
     let (grants, mut args) = sysio::parse_cli(&args);
+    if let Some(flag) = sysio::untrusted_conflict(&grants) {
+        return Err(format!("--untrusted refuses {}: it would give the program everything (drop one of the two)", flag));
+    }
     if let Some(i) = args.iter().position(|a| a == "--json") {
         args.remove(i);
         error::JSON.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -427,7 +432,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 return Err(format!("{}{}", interp::EXIT, code));
             }
         }
-        "run" if sysio::grants().max_mem.is_some() && args.iter().any(|a| a == "--interp" || a == "--vm") => {
+        "run" if sysio::grants().max_mem.is_some() && !sysio::grants().mem_from_preset && args.iter().any(|a| a == "--interp" || a == "--vm") => {
             return Err("--max-mem is enforced by native code: drop --interp/--vm (the interpreter can't cap its own memory)".into());
         }
         "run" if args.iter().any(|a| a == "--vm") => {

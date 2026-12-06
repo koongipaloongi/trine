@@ -91,6 +91,45 @@ pub fn cache_home() -> PathBuf {
     std::env::temp_dir().join("trine-cache")
 }
 
+/// A subdirectory of the cache that holds executables (`build`, `run`), or None if it can't be
+/// trusted. Whoever can write there can replace a program Trine is about to run, so on Unix the
+/// cache is created private (0700) and refused, with one warning, when it or the subdirectory is
+/// owned by another user or writable by group or others (as `/tmp/trine-cache` could be when
+/// there is no home directory). On Windows the default, %LOCALAPPDATA%, is already per-user.
+pub fn private_dir(sub: &str) -> Option<PathBuf> {
+    let home = cache_home();
+    let dir = home.join(sub);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        unsafe extern "C" {
+            fn getuid() -> u32;
+        }
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+        // SAFETY: getuid has no preconditions
+        let me = unsafe { getuid() };
+        for d in [&home, &dir] {
+            let ok = std::fs::metadata(d).map_or(false, |m| m.is_dir() && m.uid() == me && m.mode() & 0o022 == 0);
+            if !ok {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    eprintln!(
+                        "trine: not using the cache in {}: it isn't private to you (owned by another user, or writable by others). Builds still work, uncached; set TRINE_HOME to a directory of your own",
+                        d.display()
+                    )
+                });
+                return None;
+            }
+        }
+        Some(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }
+}
+
 // ---------------- trine.toml ----------------
 
 /// The `[dependencies]` of a trine.toml: `name = { path = "..." }`, `name = "path"`, or
@@ -280,6 +319,67 @@ pub fn check_git_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A git URL that names another machine (https, http, ssh, git, or scp-style `user@host:path`),
+/// not something on this one (a local path or `file://`)
+fn is_remote(url: &str) -> bool {
+    if let Some((scheme, _)) = url.split_once("://") {
+        return matches!(scheme.to_ascii_lowercase().as_str(), "https" | "http" | "ssh" | "git");
+    }
+    // scp-style: a colon before any slash, and not a Windows drive (`C:\...`, `C:/...`)
+    match (url.find(':'), url.find('/')) {
+        (Some(c), slash) => c > 1 && slash.map_or(true, |s| c < s),
+        _ => false,
+    }
+}
+
+/// What a fetched package's own trine.toml may name. A package downloaded into the cache comes
+/// from someone else, so it may depend on other remote packages and on files inside itself, but
+/// not on anything else on this machine (a local path out of its folder, a local git repository).
+/// The project being built (the root) may name anything.
+pub fn check_package_dep(manifest: &Path, name: &str, dep: &Dep) -> Result<(), String> {
+    // offline mirrors and monorepos keep packages as local repositories on purpose: they opt in
+    if std::env::var("TRINE_ALLOW_LOCAL_PACKAGES").map_or(false, |v| v == "1") {
+        return Ok(());
+    }
+    let pkgs = crate::modules::canonical(&cache_home().join("pkgs"));
+    let dir = crate::modules::canonical(manifest.parent().unwrap_or(Path::new(".")));
+    if !dir.starts_with(&pkgs) {
+        return Ok(());
+    }
+    match dep {
+        Dep::Path(p) => {
+            // the real path when it exists; otherwise `..` resolved in the text, so a path that
+            // climbs out can't pass by not existing
+            let joined = dir.join(p);
+            let target = std::fs::canonicalize(&joined).map(|_| crate::modules::canonical(&joined)).unwrap_or_else(|_| {
+                let mut out = PathBuf::new();
+                for c in joined.components() {
+                    match c {
+                        std::path::Component::ParentDir => {
+                            out.pop();
+                        }
+                        std::path::Component::CurDir => {}
+                        c => out.push(c),
+                    }
+                }
+                out
+            });
+            if target.starts_with(&dir) {
+                Ok(())
+            } else {
+                Err(format!("{}: dependency `{}` ({}) is outside the package; a downloaded package can only use paths inside itself", manifest.display(), name, p))
+            }
+        }
+        Dep::Git { url, .. } if !is_remote(url) => Err(format!(
+            "{}: dependency `{}` ({}) is on this machine; a downloaded package can only depend on remote git repositories (set TRINE_ALLOW_LOCAL_PACKAGES=1 for local mirrors you trust)",
+            manifest.display(),
+            name,
+            url
+        )),
+        Dep::Git { .. } => Ok(()),
+    }
+}
+
 /// A tag, branch or commit name from trine.toml
 pub fn check_rev(rev: &str) -> Result<(), String> {
     if rev.is_empty() || rev.starts_with('-') || rev.contains(|c: char| c.is_control() || c.is_whitespace()) {
@@ -328,6 +428,10 @@ fn mirror(url: &str) -> Result<PathBuf, String> {
     let dir = cache_home().join("git").join(&crate::hash::hex(&crate::hash::sha256(url.as_bytes()))[..24]);
     if FETCHED.lock().unwrap().contains(&url.to_string()) && dir.is_dir() {
         return Ok(dir);
+    }
+    // say when Trine talks to another machine (in a terminal; `--json` output stays clean)
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        eprintln!("trine: fetching {}", url);
     }
     if dir.join("HEAD").is_file() {
         git(&["fetch", "--quiet", "--force", "--tags", "origin", "+refs/heads/*:refs/heads/*"], Some(&dir)).map_err(|e| format!("can't fetch {}: {}", url, e))?;
@@ -454,6 +558,7 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
     while let Some(m) = todo.pop() {
         let text = std::fs::read_to_string(&m).map_err(|e| format!("can't read {}: {}", m.display(), e))?;
         for (name, dep) in manifest_deps(&text).map_err(|e| format!("{}: {}", m.display(), e))? {
+            check_package_dep(&m, &name, &dep)?;
             let pkg_dir = match &dep {
                 Dep::Path(p) => {
                     let t = m.parent().unwrap().join(p);

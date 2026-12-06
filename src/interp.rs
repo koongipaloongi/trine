@@ -1108,6 +1108,10 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
                 Value::Ctor(n, _) => n.clone(),
                 _ => "#Fn".into(),
             }),
+            ("seed", [Value::Cap(c)]) if matches!(**c, crate::sysio::Cap::Sys) => match crate::sysio::seed() {
+                Some(v) => Value::Int(v),
+                None => return Err(rt(sp, "seed: the operating system gave no random bytes (Trine never falls back to a guessable seed)")),
+            },
             (_, [Value::Cap(_), ..]) => match crate::sysio::builtin(b, args) {
                 Some(v) => v,
                 None => return Err(rt(sp, format!("bad arguments to {}", b))),

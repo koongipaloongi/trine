@@ -47,6 +47,7 @@ pub fn code(e: &Error) -> &'static str {
         ("is never used", "unused-variable"),
         ("is never reassigned", "var-never-reassigned"),
         ("is never called", "unused-function"),
+        ("too large to check", "type-too-large"),
         ("unknown name", "unknown-name"),
         ("is immutable", "immutable"),
         ("is not exhaustive", "non-exhaustive"),

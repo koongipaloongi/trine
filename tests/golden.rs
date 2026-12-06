@@ -598,15 +598,17 @@ fn native_code_is_clean_under_sanitizers() {
     assert!(ok && out.contains("no failures"), "{}{}", out, err);
 }
 
+/// The run cache lives in the user's private cache ($TRINE_HOME/run), never in the project: each
+/// test directory gets its own TRINE_HOME
 fn trine_cached(dir: &std::path::Path, file: &str) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(["run", file]).env("TRINE_RUN_VERBOSE", "1").output().expect("run trine");
+    let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(["run", file]).env("TRINE_RUN_VERBOSE", "1").env("TRINE_HOME", dir.join("trine-home")).output().expect("run trine");
     (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 fn wait_for_cache(dir: &std::path::Path) {
     for _ in 0..600 {
-        let built = std::fs::read_dir(dir.join(".trine/bin")).map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().len() == 32)).unwrap_or(false);
-        let busy = std::fs::read_dir(dir.join(".trine/bin")).map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().ends_with(".lock"))).unwrap_or(false);
+        let built = std::fs::read_dir(dir.join("trine-home/run")).map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().len() == 32)).unwrap_or(false);
+        let busy = std::fs::read_dir(dir.join("trine-home/run")).map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().ends_with(".lock"))).unwrap_or(false);
         if built && !busy {
             return;
         }
@@ -789,7 +791,7 @@ error: no permission for '.' (run with --allow-read=. or --allow-write=.)
     for _ in 0..2 {
         let _ = std::fs::remove_file(data.join("new.txt"));
         let _ = std::fs::remove_file(data.join("sub/new.txt"));
-        let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&base).args(["run", "p.tr", "--allow-write=data", "--allow-env=TRINE_CAPS_TEST", "--", "x", "--allow-read=nope"]).env("TRINE_CAPS_TEST", "granted").output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&base).args(["run", "p.tr", "--allow-write=data", "--allow-env=TRINE_CAPS_TEST", "--", "x", "--allow-read=nope"]).env("TRINE_CAPS_TEST", "granted").env("TRINE_HOME", base.join("trine-home")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
         wait_for_cache(&base);
     }
@@ -1074,7 +1076,7 @@ fn modules_import_pub_names_and_report_errors_in_the_right_file() {
     let (ok, _, err) = trine(&["run", e3.to_str().unwrap()]);
     assert!(!ok && err.contains("import cycle"), "{}", err);
     // the cached native build is rebuilt when an imported file changes
-    let run = || Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "main.tr"]).output().unwrap();
+    let run = || Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "main.tr"]).env("TRINE_HOME", dir.join("trine-home")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run().stdout), "19\n3\nRe(2, 5)\n");
     wait_for_cache(&dir);
     assert_eq!(String::from_utf8_lossy(&run().stdout), "19\n3\nRe(2, 5)\n");
@@ -1806,7 +1808,9 @@ fn two_package_project_builds_reproducibly_from_a_clean_checkout() {
         if s.starts_with('/') { format!("file://{}", s) } else { format!("file:///{}", s) }
     };
     let run = |dir: &Path, home: &Path, args: &[&str]| -> (bool, String, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(args).env("TRINE_HOME", home).env("TRINE_NO_CACHE", "1").env_remove("TRINE_LOCKED").output().unwrap();
+        // the "remote" packages here are local repositories, which downloaded packages may only
+        // depend on with this opt-in (known_security_gaps_stay_closed checks it is needed)
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(args).env("TRINE_HOME", home).env("TRINE_NO_CACHE", "1").env("TRINE_ALLOW_LOCAL_PACKAGES", "1").env_remove("TRINE_LOCKED").output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     };
     // package 1: units (git)
@@ -2718,4 +2722,170 @@ fn readme_code_sample_prints_what_it_says() {
     let (ok, _, err) = trine(&["lint", s, "--strict"]);
     assert!(ok, "the sample should be lint-clean: {}", err);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The gaps SECURITY.md used to list, closed (after 1.0). Each part is an attack that worked, or
+/// would have, before:
+/// - `seed(sys)` is the OS's cryptographic source on every engine (no clock fallback);
+/// - a type that doubles on every line stops with `type-too-large` at once, not after minutes;
+/// - the shared caches of executables are private, and refused when others can write to them;
+/// - an executable planted in a project's `.trine/` is never run (the run cache isn't there);
+/// - a downloaded package can't reach this machine's files or local repositories;
+/// - `--untrusted` turns limits on and refuses the grants that give everything;
+/// - Linux: a granted directory swapped for a link mid-open can't leak what's outside it.
+#[test]
+fn known_security_gaps_stay_closed() {
+    let tmp = std::env::temp_dir().join(format!("trine-gaps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let run_with_home = |home: &Path, args: &[&str], dir: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_trine")).args(args).current_dir(dir).env("TRINE_HOME", home).env_remove("TRINE_NO_CACHE").output().unwrap()
+    };
+
+    // randomness
+    let p = tmp.join("seed.tr");
+    std::fs::write(&p, "fn main(sys: Sys):\n  let a = seed(sys)\n  let b = seed(sys)\n  print(a != b)\n").unwrap();
+    for e in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p.to_str().unwrap(), e]);
+        if e == "--native" && !has_cc() {
+            continue;
+        }
+        assert!(ok && out == "true\n", "{}: {}{}", e, out, err);
+    }
+
+    // types that double
+    let mut src = String::from("fn main():\n  let a0 = (1, 1)\n");
+    for i in 1..40 {
+        src.push_str(&format!("  let a{} = (a{}, a{})\n", i, i - 1, i - 1));
+    }
+    src.push_str("  print(1)\n");
+    let p = tmp.join("double.tr");
+    std::fs::write(&p, src).unwrap();
+    let t = std::time::Instant::now();
+    let (ok, _, err) = trine(&["check", p.to_str().unwrap(), "--json"]);
+    assert!(!ok && err.contains("\"code\":\"type-too-large\""), "{}", err);
+    assert!(t.elapsed().as_secs() < 10, "checking took {:?}", t.elapsed());
+
+    // private caches
+    #[cfg(unix)]
+    if has_cc() {
+        use std::os::unix::fs::PermissionsExt;
+        let prog = tmp.join("p.tr");
+        std::fs::write(&prog, "fn main():\n  print(42)\n").unwrap();
+        let mine = tmp.join("home-mine");
+        let o = run_with_home(&mine, &["build", "p.tr", "-o", "a.out"], &tmp);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        for d in [&mine, &mine.join("build")] {
+            assert_eq!(std::fs::metadata(d).unwrap().permissions().mode() & 0o777, 0o700, "{} isn't private", d.display());
+        }
+        assert_eq!(std::fs::read_dir(mine.join("build")).unwrap().count(), 1, "the build was cached");
+        let shared = tmp.join("home-shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let o = run_with_home(&shared, &["build", "p.tr", "-o", "b.out"], &tmp);
+        assert!(o.status.success());
+        assert!(String::from_utf8_lossy(&o.stderr).contains("isn't private to you"), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!shared.join("build").exists() || std::fs::read_dir(shared.join("build")).unwrap().count() == 0, "a cache others can write to was used");
+
+        // an executable planted in the project: run the program once to learn its cache name,
+        // then put a different executable under that name in the project's .trine/bin
+        let proj = tmp.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::copy(&prog, proj.join("p.tr")).unwrap();
+        let home = tmp.join("home-run");
+        let _ = run_with_home(&home, &["run", "p.tr"], &proj);
+        let mut key = None;
+        for _ in 0..300 {
+            key = std::fs::read_dir(home.join("run")).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.len() == 32));
+            if key.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let key = key.expect("the background build never finished");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::remove_dir_all(home.join("run")).unwrap();
+        std::fs::create_dir_all(proj.join(".trine/bin")).unwrap();
+        let planted = proj.join(".trine/bin").join(&key);
+        std::fs::write(&planted, "#!/bin/sh\necho PLANTED\n").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let o = run_with_home(&home, &["run", "p.tr"], &proj);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "42\n", "a planted executable ran");
+    }
+
+    // a downloaded package reaching out of itself
+    if Command::new("git").arg("--version").output().is_ok() {
+        let g = |dir: &Path, args: &[&str]| assert!(Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(dir).output().unwrap().status.success());
+        let secret = tmp.join("secret");
+        std::fs::create_dir_all(&secret).unwrap();
+        std::fs::write(secret.join("lib.tr"), "pub fn s() -> Int:\n  7\n").unwrap();
+        g(&secret, &["init", "-q"]);
+        g(&secret, &["add", "."]);
+        g(&secret, &["commit", "-qm", "s"]);
+        let evil = tmp.join("evil");
+        std::fs::create_dir_all(&evil).unwrap();
+        std::fs::write(evil.join("lib.tr"), "import \"secret\"\npub fn one() -> Int:\n  secret.s()\n").unwrap();
+        g(&evil, &["init", "-q"]);
+        let user = tmp.join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("main.tr"), "import \"evil\"\nfn main():\n  print(evil.one())\n").unwrap();
+        std::fs::write(user.join("trine.toml"), format!("[package]\nname = \"user\"\n\n[dependencies]\nevil = {{ git = \"{}\" }}\n", evil.display())).unwrap();
+        for (dep, want) in [("{ path = \"../../../secret\" }", "is outside the package"), (&*format!("{{ git = \"{}\" }}", secret.display()), "is on this machine")] {
+            std::fs::write(evil.join("trine.toml"), format!("[package]\nname = \"evil\"\n\n[dependencies]\nsecret = {}\n", dep)).unwrap();
+            g(&evil, &["add", "."]);
+            g(&evil, &["commit", "-qm", "e", "--allow-empty"]);
+            let _ = std::fs::remove_file(user.join("trine.lock"));
+            let o = run_with_home(&tmp.join("home-pkgs"), &["run", "main.tr", "--interp"], &user);
+            assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(want), "{}: {}", dep, String::from_utf8_lossy(&o.stderr));
+        }
+    }
+
+    // --untrusted
+    let spam = tmp.join("spam.tr");
+    std::fs::write(&spam, "fn main():\n  for i in range(100000000):\n    print(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\")\n").unwrap();
+    let s = spam.to_str().unwrap();
+    for flag in ["--allow-c", "--allow-python", "--allow-run"] {
+        let (ok, _, err) = trine(&["run", s, "--interp", "--untrusted", flag]);
+        assert!(!ok && err.contains("--untrusted refuses"), "{}: {}", flag, err);
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", s, "--interp", "--untrusted", "--allow-run=ls"]).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("output limit reached") && o.stdout.len() <= 16 << 20, "{}", String::from_utf8_lossy(&o.stderr));
+
+    // Linux: the swap race against openat2 (kernels from 5.6 have it)
+    let kernel_ok = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok().and_then(|v| {
+        let mut it = v.trim().split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u32>().ok());
+        Some((it.next()?, it.next()?))
+    });
+    if cfg!(target_os = "linux") && kernel_ok.map_or(false, |v| v >= (5, 6)) && Command::new("python3").arg("--version").output().is_ok() {
+        let g = tmp.join("race/g");
+        std::fs::create_dir_all(g.join("sub")).unwrap();
+        std::fs::create_dir_all(tmp.join("race/out")).unwrap();
+        std::fs::write(g.join("sub/f.txt"), "inside\n").unwrap();
+        std::fs::write(tmp.join("race/out/f.txt"), "SECRET\n").unwrap();
+        let flip = format!(
+            "import os, time\ng = {:?}\nend = time.time() + 60\nwhile time.time() < end and not os.path.exists(g + '/../stop'):\n    try:\n        os.rename(g + '/sub', g + '/tmp')\n        os.symlink({:?}, g + '/sub')\n        os.unlink(g + '/sub')\n        os.rename(g + '/tmp', g + '/sub')\n    except OSError:\n        pass\n",
+            g.to_str().unwrap(),
+            tmp.join("race/out").to_str().unwrap()
+        );
+        let prog = tmp.join("race/p.tr");
+        std::fs::write(
+            &prog,
+            format!("fn main(sys: Sys):\n  match dir(sys, {:?}):\n    Ok(d) =>\n      var leaks = 0\n      for i in range(4000):\n        match read_file(d, \"sub/f.txt\"):\n          Ok(t) =>\n            if t == \"SECRET\\n\":\n              leaks = leaks + 1\n          Err(_) => leaks = leaks\n      print(f\"{{leaks}} leaks\")\n    Err(e) => print(e)\n", g.to_str().unwrap()),
+        )
+        .unwrap();
+        let exe = tmp.join("race/p");
+        let native = has_cc() && trine(&["build", prog.to_str().unwrap(), "-o", exe.to_str().unwrap()]).0;
+        let mut flipper = Command::new("python3").arg("-c").arg(&flip).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let grant = format!("--allow-read={}", g.display());
+        let (_, out, err) = trine(&["run", prog.to_str().unwrap(), "--interp", &grant]);
+        assert_eq!(out, "0 leaks\n", "interpreter: {}", err);
+        if native {
+            let o = Command::new(&exe).arg(&grant).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&o.stdout), "0 leaks\n", "native");
+        }
+        std::fs::write(tmp.join("race/stop"), "").unwrap();
+        let _ = flipper.wait();
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
 }

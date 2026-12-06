@@ -300,6 +300,10 @@ struct Checker {
 
 type TResult<T> = Result<T, Error>;
 
+/// The most parts a type may have once written out (real programs: tens). Past it, checking
+/// stops with `type-too-large` instead of taking exponential time and memory.
+pub const TYPE_SIZE_LIMIT: u64 = 100_000;
+
 fn terr(span: Span, msg: impl Into<String>) -> Error {
     Error::new(span, msg).kind("type error")
 }
@@ -333,6 +337,39 @@ impl Checker {
             },
             Type::Con(n, args) => Type::Con(n.clone(), Rc::new(args.iter().map(|a| self.resolve(a)).collect())),
         }
+    }
+
+    /// Whether `t`, written out in full, has more than TYPE_SIZE_LIMIT parts. Types share their
+    /// parts, so one written out can be exponentially larger than the program (`let b = (a, a)`
+    /// repeated); everything that resolves types would then take exponential time and memory.
+    /// This walks each shared part once (sizes memoized by address and by variable), so it costs
+    /// about as much as the type's stored form, which in real programs is a handful of parts.
+    fn too_large(&self, t: &Type) -> bool {
+        fn size(c: &Checker, t: &Type, parts: &mut HashMap<*const Vec<Type>, u64>, vars: &mut HashMap<u32, u64>) -> u64 {
+            match t {
+                Type::Var(v) => {
+                    if let Some(n) = vars.get(v) {
+                        return *n;
+                    }
+                    let n = match &c.subst[*v as usize] {
+                        Some(inner) => size(c, inner, parts, vars),
+                        None => 1,
+                    };
+                    vars.insert(*v, n);
+                    n
+                }
+                Type::Con(_, args) => {
+                    let key = Rc::as_ptr(args);
+                    if let Some(n) = parts.get(&key) {
+                        return *n;
+                    }
+                    let n = args.iter().fold(1u64, |acc, a| acc.saturating_add(size(c, a, parts, vars)));
+                    parts.insert(key, n);
+                    n
+                }
+            }
+        }
+        size(self, t, &mut HashMap::new(), &mut HashMap::new()) > TYPE_SIZE_LIMIT
     }
 
     /// Follow variable bindings at the top level only (O(chain), not O(size)).
@@ -901,6 +938,12 @@ impl Checker {
 
     fn expr(&mut self, e: &Expr) -> TResult<Type> {
         let t = self.expr_inner(e)?;
+        if self.too_large(&t) {
+            return Err(terr(e.span, format!(
+                "this expression's type is too large to check (over {} parts once written out): it doubles somewhere, as `let b = (a, a)` repeated does",
+                TYPE_SIZE_LIMIT
+            )));
+        }
         self.rec_exprs.push((addr(e), t.clone()));
         if self.uses_spawn {
             self.task_exprs.push((e.span, t.clone()));

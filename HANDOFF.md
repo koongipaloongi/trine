@@ -37,26 +37,28 @@ First all-green public run: 2026-12-05 (3a6944e). Some tests skip on Windows (th
 need a POSIX shell), so Windows' network and process paths are compiled and partly exercised,
 not fully tested.
 
-## Pending: the Claude plugin directory
+## Pending: the Claude plugin directory (in review)
 
 The plugin (`plugin/`, install id `trine-lang@trine-lang`) is published through this
-repository's own marketplace (`.claude-plugin/marketplace.json`) as soon as it's on main. Listing
-it in Anthropic's directory (claude.ai, Cowork and Claude Code) is the owner's step, from a paid
-claude.ai account:
+repository's own marketplace (`.claude-plugin/marketplace.json`), and was **submitted to
+Anthropic's directory on 2026-12-06** (version 1.0.4, from the owner's claude.ai account;
+repository `koongipaloongi/trine`, plugin path `plugin`, tracking main, push webhook on,
+auto-publish on). Validation passed clean, with the icon. What's left:
 
-1. Optional, before submitting: run the eval suite on a machine with Claude Code signed in and
-   `trine` installed, from the repository root:
-   `claude plugin eval ./plugin --allow-tools Write Edit "Bash(trine:*)"`. It runs each case with
-   the plugin and without it; the `Δ` column is what the plugin adds. Results go to
-   `plugin/evals/results/` (ignored by git).
-2. Open https://claude.ai/directory/manage, **Submit new**, **Plugin bundle**; repository
-   `koongipaloongi/trine`, plugin path `plugin` (exactly; validating the repository root flags `Cargo.lock`). Select **Validate** and fix anything marked
-   **Blocking** (the CLI's checks pass in CI; the portal adds its own).
-3. The icon (`plugin/.claude-plugin/icon.png`) is taken the first time the plugin is saved in the
-   portal and can't be changed afterwards: it's final as committed.
-4. Submit. Each later version is picked up from main and scanned; raise `VERSION` in
-   `tools/plugin.py` for every change (the `claude_plugin_is_current` test enforces it).
-5. Never rename `trine-lang`: existing installs are recorded under that name.
+1. Follow it under **Submissions** at https://claude.ai/directory/manage. When a version passes,
+   select **Publish**; a reviewer publishes the first one.
+2. If a scan or reviewer flags something, fix it here and push; the directory picks up main.
+   Findings so far, all fixed: download-and-run commands in the skill and README
+   (`RUNTIME_FETCH_EXEC`, also matched on install wording in prose), and `Cargo.lock` from
+   validating without the plugin path.
+3. Once live: mention the directory on the site and in docs/INSTALL.md, and optionally run the
+   eval suite (`claude plugin eval ./plugin --allow-tools Write Edit "Bash(trine:*)"`, on a machine
+   with Claude Code signed in and `trine` installed).
+
+Keep in mind: every push to main that changes `plugin/` is a new version (raise `VERSION` in
+`tools/plugin.py`; the `claude_plugin_is_current` test enforces it), never rename `trine-lang`,
+and the icon can't be changed. The plugin may contain only Markdown, text, JSON, YAML and
+images, with no install or download-and-run commands, even in prose (`--check` enforces it).
 
 ## Pending: winget
 

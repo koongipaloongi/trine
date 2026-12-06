@@ -8,9 +8,10 @@ contribute in CONTRIBUTING.md.
 
 - **Version 1.0.0**, licensed MIT OR Apache-2.0.
 - Every milestone of the Road to 1.0 is done except two pieces:
-  - **Homebrew and winget publishing.** Prebuilt binaries, `install.sh` and `install.ps1` are
-    done (P8); each release carries a formula and winget manifests, but the tap repository and
-    the winget-pkgs submission are by hand (docs/INSTALL.md).
+  - **winget.** Prebuilt binaries, `install.sh`, `install.ps1` and the Homebrew tap
+    (koongipaloongi/homebrew-trine) are done; each release's winget manifests go to
+    microsoft/winget-pkgs by a pull request from the owner's account (docs/INSTALL.md). Per
+    release, the tap's `Formula/trine.rb` is replaced by hand with the release's `trine.rb`.
   - **M10: the outside reading of the security model.** The threat model is written and every
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it.

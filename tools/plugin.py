@@ -30,13 +30,14 @@ REPO = "https://github.com/koongipaloongi/trine"
 
 NAME = "trine-lang"          # permanent: users install it as trine-lang@trine-lang
 MARKETPLACE = "trine-lang"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 # each released version and the hash of its content; a change to plugin/ needs a new version here
 RELEASED = {
     "1.0.0": "ef72b127157e7cc382fc9b42986ce1c6b3d4e52f68f1c08110fa2ea0410e9e3a",  # filled in by `python3 tools/plugin.py --record`
     "1.0.1": "73b8e4d20a11b045263203c3946cb79b5a373ed606591395ae31e731358c15ed",  # no install one-liners (the directory refuses download-and-run commands)
     "1.0.2": "ae28247db5304d87905180224c2366421136fead859fdb4e6b33b4b820d3b5b1",  # no plugin install commands in the README or references (the same finding)
     "1.0.3": "51fc093009353a1437022711a125e5fd4ec0f12df0daf3935f06d0ccbb4ec26e",  # README without install wording (the same finding, matched on prose)
+    "1.0.4": "164a770436243c22ddb6ad022371b39c68fde28023eefc37a5f1fecd02a7f7c5",  # plugin.json names the icon (the portal's listing didn't show it)
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)
@@ -200,7 +201,7 @@ def files():
     manifest = {
         "name": NAME, "displayName": "Trine", "version": VERSION, "description": DESCRIPTION,
         "author": {"name": "The Trine authors", "url": REPO}, "homepage": SITE, "repository": REPO,
-        "license": "MIT OR Apache-2.0", "keywords": ["trine", "programming-language", "compiler", "native"],
+        "license": "MIT OR Apache-2.0", "icon": "./.claude-plugin/icon.png", "keywords": ["trine", "programming-language", "compiler", "native"],
     }
     out[".claude-plugin/plugin.json"] = json.dumps(manifest, indent=2) + "\n"
     return out

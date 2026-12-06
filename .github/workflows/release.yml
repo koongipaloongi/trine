@@ -164,7 +164,8 @@ jobs:
           $t = "$env:RUNNER_TEMP\trine\bin\trine.exe"
           $v = & $t version
           if ($v -notlike "trine $($env:TAG.TrimStart('v')) *") { throw "wrong version: $v" }
-          Set-Content -NoNewline v.tr "fn main(sys: Sys):`n  print(str(6 * 7))`n"
+          # (Set-Content's -NoNewline exists only once the path is known to be a file, so not here)
+          [IO.File]::WriteAllText("$PWD\v.tr", "fn main(sys: Sys):`n  print(str(6 * 7))`n")
           if ((& $t run v.tr --interp) -ne '42') { throw 'run failed' }
           & $t build v.tr -o v.exe
           if ((& .\v.exe) -ne '42') { throw 'native build failed' }

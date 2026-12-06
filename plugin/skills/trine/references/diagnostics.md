@@ -12,19 +12,6 @@ Plus what earlier steps built: input and output only through capabilities, so a 
 reach shows in its types (`trine caps`, [capabilities.md](https://trine-lang.org/capabilities.html)); review by meaning
 (`trine semdiff`); and fast `trine run` (cached native builds).
 
-## The Claude plugin
-
-For Claude, all of this comes packaged as a plugin with one skill (the card, the check-and-fix
-loop below, the most common mistakes, and this page and the spec as references):
-
-```sh
-claude plugin marketplace add koongipaloongi/trine
-claude plugin install trine-lang@trine-lang
-```
-
-It lives in `plugin/`, generated from the docs by `tools/plugin.py`, with an eval suite that
-scores how often Claude's Trine type-checks with the plugin and without it. Other agents can
-use the same files: `plugin/skills/trine/SKILL.md` is plain Markdown.
 
 ## `--json`
 

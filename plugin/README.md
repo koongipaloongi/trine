@@ -9,14 +9,8 @@ permissions the program needs.
 
 ## Install
 
-In Claude Code:
-
-```
-claude plugin marketplace add koongipaloongi/trine
-claude plugin install trine-lang@trine-lang
-```
-
-Update later with `claude plugin update trine-lang@trine-lang`.
+Add it from Claude's plugin directory. Other ways to install it, and Trine itself, are on
+https://trine-lang.org/install.html.
 
 ## What it contains and does
 
@@ -37,7 +31,7 @@ and says the code hasn't been checked.
 
 ## Version
 
-Plugin 1.0.1, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
+Plugin 1.0.2, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
 problems at https://github.com/koongipaloongi/trine/issues.
 
 ## License

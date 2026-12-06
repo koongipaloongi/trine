@@ -30,11 +30,12 @@ REPO = "https://github.com/koongipaloongi/trine"
 
 NAME = "trine-lang"          # permanent: users install it as trine-lang@trine-lang
 MARKETPLACE = "trine-lang"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 # each released version and the hash of its content; a change to plugin/ needs a new version here
 RELEASED = {
     "1.0.0": "ef72b127157e7cc382fc9b42986ce1c6b3d4e52f68f1c08110fa2ea0410e9e3a",  # filled in by `python3 tools/plugin.py --record`
     "1.0.1": "73b8e4d20a11b045263203c3946cb79b5a373ed606591395ae31e731358c15ed",  # no install one-liners (the directory refuses download-and-run commands)
+    "1.0.2": "ae28247db5304d87905180224c2366421136fead859fdb4e6b33b4b820d3b5b1",  # no plugin install commands in the README or references (the same finding)
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)
@@ -114,14 +115,8 @@ permissions the program needs.
 
 ## Install
 
-In Claude Code:
-
-```
-claude plugin marketplace add koongipaloongi/trine
-claude plugin install %(name)s@%(market)s
-```
-
-Update later with `claude plugin update %(name)s@%(market)s`.
+Add it from Claude's plugin directory. Other ways to install it, and Trine itself, are on
+%(site)sinstall.html.
 
 ## What it contains and does
 
@@ -192,6 +187,9 @@ def files():
     out = {"skills/trine/SKILL.md": skill}
     for src, name in REFERENCES:
         text = open(os.path.join(ROOT, src), encoding="utf-8").read()
+        # the reference pages are for using Trine; how to install this plugin isn't (and the
+        # directory reads install commands as download-and-run)
+        text = re.sub(r"\n## The Claude plugin\n.*?(?=\n## )", "\n", text, flags=re.S)
         out["skills/trine/references/" + name] = "<!-- generated from %s by tools/plugin.py -->\n%s" % (src, rewrite_links(text, src))
     out["README.md"] = README % {"site": SITE, "name": NAME, "market": MARKETPLACE, "version": VERSION, "repo": REPO}
     # the eval suite (claude plugin eval reads it from inside the plugin): tools/plugin_evals/
@@ -274,7 +272,8 @@ def problems(fs):
         total += len(text.encode())
         if text.startswith("#!") or "\0" in text:
             errs.append("%s starts with #! or holds a NUL byte" % path)
-        if re.search(r"\|\s*(sudo\s+)?(sh|bash|zsh|iex)\b|Invoke-Expression|\biex\s*\(|\b(curl|wget)\b[^\n`]*\|", text):
+        if re.search(r"\|\s*(sudo\s+)?(sh|bash|zsh|iex)\b|Invoke-Expression|\biex\s*\(|\b(curl|wget)\b[^\n`]*\||"
+                     r"\b(plugin|marketplace) (install|add)\b|\b(npx|bunx|uvx|pipx run|pip install|npm install|cargo install|brew install|winget install)\b", text):
             errs.append("%s has a download-and-run command (the directory refuses them): link to the install page" % path)
         if path.startswith(".claude-plugin/") and path != ".claude-plugin/plugin.json":
             errs.append("%s: only plugin.json and the icon may be in .claude-plugin/" % path)

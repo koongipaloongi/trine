@@ -1699,7 +1699,7 @@ fn m2_tools_and_io_work_everywhere() {
 
 /// M5: every figure in the README is produced by `python3 tools/benchmarks.py`, which writes it
 /// between `<!-- n:KEY -->` and `<!-- /n -->`. Outside those (and code), no measurement may
-/// appear: a number followed by a unit (ms, s, ×, x, %, k), or a decimal.
+/// appear: a number followed by a unit (ms, s, ×, x, %, k), or a decimal, in prose or tables.
 #[test]
 fn readme_figures_come_from_the_benchmark_command() {
     let text = std::fs::read_to_string(root().join("README.md")).unwrap();
@@ -1712,7 +1712,8 @@ fn readme_figures_come_from_the_benchmark_command() {
             in_code = !in_code;
             continue;
         }
-        if !in_code && !line.starts_with('|') {
+        // tables too: a figure in a table cell is generated like any other
+        if !in_code {
             prose.push_str(line);
             prose.push('\n');
         }
@@ -2655,4 +2656,37 @@ fn crate_sha256(bytes: &[u8]) -> String {
     let o = Command::new("sh").arg("-c").arg(format!("(sha256sum '{0}' 2>/dev/null || shasum -a 256 '{0}') | cut -d' ' -f1", p.display())).output().unwrap();
     let _ = std::fs::remove_file(&p);
     String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// The README's opening code sample runs on every engine and prints what its comments say
+/// (`print(x)  # shown` lines: the text after `# `, up to `: ` if the comment explains more).
+#[test]
+fn readme_code_sample_prints_what_it_says() {
+    let text = std::fs::read_to_string(root().join("README.md")).unwrap();
+    let start = text.find("```trine\n").expect("the README has a ```trine sample") + 9;
+    let code = &text[start..start + text[start..].find("```").unwrap()];
+    let mut want = String::new();
+    for line in code.lines().filter(|l| l.trim_start().starts_with("print(")) {
+        let comment = line.split("# ").nth(1).expect("each print in the sample says what it prints");
+        want.push_str(comment.split(": ").next().unwrap().trim());
+        want.push('\n');
+    }
+    let dir = std::env::temp_dir().join(format!("trine-readme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("sample.tr");
+    std::fs::write(&src, code).unwrap();
+    let s = src.to_str().unwrap();
+    for engine in ["--interp", "--vm"] {
+        let (ok, out, err) = trine(&["run", s, engine]);
+        assert!(ok, "{}: {}", engine, err);
+        assert_eq!(out, want, "{}", engine);
+    }
+    let exe = dir.join("sample");
+    let (ok, _, err) = trine(&["build", s, "-o", exe.to_str().unwrap()]);
+    assert!(ok, "{}", err);
+    let o = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), want, "native");
+    let (ok, _, err) = trine(&["lint", s, "--strict"]);
+    assert!(ok, "the sample should be lint-clean: {}", err);
+    let _ = std::fs::remove_dir_all(&dir);
 }

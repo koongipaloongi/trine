@@ -258,6 +258,12 @@ def summary(d):
         "card": f"~{d['card']['tokens_est'] / 1000:.1f}k tokens",
         "vm": f"`fib(27)`: {secs(vm['vm'])} on the VM vs {secs(vm['python'])} in CPython, both with startup",
         "machine": f"{d['machine']['cpu']}, {d['machine']['cores']} cores, {d['machine']['date']}",
+        # short forms, for the README's table
+        "t_speed": f"**{geo(vs_rust):.2f}× Rust's time**, {geo(vs_c):.2f}× C's",
+        "t_python": f"{geo(py):.0f}× faster than CPython",
+        "t_bet1": f"**{b1[low]:.1f}–100%** of refcount operations removed",
+        "t_bet2": f"**{100 * erased / total:.2f}%** of bounds checks erased ({erased:,} of {total:,})",
+        "t_bet3": f"**{secs(b3['reference'])} → {secs(b3['scheduled'])}** (naive Rust: {secs(next(r for r in v1 if r['name'] == 'matmul')['times']['rust'])})",
     }
 
 

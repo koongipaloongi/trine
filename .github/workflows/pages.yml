@@ -1,10 +1,13 @@
-name: playground
-# Publishes the browser playground (playground/ + the compiler built for WebAssembly) to GitHub
-# Pages on every push to main. Needs Pages turned on: Settings > Pages > Source: GitHub Actions.
+name: pages
+# Publishes the website to GitHub Pages on every push to main: the documentation (tools/site.py:
+# README, tutorial, tour, card, spec, guides), the benchmarks page, and the browser playground
+# (the compiler built for WebAssembly) under /playground/.
+# Needs Pages turned on once: Settings > Pages > Build and deployment > Source: GitHub Actions.
 on:
-  # manual only (see ci.yml)
+  push:
+    branches: [main]
   workflow_dispatch:
-# Each job gets only what it needs: build pushes the playground-site branch, deploy publishes.
+# build only reads the repository; deploy publishes to Pages
 permissions:
   contents: read
 concurrency:
@@ -13,8 +16,6 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -23,18 +24,14 @@ jobs:
       - run: cargo build --release --target wasm32-wasip1
         env:
           RUSTFLAGS: "-C link-arg=-zstack-size=268435456"
-      - run: python3 tools/playground_site.py target/wasm32-wasip1/release/trine.wasm _site
-      - name: Keep the built site on the playground-site branch
+      - name: Build the site
         run: |
-          cd _site
-          git init -q -b playground-site
-          git add -A
-          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "playground site for ${GITHUB_SHA}"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}" playground-site
+          python3 tools/site.py _site
+          python3 tools/playground_site.py target/wasm32-wasip1/release/trine.wasm _site/playground
+          cp docs/benchmarks.html _site/benchmarks.html
+          touch _site/.nojekyll
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
   deploy:
-    # GitHub Pages serves private repositories only on paid plans
-    if: ${{ !github.event.repository.private }}
     needs: build
     runs-on: ubuntu-latest
     permissions:

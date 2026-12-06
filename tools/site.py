@@ -195,7 +195,7 @@ def main():
             "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             "<title>%s · Trine</title><style>%s</style></head><body>"
-            "<nav><a class=\"brand\" href=\"index.html\">Trine</a>%s</nav><main>%s</main></body></html>\n"
+            "<nav><a class=\"brand\" href=\"index.html\">Trine</a><a href=\"playground/\">Playground</a><a href=\"benchmarks.html\">Benchmarks</a>%s</nav><main>%s</main></body></html>\n"
         ) % (html.escape(title), CSS, nav, body)
         with open(os.path.join(out_dir, page_name(p)), "w", encoding="utf-8") as f:
             f.write(doc)

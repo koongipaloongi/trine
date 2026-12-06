@@ -76,8 +76,10 @@ static int trine_n_fn_at;
    Recorded in debug builds (TRINE_STACKS): a store per call costs little, but it stops the C
    compiler from reshaping recursion (fib: 6 -> 45 ms), so release builds leave it out. */
 #if defined(TRINE_STACKS)
-#define DPC ((int)(dp << 16))
-#define RT_SITE(d, s) (rt_cs[d] = (s))
+/* deeper than the default 20,000 levels (--max-depth, #17), sites aren't recorded and the depth an
+   error carries stops at 20,001: its stack shows the outer 20,000 calls */
+#define DPC ((int)((dp < 20001 ? dp : 20001) << 16))
+#define RT_SITE(d, s) ((d) < 20002 ? (void)(rt_cs[d] = (s)) : (void)0)
 #else
 #define DPC 0
 #define RT_SITE(d, s) ((void)0)
@@ -226,6 +228,8 @@ static __thread void *pool_free[POOL_MAX / 16 + 1];
 /* resource limits (S4; set from --max-steps / --max-mem / --max-time / --max-output) */
 static int64_t rt_steps = INT64_MAX;
 static int64_t rt_max_steps = -1, rt_max_mem = -1, rt_max_output = -1, rt_emitted = 0;
+/* calls may nest this deep (--max-depth, #17; as sysio.rs DEFAULT_DEPTH) */
+static int64_t rt_max_depth = 20000;
 static double rt_max_time = -1;
 static void rt_error(int line, int col, const char *msg);
 static void rt_oom(void) {
@@ -592,7 +596,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -1244,6 +1248,55 @@ static V rt_key_missing(V k, int line, int col) {
     rt_errorf(line, col, "key %s is not in the map", b.p);
     return UNIT;
 }
+/* pop(xs), truncate(xs, n), swap(c, i, v) with the collection handed over: in place when unique
+   (#14, #19; messages as interp.rs list_own). `a` are borrowed (swap copies v in). */
+static V rt_pair(V a, V b);
+static V cap_some(V x);
+static V cap_none(void);
+static V rt_list_own(int id, V c, V *a, int line, int col) {
+    if (id == 109 && IS_OBJ(c, K_MAP)) {                                            /* swap on a Map */
+        Map *m = map_own(c); int64_t e = map_find(m, a[0], rt_hash(a[0]));
+        if (e < 0) { drop(mk_obj(m)); return rt_key_missing(a[0], line, col); }
+        V old = m->v[e]; m->v[e] = cpy(a[1]);
+        return rt_pair(old, mk_obj(m));
+    }
+    if (!IS_OBJ(c, K_LIST)) rt_errorf(line, col, "bad arguments");
+    List *l = AS_LIST(c);
+    if (id == 101 && l->len == 0) return rt_pair(c, cap_none());                     /* pop of [] */
+    if (id == 102) {
+        int64_t n = a[0].u.i;
+        if (n < 0 || n > l->len) rt_errorf(line, col, "can't truncate a list of length %lld to %lld", (long long)l->len, (long long)n);
+        if (n == l->len) return c;
+    }
+    if (id == 109) {
+        int64_t i = a[0].u.i;
+        if (i < 0 || i >= l->len) bounds_fail(i, l->len, line, col);
+    }
+    if (RC_OF(&l->h) != 1) { List *cl = list_clone(l); drop(c); l = cl; c = mk_obj(l); }
+    switch (id) {
+    case 101: {                                                                    /* pop */
+        if (l->st >= ST_R0) list_generalize(l);
+        V last = list_get(l, l->len - 1);  /* tagged storage: the list's reference moves out */
+        l->len--;
+        return rt_pair(c, cap_some(last));
+    }
+    case 102: {                                                                    /* truncate */
+        int64_t n = a[0].u.i;
+        /* tagged storage holds references; typed and flat-record storage hold plain numbers */
+        if (l->st == ST_V) for (int64_t i = n; i < l->len; i++) drop(LV(l)[i]);
+        l->len = n;
+        return c;
+    }
+    default: {                                                                     /* swap */
+        int64_t i = a[0].u.i; V v = cpy(a[1]);
+        if (l->st != ST_V && l->st != st_of(v)) list_generalize(l);
+        V old;
+        if (l->st == ST_V) { old = LV(l)[i]; LV(l)[i] = v; }
+        else { old = list_get(l, i); list_store(l, i, v); }
+        return rt_pair(old, c);
+    }
+    }
+}
 /* add(s, x) / remove(c, k) / m[k] = v with the collection handed over: in place when unique.
    `m[k] = v` hands over the key and the value too (a new key is stored as it is, not copied). */
 static V rt_coll_own(int id, V c, V *a, int line, int col) {
@@ -1261,7 +1314,7 @@ static V rt_coll_own(int id, V c, V *a, int line, int col) {
    follows a link. Messages are identical to the interpreter's. */
 
 static Ctor *ctor_new(int ctor, int n);
-static int trine_ctor_ok = -1, trine_ctor_err = -1, trine_ctor_some = -1, trine_ctor_none = -1, trine_ctor_t3 = -1;
+static int trine_ctor_ok = -1, trine_ctor_err = -1, trine_ctor_some = -1, trine_ctor_none = -1, trine_ctor_t2 = -1, trine_ctor_t3 = -1;
 static char **g_read, **g_write, **g_env, **g_args, **g_net, **g_run;
 static int g_nread, g_nwrite, g_nenv = -1 /* -1: none, 0: all */, g_nargs, g_nnet = -1, g_nrun = -1;
 
@@ -1499,6 +1552,19 @@ static void rt_parse_grants(int argc, char **argv) {
         else if (!strncmp(a, "--max-mem=", 10)) rt_max_mem = rt_parse_size(a + 10);
         else if (!strncmp(a, "--max-time=", 11)) rt_max_time = atof(a + 11);
         else if (!strncmp(a, "--max-output=", 13)) rt_max_output = rt_parse_size(a + 13);
+        else if (!strncmp(a, "--max-depth=", 12)) {
+            long long d = atoll(a + 12);
+            if (d >= 1 && d <= 10000000) {
+#if defined(TRINE_NO_THREADS)
+                /* WebAssembly's stack is fixed when the program is linked (64 MiB) */
+                if (d > 20000) { fprintf(stderr, "--max-depth above 20000 needs a native build (a WebAssembly program's stack is fixed)\n"); exit(2); }
+#endif
+                rt_max_depth = d;
+                /* the program's thread: 1 GiB, or 4 KiB a level for a deeper limit (reserved,
+                   not used, until the recursion gets there) */
+                if ((size_t)d * 4096 > rt_stack_bytes) rt_stack_bytes = (size_t)d * 4096;
+            }
+        }
         else if (!strcmp(a, "--untrusted")) untrusted = 1;
         else if (!strncmp(a, "--allow-env=", 12)) {
             if (g_nenv < 0) g_nenv = 0;
@@ -1784,6 +1850,10 @@ static void cap_close_io(Cap *c) {
     if (c->rf) { fclose(c->rf); c->rf = NULL; }
     if (c->sock >= 0) { rt_sock_close(c->sock); c->sock = -1; }
     free(c->rb); c->rb = NULL; c->rbn = 0;
+}
+static V rt_pair(V a, V b) {
+    if (trine_ctor_t2 < 0) { fflush(stdout); fprintf(stderr, "internal error: the pair constructor is missing\n"); exit(1); }
+    Ctor *t = ctor_new(trine_ctor_t2, 2); t->f[0] = a; t->f[1] = b; return mk_obj(t);
 }
 static V t3_new(V a, V b, V c) {
     if (trine_ctor_t3 < 0) { fflush(stdout); fprintf(stderr, "internal error: the triple constructor is missing\n"); exit(1); }
@@ -2388,6 +2458,22 @@ static V rt_str_builtin(int id, V *a, int n, int line, int col) {
 
 static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id >= 59 && id <= 64) return rt_str_builtin(id, a, n, line, col);
+    /* pop, truncate, swap on a shared list: the copying path (rt_list_own copies before changing) */
+    if ((id == 101 || id == 102 || id == 109) && n >= 1) return rt_list_own(id, cpy(a[0]), a + 1, line, col);
+    /* checked_add .. checked_neg (#16): None where the operator would stop the program */
+    if (id >= 103 && id <= 108 && n >= 1 && a[0].tag == T_INT && (id == 108 || (n == 2 && a[1].tag == T_INT))) {
+        int64_t x = a[0].u.i, y = n == 2 ? a[1].u.i : 0, r;
+        switch (id) {
+        case 103: if (__builtin_add_overflow(x, y, &r)) return cap_none(); break;
+        case 104: if (__builtin_sub_overflow(x, y, &r)) return cap_none(); break;
+        case 105: if (__builtin_mul_overflow(x, y, &r)) return cap_none(); break;
+        case 106: case 107:
+            if (y == 0 || (x == INT64_MIN && y == -1)) return cap_none();
+            r = id == 106 ? rt_idiv(x, y, line, col) : rt_imod(x, y, line, col); break;
+        default: if (x == INT64_MIN) return cap_none(); r = -x;
+        }
+        return cap_some(mk_int(r));
+    }
     if (id == 65 && n == 1) return rt_sort(a[0], line, col);
     if (id >= 68 && id <= 83) return rt_math(id, a, n, line, col);
     if (id == 84 && n == 3 && a[1].tag == T_INT && a[2].tag == T_INT) {            /* #pad: f-string widths */
@@ -2650,7 +2736,7 @@ static Closure *closure_new(int fn, int n) {
     return c;
 }
 
-#define TRINE_MAX_DEPTH 20000
+#define TRINE_MAX_DEPTH rt_max_depth
 #define STACK_MSG "stack overflow: recursion is too deep"
 
 /* generated code provides these */

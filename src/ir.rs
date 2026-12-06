@@ -236,7 +236,7 @@ fn breaks_out(b: &Block) -> bool {
 }
 
 fn builtin_static(n: &str) -> Option<&'static str> {
-    const B: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start"];
+    const B: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"];
     B.iter().copied().find(|b| *b == n)
 }
 
@@ -694,8 +694,10 @@ impl<'a> Lower<'a> {
                                 out.push(Op::If { cond: bor(c), then, els });
                                 return t;
                             }
-                            // add/remove take the collection (in place when it's unique), like push
-                            let av: Vec<Arg> = args.iter().enumerate().map(|(i, a)| if i == 0 && (b == "add" || b == "remove") { own(self.expr(a, out)) } else { bor(self.expr(a, out)) }).collect();
+                            // add/remove/pop/truncate/swap take the collection (in place when it's
+                            // unique), like push
+                            let owns = matches!(b, "add" | "remove" | "pop" | "truncate" | "swap");
+                            let av: Vec<Arg> = args.iter().enumerate().map(|(i, a)| if i == 0 && owns { own(self.expr(a, out)) } else { bor(self.expr(a, out)) }).collect();
                             let t = self.temp();
                             out.push(Op::Builtin { dst: t, name: b, args: av, sp });
                             return t;
@@ -724,6 +726,14 @@ impl<'a> Lower<'a> {
                 let obj = self.ti.map_or(false, |ti| ti.list_exprs.contains(&addr(&**b)) && ti.heap_exprs.contains(&addr(e)));
                 out.push(Op::Index { dst: t, base: bor(bv), idx: bor(iv), sp: i.span, borrow: false, checked: true, take: false, obj });
                 t
+            }
+            // `if false: x else: y` is y: a branch that can't run isn't lowered (the parser writes
+            // one to make a list pattern's value a List for the checker, #15; it costs nothing)
+            ExprKind::If(branches, Some(els)) if branches.len() == 1 && matches!(branches[0].0.kind, ExprKind::Bool(false)) => {
+                self.scopes.push(HashMap::new());
+                let v = self.block(els, out);
+                self.scopes.pop();
+                v
             }
             ExprKind::If(branches, els) => {
                 let t = self.temp();
@@ -1144,6 +1154,7 @@ impl<'a> Lower<'a> {
     fn pattern(&mut self, p: &Pattern) -> Pat {
         match p {
             Pattern::CtorNamed(..) => unreachable!("named patterns are resolved at parse time"),
+            Pattern::List(..) => unreachable!("list patterns are rewritten by the parser"),
             Pattern::Wildcard => Pat::Wild,
             Pattern::Bind(n) => {
                 let b = self.bind(n);

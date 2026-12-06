@@ -195,6 +195,7 @@ fn pattern_names(p: &Pattern, out: &mut Vec<String>) {
         Pattern::Bind(n) => out.push(n.clone()),
         Pattern::Ctor(_, ps, _) => ps.iter().for_each(|q| pattern_names(q, out)),
         Pattern::CtorNamed(_, ps, _) => ps.iter().for_each(|(_, q)| pattern_names(q, out)),
+        Pattern::List(..) => unreachable!("list patterns are rewritten by the parser"),
         Pattern::Wildcard | Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) => {}
     }
 }

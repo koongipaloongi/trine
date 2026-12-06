@@ -24,7 +24,8 @@ Exit status: 0 on success; 1 on an error in the program (or a failed test); a pr
 - `--stats`: the cost lens (calls, allocations, copies, in-place updates).
 - permissions (CAPABILITIES.md): `--allow-read=DIR`, `--allow-write=DIR`, `--allow-env[=NAMES]`,
   `--allow-run`, `--allow-net[=HOSTS]`, `--allow-python`, `--allow-c`.
-- limits: `--max-steps=N`, `--max-time=SECONDS`, `--max-mem=SIZE`, `--max-output=SIZE`;
+- limits: `--max-steps=N`, `--max-time=SECONDS`, `--max-mem=SIZE`, `--max-output=SIZE`,
+  `--max-depth=N` (how deep calls nest; 20,000 unless given);
   `--untrusted` turns on 30 s, 16M of output and 1G of memory unless given, and refuses
   `--allow-c`, `--allow-python` and `--allow-run` without program names.
 

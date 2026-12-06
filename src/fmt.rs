@@ -170,6 +170,8 @@ fn respace(toks: &[R]) -> String {
         let space = match (p, t) {
             (None, _) => false,
             (Some(q), _) if slice_colon(q) => false,
+            // a list pattern's `..` after a comma: `[first, ..rest]` (#15)
+            (Some(R::Comma), R::Dot) => true,
             (_, R::Comma | R::Close(_) | R::Dot | R::Question | R::Colon) => false,
             (Some(R::Open(_) | R::Dot), _) => false,
             _ if unary_prev => false,

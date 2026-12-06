@@ -178,6 +178,7 @@ impl<'a> Ctx<'a> {
                 format!("(pat {} {})", head, ss.join(" "))
             }
             Pattern::CtorNamed(..) => unreachable!("named patterns are resolved at parse time"),
+            Pattern::List(..) => unreachable!("list patterns are rewritten by the parser"),
         }
     }
 

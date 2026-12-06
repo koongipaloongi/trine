@@ -143,6 +143,10 @@ pub enum Pattern {
     Ctor(String, Vec<Pattern>, Span),
     /// `Point(x: px)` before resolution to positions (only inside the parser).
     CtorNamed(String, Vec<(String, Pattern)>, Span),
+    /// `[a, b]`, `[first, ..rest]`, `[..init, last]`, `[x, ..]` (#15): the elements, and where the
+    /// rest goes (its position among them, and its name if it is bound). Only inside the parser:
+    /// a `match` that uses one is rewritten into tests and bindings (`parser::list_match`).
+    List(Vec<Pattern>, Option<(usize, Option<String>)>, Span),
 }
 
 #[derive(Clone, Debug)]

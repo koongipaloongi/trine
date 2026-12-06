@@ -30,7 +30,7 @@ REPO = "https://github.com/koongipaloongi/trine"
 
 NAME = "trine-lang"          # permanent: users install it as trine-lang@trine-lang
 MARKETPLACE = "trine-lang"
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 # each released version and the hash of its content; a change to plugin/ needs a new version here
 RELEASED = {
     "1.0.0": "ef72b127157e7cc382fc9b42986ce1c6b3d4e52f68f1c08110fa2ea0410e9e3a",  # filled in by `python3 tools/plugin.py --record`
@@ -39,6 +39,7 @@ RELEASED = {
     "1.0.3": "51fc093009353a1437022711a125e5fd4ec0f12df0daf3935f06d0ccbb4ec26e",  # README without install wording (the same finding, matched on prose)
     "1.0.4": "164a770436243c22ddb6ad022371b39c68fde28023eefc37a5f1fecd02a7f7c5",  # plugin.json names the icon (the portal's listing didn't show it)
     "1.0.5": "18e446e4c45d86beb0fde42b3d7e22659df7c79c2440ad5204767500ad0d3c74",  # floor division (#7) in the card and spec
+    "1.0.6": "a7a4df7dc2014e258f51a9e67c3bfdc3d73f6191f7a77982a9f9d75e1c339161",  # pop, truncate, swap, checked arithmetic, list patterns, --max-depth
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)

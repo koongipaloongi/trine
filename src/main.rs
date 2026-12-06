@@ -435,7 +435,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             }
         }
         "run" if args.iter().any(|a| a == "--vm") => {
-            cap_memory(path);
+            prepare_run(path)?;
             let strat = strategy(&args);
             let mut ir = perceus::prepare(&ir::lower_checked(prog, exec), strat);
             if args.iter().any(|a| a == "--prove") {
@@ -507,7 +507,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 eprintln!("[run: VM; building natively in the background]");
             }
             runcache::spawn_background_build(path, key);
-            cap_memory(path);
+            prepare_run(path)?;
             let started = std::time::Instant::now();
             // tier up: once the background build lands, stop interpreting and continue natively
             // (replaying from the start and skipping the output already written)
@@ -547,7 +547,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         }
         "run" => {
             let stats = args.iter().any(|a| a == "--stats");
-            cap_memory(path);
+            prepare_run(path)?;
             let mut it = interp::Interp::new(prog);
             it.run_main().map_err(|e| e.render(path, &src))?;
             if stats {
@@ -899,13 +899,22 @@ fn load_schedule(path: &str, args: &[String]) -> Result<Option<sched::Schedule>,
     sched::parse(&src).map(Some).map_err(|e| format!("{}: {}", p.display(), e))
 }
 
-/// The interpreter and the VM: `--max-mem` (or `--untrusted`'s preset) caps what the program
-/// allocates from here on, and running out of memory is a Trine error, not an abort (#10)
-fn cap_memory(path: &str) {
+/// Set when the stack for a deep `--max-depth` couldn't be reserved (the process runs on the
+/// normal one): the interpreter and the VM refuse to run then; native code has its own stack
+static SHORT_STACK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Before the interpreter or the VM runs a program: `--max-mem` (or `--untrusted`'s preset) caps
+/// what it allocates from here on, and running out of memory is a Trine error, not an abort
+/// (#10); a `--max-depth` its stack can't hold is refused (#17)
+fn prepare_run(path: &str) -> Result<(), String> {
+    if let Some(m) = SHORT_STACK.lock().unwrap().clone() {
+        return Err(m);
+    }
     match sysio::grants().max_mem {
         Some(m) => memcap::limit(m, path),
         None => memcap::name(path),
     }
+    Ok(())
 }
 
 fn strategy(args: &[String]) -> perceus::Strategy {
@@ -1085,7 +1094,22 @@ fn main() -> ExitCode {
     #[cfg(target_family = "wasm")]
     let r: std::thread::Result<Result<(), String>> = Ok(run());
     #[cfg(not(target_family = "wasm"))]
-    let r = std::thread::Builder::new().stack_size(512 * 1024 * 1024).spawn(run).expect("spawn").join();
+    let r = {
+        // 512 MiB for the default 20,000 levels; for a deeper `--max-depth`, 16 KiB a level (a
+        // simple recursive function uses about 6 here)
+        // (#17); reserved, not used, until the recursion gets there
+        let depth = sysio::depth_arg(&std::env::args().collect::<Vec<_>>()).unwrap_or(sysio::DEFAULT_DEPTH) as usize;
+        let stack = (512usize << 20).max(depth.saturating_mul(16 << 10));
+        match std::thread::Builder::new().stack_size(stack).spawn(run.clone()) {
+            Ok(t) => t.join(),
+            // native code reserves its own: only the interpreter and the VM need this one, and
+            // they refuse the deep limit if they're used (`prepare_run`)
+            Err(e) => {
+                *SHORT_STACK.lock().unwrap() = Some(format!("can't reserve a {} MiB stack for --max-depth={} ({}): run it natively, or with a smaller limit", stack >> 20, depth, e));
+                std::thread::Builder::new().stack_size(512 << 20).spawn(run).expect("spawn").join()
+            }
+        }
+    };
     if std::env::var_os("TRINE_PROFILE_COMPILE").is_some() {
         eprintln!("compile profile: {} type check(s), {:.1} ms total", types::CHECKS.load(std::sync::atomic::Ordering::Relaxed), t0.elapsed().as_secs_f64() * 1e3);
     }

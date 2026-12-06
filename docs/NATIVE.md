@@ -33,7 +33,9 @@ counting, and builtins.
 
 Values are tagged (16 bytes). String literals, nullary constructors, and single-character strings
 are **immortal** objects with no reference counting. Integer overflow is checked
-(`__builtin_*_overflow`), recursion depth is limited to 20,000 as in the other engines, and every
+(`__builtin_*_overflow`), recursion depth is limited to 20,000 as in the other engines (`--max-depth=N` changes it, and
+the program's thread reserves 4 KiB of stack a level for it; a debug build's stack traces show
+at most the outer 20,000 calls), and every
 user-visible behaviour (printing, including Rust's float formatting, and error messages and
 positions) matches the interpreter byte for byte.
 

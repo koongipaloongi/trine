@@ -324,9 +324,10 @@ pub struct Interp {
     /// `Var` reads that are a local variable's last use (lastuse.rs): they move the value out
     /// instead of sharing it, so it stays unique and updates to it happen in place (#8)
     moves: std::collections::HashSet<usize>,
+    /// calls may nest this deep (`--max-depth`, #17)
+    max_depth: usize,
 }
 
-const MAX_DEPTH: usize = 20_000;
 
 impl Interp {
     pub fn new(prog: &Program) -> Self {
@@ -346,7 +347,7 @@ impl Interp {
             }
         }
         let moves = fns.values().flat_map(|f| crate::lastuse::last_uses(f)).collect();
-        Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None, moves }
+        Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None, moves, max_depth: crate::sysio::max_depth() }
     }
 
     /// Run one function that takes nothing (a test, M7)
@@ -450,7 +451,7 @@ impl Interp {
             return Ok(Value::Gen(Rc::new((f.clone(), args))));
         }
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > self.max_depth {
             return Err(rt(span, "stack overflow: recursion is too deep"));
         }
         bump(|s| s.calls += 1);
@@ -491,7 +492,7 @@ impl Interp {
             Value::Closure(c) => {
                 tick(span)?;
                 self.depth += 1;
-                if self.depth > MAX_DEPTH {
+                if self.depth > self.max_depth {
                     return Err(rt(span, "stack overflow: recursion is too deep"));
                 }
                 bump(|s| s.calls += 1);
@@ -525,7 +526,7 @@ impl Interp {
     fn run_gen(&mut self, g: &Rc<(Rc<FnDef>, Vec<Value>)>, var: &str, body: &Block, span: Span) -> R<bool> {
         let (f, args) = (&g.0, &g.1);
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > self.max_depth {
             return Err(rt(span, "stack overflow: recursion is too deep"));
         }
         let mut frame = HashMap::new();
@@ -1022,6 +1023,10 @@ impl Interp {
     }
 
     fn builtin(&mut self, b: &'static str, args: Vec<Value>, sp: Span) -> R<Value> {
+        // given the list itself (moved on its last use), these change it in place
+        if matches!(b, "pop" | "truncate" | "swap") {
+            return builtin_own(b, args, sp).map_err(Ctrl::Err);
+        }
         call_builtin(b, &args, sp).map_err(Ctrl::Err)
     }
 }
@@ -1029,6 +1034,9 @@ impl Interp {
 /// `add(s, x)` / `remove(c, k)` given ownership of the collection: changes it in place when no one
 /// else holds it (`Rc::make_mut`), otherwise copies first.
 pub fn builtin_own(b: &'static str, mut args: Vec<Value>, sp: Span) -> Result<Value, Error> {
+    if matches!(b, "pop" | "truncate" | "swap") {
+        return list_own(b, args, sp);
+    }
     if b == "#mset" {
         let (v, k, m) = (args.pop().unwrap(), args.pop().unwrap(), args.pop().unwrap());
         return match m {
@@ -1059,6 +1067,82 @@ pub fn builtin_own(b: &'static str, mut args: Vec<Value>, sp: Span) -> Result<Va
         }
 
         _ => return Err(Error::new(sp, format!("bad arguments to `{}`", b)).kind("runtime error")),
+    })
+}
+
+/// `pop(xs)`, `truncate(xs, n)` and `swap(c, i, v)` given the collection (#14, #19): in place when
+/// nobody else holds it, otherwise on a copy. The messages are the native runtime's too.
+fn list_own(b: &'static str, args: Vec<Value>, sp: Span) -> Result<Value, Error> {
+    let rt = |m: String| Error::new(sp, m).kind("runtime error");
+    let pair = |a: Value, b: Value| Value::Ctor(Rc::from("#T2"), Rc::new(vec![a, b]));
+    let unique = |rc: &mut Rc<Vec<Value>>| {
+        if Rc::get_mut(rc).is_some() {
+            bump(|s| s.in_place += 1);
+        } else {
+            bump(|s| {
+                s.copies += 1;
+                s.allocations += 1
+            });
+        }
+    };
+    let mut args = args.into_iter();
+    let c = args.next().unwrap();
+    match (b, c) {
+        ("pop", Value::List(mut xs)) => {
+            if xs.is_empty() {
+                return Ok(pair(Value::List(xs), opt(None)));
+            }
+            unique(&mut xs);
+            let last = Rc::make_mut(&mut xs).pop();
+            Ok(pair(Value::List(xs), opt(last)))
+        }
+        ("truncate", Value::List(mut xs)) => {
+            let Some(Value::Int(n)) = args.next() else { return Err(rt("bad arguments to `truncate`".into())) };
+            if n < 0 || n as usize > xs.len() {
+                return Err(rt(format!("can't truncate a list of length {} to {}", xs.len(), n)));
+            }
+            if (n as usize) < xs.len() {
+                unique(&mut xs);
+                Rc::make_mut(&mut xs).truncate(n as usize);
+            }
+            Ok(Value::List(xs))
+        }
+        ("swap", Value::List(mut xs)) => {
+            let (Some(Value::Int(i)), Some(v)) = (args.next(), args.next()) else { return Err(rt("bad arguments to `swap`".into())) };
+            if i < 0 || i as usize >= xs.len() {
+                return Err(rt(format!("index {} is out of bounds for a list of length {}{}", i, xs.len(), crate::text::neg_hint(i))));
+            }
+            unique(&mut xs);
+            let old = std::mem::replace(&mut Rc::make_mut(&mut xs)[i as usize], v);
+            Ok(pair(old, Value::List(xs)))
+        }
+        ("swap", Value::Map(mut t)) => {
+            let (Some(k), Some(v)) = (args.next(), args.next()) else { return Err(rt("bad arguments to `swap`".into())) };
+            if !t.contains(&k) {
+                return Err(rt(format!("key {} is not in the map", k.repr())));
+            }
+            if Rc::get_mut(&mut t).is_some() {
+                bump(|s| s.in_place += 1);
+            }
+            let old = std::mem::replace(Rc::make_mut(&mut t).get_mut(&k).unwrap(), v);
+            Ok(pair(old, Value::Map(t)))
+        }
+        _ => Err(rt(format!("bad arguments to `{}`", b))),
+    }
+}
+
+/// `checked_add` and the rest (#16): `None` where the operator would stop the program (overflow,
+/// division by zero); `/` and `%` round as the operators do (floor division)
+fn checked(b: &str, args: &[Value]) -> Option<Option<i64>> {
+    Some(match (b, args) {
+        ("checked_add", [Value::Int(a), Value::Int(c)]) => a.checked_add(*c),
+        ("checked_sub", [Value::Int(a), Value::Int(c)]) => a.checked_sub(*c),
+        ("checked_mul", [Value::Int(a), Value::Int(c)]) => a.checked_mul(*c),
+        ("checked_div", [Value::Int(_), Value::Int(0)]) | ("checked_rem", [Value::Int(_), Value::Int(0)]) => None,
+        ("checked_div", [Value::Int(a), Value::Int(c)]) => floor_div(*a, *c),
+        ("checked_rem", [Value::Int(a), Value::Int(c)]) => floor_mod(*a, *c),
+        ("checked_neg", [Value::Int(a)]) => a.checked_neg(),
+        _ => return None,
     })
 }
 
@@ -1267,6 +1351,8 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
                 bump(|s| s.allocations += 1);
                 crate::collections::set_from(a.keys().into_iter().filter(|k| !b2.contains(k)))
             }
+            ("pop" | "truncate" | "swap", _) => builtin_own(b, args.to_vec(), sp)?,
+            (b, _) if b.starts_with("checked_") && checked(b, args).is_some() => opt(checked(b, args).unwrap().map(Value::Int)),
             ("len", [Value::List(xs)]) => Value::Int(xs.len() as i64),
             ("len", [Value::Str(s)]) => Value::Int(s.chars().count() as i64),
             ("push", [Value::List(xs), x]) => {
@@ -1523,6 +1609,15 @@ fn builtin_name(n: &str) -> &'static str {
         "exit" => "exit",
         "net" => "net",
         "py_start" => "py_start",
+        "pop" => "pop",
+        "truncate" => "truncate",
+        "checked_add" => "checked_add",
+        "checked_sub" => "checked_sub",
+        "checked_mul" => "checked_mul",
+        "checked_div" => "checked_div",
+        "checked_rem" => "checked_rem",
+        "checked_neg" => "checked_neg",
+        "swap" => "swap",
         "floor" => "floor",
         "ceil" => "ceil",
         "round" => "round",

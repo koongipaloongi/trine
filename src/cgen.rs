@@ -19,7 +19,7 @@ pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
 /// The operating-system layer the runtime includes (M0 P1).
 pub const PLATFORM: &str = include_str!("../runtime/rt_platform.h");
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"];
 
 fn c_string(bytes: &[u8]) -> String {
     // octal escapes for every byte: safe against hex-digit runs and trigraphs
@@ -508,6 +508,13 @@ impl<'a> Gen<'a> {
                     ("#iter_list", 1) => (format!("rt_iter_list({}, {})", a[0], at), Repr::Any),
                     ("print", 1) => (format!("rt_print({})", a[0]), Repr::Any),
                     ("len", 1) => (format!("rt_len_i({}, {})", a[0], at), Repr::Int),
+                    // the list is handed over (in place when unique): pop, truncate, swap (#14, #19)
+                    ("pop", 1) | ("truncate", 2) | ("swap", 3) if args[0].mode != crate::ir::Mode::Bor => {
+                        let id = BUILTINS.iter().position(|b| b == name).unwrap();
+                        let rest: Vec<String> = args[1..].iter().map(|x| self.get(x, Repr::Any)).collect();
+                        let rest = if rest.is_empty() { "UNIT".to_string() } else { rest.join(", ") };
+                        (format!("rt_list_own({}, {}, (V[]){{{}}}, {})", id, self.arg(&args[0]), rest, at), Repr::Any)
+                    }
                     // the collection is handed over (in place when unique): add, remove, m[k] = v
                     ("add", 2) | ("remove", 2) | ("#mset", 3) => {
                         let id = BUILTINS.iter().position(|b| b == name).unwrap();
@@ -1018,7 +1025,7 @@ static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i
     c.push_str("    trine_mod_paths = mod_paths_; trine_n_mods = sizeof mod_paths_ / sizeof *mod_paths_;\n");
     c.push_str("    trine_fn_at_line = fn_at_line_; trine_fn_at_name = fn_at_name_; trine_n_fn_at = sizeof fn_at_line_ / sizeof *fn_at_line_;\n");
     c.push_str("    trine_rec_n = rec_n_; trine_rec_ctor = rec_ctor_;\n");
-    for (var, name) in [("ok", "Ok"), ("err", "Err"), ("some", "Some"), ("none", "None"), ("t3", "#T3")] {
+    for (var, name) in [("ok", "Ok"), ("err", "Err"), ("some", "Some"), ("none", "None"), ("t2", "#T2"), ("t3", "#T3")] {
         if let Some(i) = ctor_names.iter().position(|n| n == name) {
             let _ = writeln!(c, "    trine_ctor_{} = {};", var, i);
         }

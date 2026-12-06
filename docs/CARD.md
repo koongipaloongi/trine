@@ -34,14 +34,20 @@ fn main():
 
 - Ints are 64-bit and **never wrap**: overflow stops the program with an error. `/` on Ints is
   floor division and `%` has the sign of the divisor, as in Python (`7 / -2` is `-4`, `7 % -2`
-  is `-1`). No implicit Int↔Float: use `float(i)`, `int(x)`.
+  is `-1`). No implicit Int↔Float: use `float(i)`, `int(x)`. To handle overflow as data instead,
+  `checked_add(a, b)` (and `_sub _mul _div _rem _neg`) give `None` where the operator would stop.
 - Values, not references: `var b = a` then `b[0] = 9` leaves `a` unchanged (copy-on-write, so
   it's free unless both are used). Functions can't change their arguments: return the new value.
 - `push(xs, x)` **returns** the new list: write `xs = push(xs, x)` (in place when `xs` is unique).
+  Its inverse: `let (rest, top) = pop(xs)` (`top` is an Option), and `truncate(xs, n)` keeps the
+  first n. A stack: `stack = push(stack, x)`, then `let (s, top) = pop(stack)` and `stack = s`.
 - `if` and `match` are expressions: `let y = if x > 0: 1 else: 2`. The last expression of a
   function is its result (`return x` also works).
 - `match` must cover every case (or use `_`). No `null`: use `Option` (`Some(x)` / `None`);
-  `opt ?? default` unwraps one (`get(m, k) ?? 0`).
+  `opt ?? default` unwraps one (`get(m, k) ?? 0`). Lists take apart too: `[] => ...`,
+  `[x] => ...`, `[first, ..rest] => ...`, `[..init, last] => ...` (a nested list pattern, as in
+  `("len", [v]) => ...`, needs a catch-all arm).
+- Calls nest at most 20,000 deep (an error, not a crash, past that); `--max-depth=N` raises it.
 - Slices: `s[1:4]`, `xs[:3]`, `xs[2:]` (Lists and Strs; out of range is an error). Strings:
   `find(s, "x")` (an Option), `replace(s, a, b)`, `lower`, `upper` (ASCII), `trim`, `split`, `join`.
 - Sorting: `sort(xs)`, `sort_by(xs, fn((name, age)) => (-age, name))` (stable; tuples compare

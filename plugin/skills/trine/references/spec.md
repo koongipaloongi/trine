@@ -289,6 +289,17 @@ mutable); `for (k, v) in xs:` takes each element apart. Only names, `_` and nest
 appear there (other patterns could fail to match: use `match`). The parser rewrites them to one
 `let` per name.
 
+A **list pattern** in a `match` arm takes a List apart: `[p1, ..., pn]` matches a list of exactly
+n elements, each matching its pattern; one `..` among them (`[first, ..rest]`, `[..init, last]`,
+`[a, .., z]`, `[x, ..]`) lets the list be longer, the patterns before it matching from the front
+and those after it from the back, and `..name` binds the elements in between (a new list). List
+patterns nest in other patterns and others in them (`("len", [VList(xs)]) => ...`). A match is
+exhaustive when one arm matches everything, or when its arms are list patterns of names and `_`
+that cover every length (`[] => ...` and `[x, ..rest] => ...`); a list pattern nested inside
+another pattern needs a catch-all arm. They appear only in `match` arms; the parser rewrites
+such a match into length tests, element tests and bindings (so every engine runs it the same).
+A Str is not taken apart by a list pattern (a type error).
+
 ### 3.11 C functions
 
 `extern fn name(params) -> T` declares a function of the C library or libm; `extern "lib" fn`
@@ -310,6 +321,10 @@ name.
 ## 4. Dynamic semantics
 
 - Evaluation is strict, left to right (arguments, operands, list/map literals, fields).
+- Calls nest at most 20,000 deep by default; one more is an error (`stack overflow: recursion is
+  too deep`), the same on every engine. `--max-depth=N` (up to 10,000,000) changes the limit for
+  `trine run`, `trine test` and built executables; the engines reserve stack for it (a
+  WebAssembly build's is fixed, so it accepts at most 20,000).
 - Int is 64-bit two's complement and **never wraps**: overflow is a run-time error. `/` on
   Ints is floor division (rounding toward negative infinity) and `%` its matching remainder,
   with the sign of the divisor, so `a == (a / b) * b + a % b`: `7 / -2` is `-4` and `7 % -2`
@@ -349,8 +364,16 @@ Output and conversion: `print str float int format_float`. Numbers: `abs min max
 `sum(xs)`, `sum(xs, start)`, `min(xs)`, `max(xs)`, §2.3). Math on Float: `floor ceil round`
 (to Int), `pow exp log log2 log10 sin cos tan asin acos atan atan2 hypot`; `pow(a, b)` on Ints
 is exact (an overflow is an error; a negative exponent is an error). Constants `PI TAU E` are
-Floats (a program's own definition of the name wins). Lists: `len push range grid par_map sort
-sort_by reverse enumerate zip`: `range(n)`, `range(a, b)`, `range(a, b, step)` (a step of 0 is
+Floats (a program's own definition of the name wins). Lists: `len push pop truncate swap range grid
+par_map sort sort_by reverse enumerate zip`: `pop(xs)` is `(xs without its last element, Some(last))`,
+or `([], None)` for an empty list; `truncate(xs, n)` is the first n elements (n outside
+`0..len(xs)` is an error); `swap(c, i, v)` is `(c[i], c with v at i)` for a List (an index out of
+range is an error) or a Map (a missing key is an error). The three change the list or map in
+place when nothing else holds it, as `push` does, so a value moved out with `swap` is unique
+(https://trine-lang.org/records.html "Keeping mutable state in a store"). Checked Int arithmetic: `checked_add checked_sub
+checked_mul checked_div checked_rem checked_neg` give `Some(result)`, or `None` where the
+operator would stop the program (overflow, division by zero); `/` and `%` round as the
+operators do. Also: `range(n)`, `range(a, b)`, `range(a, b, step)` (a step of 0 is
 an error); `enumerate(xs)` is `[(0, x0), (1, x1), ...]` and `zip(xs, ys)` pairs elements up to
 the shorter length (both are library functions written in Trine, added when a program uses
 them and doesn't define them itself); `sort(xs)` orders the elements ascending; `sort_by(xs, key)` orders them by `key(x)`,

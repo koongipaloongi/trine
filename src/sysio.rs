@@ -209,11 +209,33 @@ pub struct Grants {
     pub max_mem: Option<u64>,
     pub max_time: Option<f64>,
     pub max_output: Option<u64>,
+    /// `--max-depth=N` (#17): how deep calls may nest; DEFAULT_DEPTH unless given
+    pub max_depth: Option<u64>,
     /// `--untrusted`: limits on by default (UNTRUSTED_*), and no grant that gives everything
     pub untrusted: bool,
     /// the memory limit came from `--untrusted`, not from `--max-mem` (so `--interp`, which
     /// can't enforce it, runs without it instead of refusing)
     pub mem_from_preset: bool,
+}
+
+/// Calls may nest this deep unless `--max-depth` says otherwise, on every engine (NATIVE.md)
+pub const DEFAULT_DEPTH: u64 = 20_000;
+/// the most `--max-depth` accepts (each level needs stack reserved for it)
+pub const MAX_DEPTH_LIMIT: u64 = 10_000_000;
+
+/// The recursion-depth limit for this run
+pub fn max_depth() -> usize {
+    grants().max_depth.unwrap_or(DEFAULT_DEPTH) as usize
+}
+
+/// `--max-depth=N` among the command line's arguments, read before anything else runs (the
+/// interpreter's thread needs a stack sized for it): None when absent or not a number in range
+pub fn depth_arg(args: &[String]) -> Option<u64> {
+    args.iter().take_while(|a| *a != "--").find_map(|a| a.strip_prefix("--max-depth=")).and_then(parse_depth)
+}
+
+fn parse_depth(v: &str) -> Option<u64> {
+    v.replace('_', "").parse().ok().filter(|n| (1..=MAX_DEPTH_LIMIT).contains(n))
 }
 
 /// `--untrusted`'s limits, unless given explicitly
@@ -290,6 +312,8 @@ pub fn parse_cli(args: &[String]) -> (Grants, Vec<String>) {
             g.max_time = v.trim_end_matches('s').parse().ok().filter(|t: &f64| *t > 0.0);
         } else if let Some(v) = a.strip_prefix("--max-output=") {
             g.max_output = parse_size(v);
+        } else if let Some(v) = a.strip_prefix("--max-depth=") {
+            g.max_depth = parse_depth(v);
         } else if a == "--untrusted" {
             g.untrusted = true;
         } else if let Some(ns) = a.strip_prefix("--allow-env=") {
@@ -345,6 +369,9 @@ pub fn to_cli(g: &Grants) -> Vec<String> {
     }
     if let Some(n) = g.max_output {
         v.push(format!("--max-output={}", n));
+    }
+    if let Some(n) = g.max_depth {
+        v.push(format!("--max-depth={}", n));
     }
     v.push("--".into());
     v.extend(g.args.iter().cloned());

@@ -95,4 +95,5 @@ keeps it current.
 | [`server.tr`](../examples/server.tr) | An HTTP-style request handler for a todo service. Raw requests are parsed, routed, |
 | [`shapes.tr`](../examples/shapes.tr) | Algebraic data types + exhaustive pattern matching. |
 | [`slices.tr`](../examples/slices.tr) | Slices and string functions: take part of a list or a string, search, replace, change case. |
+| [`stacks.tr`](../examples/stacks.tr) | Stacks, list patterns and checked arithmetic: pop and truncate (#14), list patterns in match |
 | [`values.tr`](../examples/values.tr) | Mutable value semantics: no aliasing surprises, no lifetimes. |

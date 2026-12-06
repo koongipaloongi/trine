@@ -496,6 +496,70 @@ fn issues_from_the_first_outside_review_stay_fixed() {
 }
 
 #[test]
+fn features_from_the_first_outside_review() {
+    // the working cases are in examples/stacks.tr (every engine, through the golden and
+    // conformance tests); here: their errors, limits and tools
+    let dir = std::env::temp_dir().join(format!("trine-features-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, src: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, src).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    // #15: exhaustiveness, where list patterns may appear, and only Lists
+    for (src, msg) in [
+        ("fn f(xs: List[Int]) -> Int:\n  match xs:\n    [] => 0\n    [x] => 1\n\nfn main():\n  print(f([]))\n", "not exhaustive: missing [_, _] and other lengths"),
+        ("fn f(xs: List[Int]) -> Int:\n  match xs:\n    [x] => 1\n    [x, y, ..] => 2\n\nfn main():\n  print(f([]))\n", "not exhaustive: missing []"),
+        ("fn f(o: Option[List[Int]]) -> Int:\n  match o:\n    Some([x]) => x\n    None => 0\n\nfn main():\n  print(f(None))\n", "nested in other patterns need a catch-all arm"),
+        ("fn main():\n  let [a, b] = [1, 2]\n  print(a)\n", "a list pattern can only be used in a `match` arm"),
+        ("fn main():\n  match \"ab\":\n    [a, b] => print(a)\n    _ => print(0)\n", "a list pattern takes a List apart, found Str"),
+        ("fn main():\n  match [1]:\n    [.., x, ..] => print(x)\n    _ => print(0)\n", "only one `..`"),
+    ] {
+        let (ok, _, err) = trine(&["check", &file("lp.tr", src)]);
+        assert!(!ok && err.contains(msg), "{}: {}", msg, err);
+    }
+    // #15: fmt keeps list patterns as written, and the result checks
+    let pat = file("pat.tr", "fn f(xs: List[Int]) -> Int:\n  match xs:\n    [] => 0\n    [first, ..rest] => first + f(rest)\n\nfn g(xs: List[Int]) -> Int:\n  match xs:\n    [a, .., z] => a + z\n    _ => 0\n\nfn main():\n  print(f([1, 2, 3]), g([4, 5, 6]))\n");
+    let before = std::fs::read_to_string(&pat).unwrap();
+    assert!(trine(&["fmt", &pat]).0);
+    assert_eq!(std::fs::read_to_string(&pat).unwrap(), before, "fmt changed list patterns");
+    assert_eq!(trine(&["run", &pat]).1, "6 10\n");
+    // #14, #19: their errors, the same on every engine
+    for (call, msg) in [
+        ("truncate([1, 2], 3)", "can't truncate a list of length 2 to 3"),
+        ("swap([1, 2], 5, 0)", "index 5 is out of bounds for a list of length 2"),
+        ("swap({\"a\": 1}, \"b\", 2)", "key \"b\" is not in the map"),
+    ] {
+        let p = file("err.tr", &format!("fn main():\n  print({})\n", call));
+        for engine in ["--interp", "--vm", "--native"] {
+            let (ok, _, err) = trine(&["run", &p, engine]);
+            assert!(!ok && err.contains(msg), "{} {}: {}", call, engine, err);
+        }
+    }
+    // #14: pop works in place (no copies) on the interpreter and the VM
+    let stack = file("stack.tr", "fn main():\n  var xs = [0] * 1000\n  for i in range(500):\n    let (rest, _) = pop(xs)\n    xs = rest\n  print(len(xs))\n");
+    let (ok, out, err) = trine(&["run", &stack, "--interp", "--stats"]);
+    assert!(ok && out == "500\n" && err.contains(", 0 copied"), "{} {}", out, err);
+    let (ok, _, err) = trine(&["run", &stack, "--vm", "--stats"]);
+    assert!(ok && err.contains("copies 0 "), "{}", err);
+    // #17: --max-depth raises the recursion limit on every engine, and built executables take it
+    let deep = file("deep.tr", "fn depth(n):\n  if n == 0: 0 else: 1 + depth(n - 1)\n\nfn main():\n  print(depth(50000))\n");
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, _, err) = trine(&["run", &deep, engine]);
+        assert!(!ok && err.contains("stack overflow: recursion is too deep"), "{}: {}", engine, err);
+        let (ok, out, err) = trine(&["run", &deep, engine, "--max-depth=60000"]);
+        assert!(ok && out == "50000\n", "{}: {}", engine, err);
+    }
+    let exe = dir.join("deep.exe");
+    assert!(trine(&["build", &deep, "-o", exe.to_str().unwrap()]).0);
+    let o = Command::new(&exe).arg("--max-depth=60000").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "50000\n");
+    let o = Command::new(&exe).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("recursion is too deep"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fuzz_generator_writes_programs_that_check() {
     // seeds whose generated program the checker once rejected (a generator bug, not the compiler's):
     // 41141 repeated an unannotated parameter with `*`, which SPEC 3.3 reads as a number

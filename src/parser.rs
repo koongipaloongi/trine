@@ -17,6 +17,8 @@ pub struct Parser {
     pending: Option<(Pattern, String, bool, Span)>,
     /// hidden variables made so far (`#d0`, ...)
     hidden: usize,
+    /// parsing a `match` arm's pattern: the only place a list pattern may appear (#15)
+    in_arm: bool,
     /// tuple parameters of the function being parsed: `fn((a, b)) => ...` takes `#d` and takes it
     /// apart at the top of the body
     param_pats: Vec<(String, Pattern, Span)>,
@@ -88,7 +90,7 @@ pub struct RawFile {
 }
 
 fn parser(toks: Vec<Token>, depth: usize) -> Parser {
-    Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0, param_pats: vec![] }
+    Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0, in_arm: false, param_pats: vec![] }
 }
 
 /// a test's function name: `#test:` and the test's name (M7)
@@ -1022,6 +1024,9 @@ impl Parser {
             Tok::Let | Tok::Var => {
                 let mutable = self.at(&Tok::Var);
                 self.advance();
+                if self.at(&Tok::LBracket) {
+                    return Err(self.err("a list pattern can only be used in a `match` arm (`match xs: [a, b] => ...`)"));
+                }
                 if self.at(&Tok::LParen) {
                     // `let (a, b) = e`: `let #d = e`, then one `let` per name (see `destructure`)
                     let pat = self.pattern()?;
@@ -1585,7 +1590,10 @@ impl Parser {
                 let mut arms = Vec::new();
                 while !self.at(&Tok::Dedent) {
                     let aspan = self.span();
-                    let pattern = self.pattern()?;
+                    self.in_arm = true;
+                    let pattern = self.pattern();
+                    self.in_arm = false;
+                    let pattern = pattern?;
                     self.expect(Tok::FatArrow, "'=>' after pattern")?;
                     // (on the same line: an expression, or `return x` / `break` / `x = v`)
                     let body = self.block()?;
@@ -1595,6 +1603,9 @@ impl Parser {
                     arms.push(Arm { pattern, body, span: aspan });
                 }
                 self.advance();
+                if arms.iter().any(|a| has_list(&a.pattern)) {
+                    return self.list_match(scrut, arms, span);
+                }
                 mk(ExprKind::Match(Box::new(scrut), arms))
             }
             other => Err(self.err(format!("expected an expression, found {}", describe(&other)))),
@@ -1628,6 +1639,44 @@ impl Parser {
     fn pattern(&mut self) -> PResult<Pattern> {
         let span = self.span();
         match self.peek().clone() {
+            Tok::LBracket => {
+                // `[p, q]`, with at most one `..` or `..name` among them (#15)
+                if !self.in_arm {
+                    return Err(Error::new(span, "a list pattern can only be used in a `match` arm"));
+                }
+                self.advance();
+                let mut elems = Vec::new();
+                let mut rest: Option<(usize, Option<String>)> = None;
+                while !self.at(&Tok::RBracket) {
+                    if self.at(&Tok::Dot) && self.peek_at(1) == &Tok::Dot {
+                        let rspan = self.span();
+                        self.advance();
+                        self.advance();
+                        if rest.is_some() {
+                            return Err(Error::new(rspan, "a list pattern can have only one `..`"));
+                        }
+                        let name = match self.peek().clone() {
+                            Tok::Ident(n) => {
+                                self.advance();
+                                Some(n)
+                            }
+                            Tok::Underscore => {
+                                self.advance();
+                                None
+                            }
+                            _ => None,
+                        };
+                        rest = Some((elems.len(), name));
+                    } else {
+                        elems.push(self.pattern()?);
+                    }
+                    if !self.at(&Tok::RBracket) {
+                        self.expect(Tok::Comma, "',' or ']'")?;
+                    }
+                }
+                self.advance();
+                Ok(Pattern::List(elems, rest, span))
+            }
             Tok::LParen => {
                 // `(p, q, ...)`: a tuple; `(p)` is just p; `()` is the unit value (matches it)
                 self.advance();
@@ -2184,4 +2233,231 @@ fn add_library(prog: &mut Program) -> PResult<()> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- list patterns (#15)
+
+fn has_list(p: &Pattern) -> bool {
+    match p {
+        Pattern::List(..) => true,
+        Pattern::Ctor(_, ps, _) => ps.iter().any(has_list),
+        Pattern::CtorNamed(_, ps, _) => ps.iter().any(|(_, q)| has_list(q)),
+        _ => false,
+    }
+}
+
+/// a pattern that matches anything of its type (tuples of such included; another constructor
+/// can't be known to be the only one of its type here)
+fn irrefutable(p: &Pattern) -> bool {
+    match p {
+        Pattern::Wildcard | Pattern::Bind(_) => true,
+        Pattern::Ctor(c, ps, _) => tuple_size(c).is_some() && ps.iter().all(irrefutable),
+        _ => false,
+    }
+}
+
+impl Parser {
+    /// `match s:` with list patterns, rewritten into constructs every engine already runs:
+    ///
+    /// ```text
+    /// let #s = s                         # the subject, evaluated once
+    /// if <arm 1's test>: <arm 1's bindings> <body>
+    /// elif ...
+    /// else: <the first arm that always matches>, or an error no program reaches
+    /// ```
+    ///
+    /// A list pattern tests the length (exactly, or at least, with a `..`) and then each element;
+    /// a constructor pattern tests with a `match` that gives false for other variants. A match
+    /// is exhaustive when an arm always matches, or when its arms are list patterns of names and
+    /// `_` that cover every length; otherwise it needs a catch-all arm.
+    fn list_match(&mut self, scrut: Expr, arms: Vec<Arm>, span: Span) -> PResult<Expr> {
+        let mk = |k: ExprKind| Expr { kind: k, span };
+        let s = self.hidden_var();
+        let mut stmts = vec![Stmt::Let { name: s.clone(), mutable: false, ty: None, value: scrut, span }];
+        let mut chain = Vec::new();
+        let mut last = None;
+        for arm in &arms {
+            let at = |e: &str| Expr { kind: ExprKind::Var(e.to_string()), span: arm.span };
+            let body = self.bind_pattern(&arm.pattern, at(&s), arm.body.clone(), arm.span);
+            match self.test_pattern(&arm.pattern, at(&s), arm.span) {
+                None => {
+                    last = Some(body);
+                    break;
+                }
+                Some(t) => chain.push((t, body)),
+            }
+        }
+        let els = match last {
+            Some(b) => b,
+            None => {
+                if let Some(missing) = uncovered_lengths(&arms) {
+                    return Err(Error::new(span, format!("match with list patterns is not exhaustive: {} (add the case, or `_ => ...`)", missing)).kind("type error"));
+                }
+                vec![Stmt::Expr(call_hidden("#fail", vec![mk(ExprKind::Str("no match arm matched".into()))], span))]
+            }
+        };
+        stmts.push(Stmt::Expr(if chain.is_empty() { block_expr(els, span) } else { mk(ExprKind::If(chain, Some(els))) }));
+        Ok(block_expr(stmts, span))
+    }
+
+    /// a boolean expression that is true when `p` matches `e`; None when it always does
+    fn test_pattern(&mut self, p: &Pattern, e: Expr, sp: Span) -> Option<Expr> {
+        let mk = |k: ExprKind| Expr { kind: k, span: sp };
+        let and = |a: Option<Expr>, b: Option<Expr>| match (a, b) {
+            (Some(a), Some(b)) => Some(Expr { kind: ExprKind::Binary(BinOp::And, Box::new(a), Box::new(b)), span: sp }),
+            (a, None) => a,
+            (None, b) => b,
+        };
+        match p {
+            Pattern::Wildcard | Pattern::Bind(_) => None,
+            Pattern::Int(k) => Some(mk(ExprKind::Binary(BinOp::Eq, Box::new(e), Box::new(mk(ExprKind::Int(*k)))))),
+            Pattern::Str(k) => Some(mk(ExprKind::Binary(BinOp::Eq, Box::new(e), Box::new(mk(ExprKind::Str(k.clone())))))),
+            Pattern::Bool(k) => Some(mk(ExprKind::Binary(BinOp::Eq, Box::new(e), Box::new(mk(ExprKind::Bool(*k)))))),
+            Pattern::Ctor(c, ps, _) => {
+                let names: Vec<String> = ps.iter().map(|_| self.hidden_var()).collect();
+                let mut t = None;
+                for (q, n) in ps.iter().zip(&names) {
+                    t = and(t, self.test_pattern(q, mk(ExprKind::Var(n.clone())), sp));
+                }
+                if t.is_none() && tuple_size(c).is_some() {
+                    return None;
+                }
+                let yes = Arm { pattern: Pattern::Ctor(c.clone(), names.into_iter().map(Pattern::Bind).collect(), sp), body: vec![Stmt::Expr(t.unwrap_or(mk(ExprKind::Bool(true))))], span: sp };
+                let no = Arm { pattern: Pattern::Wildcard, body: vec![Stmt::Expr(mk(ExprKind::Bool(false)))], span: sp };
+                Some(mk(ExprKind::Match(Box::new(e), vec![yes, no])))
+            }
+            Pattern::CtorNamed(..) => unreachable!("named patterns are resolved before list patterns"),
+            Pattern::List(elems, rest, _) => {
+                // `len(if false: [] else: e)`: the `[]` makes e a List (a Str has a length and
+                // indexes too, but a list pattern doesn't take one apart)
+                let list = mk(ExprKind::If(vec![(mk(ExprKind::Bool(false)), vec![Stmt::Expr(mk(ExprKind::List(vec![])))])], Some(vec![Stmt::Expr(e.clone())])));
+                let len = call_hidden(&crate::hygiene::builtin_ref("len"), vec![list], sp);
+                let n = mk(ExprKind::Int(elems.len() as i64));
+                let op = if rest.is_some() { BinOp::Ge } else { BinOp::Eq };
+                let mut t = Some(mk(ExprKind::Binary(op, Box::new(len), Box::new(n))));
+                for (i, q) in elems.iter().enumerate() {
+                    let at = element(&e, i, elems.len(), rest.as_ref().map(|r| r.0), sp);
+                    t = and(t, self.test_pattern(q, at, sp));
+                }
+                t
+            }
+        }
+    }
+
+    /// `body` with the names `p` binds (matching `e`) defined first
+    fn bind_pattern(&mut self, p: &Pattern, e: Expr, body: Block, sp: Span) -> Block {
+        let mk = |k: ExprKind| Expr { kind: k, span: sp };
+        match p {
+            Pattern::Wildcard | Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) => body,
+            Pattern::Bind(n) => {
+                let mut b = vec![Stmt::Let { name: n.clone(), mutable: false, ty: None, value: e, span: sp }];
+                b.extend(body);
+                b
+            }
+            Pattern::Ctor(c, ps, _) => {
+                if !ps.iter().any(binds_any) {
+                    return body;
+                }
+                let names: Vec<String> = ps.iter().map(|_| self.hidden_var()).collect();
+                let mut b = body;
+                for (q, n) in ps.iter().zip(&names).rev() {
+                    b = self.bind_pattern(q, mk(ExprKind::Var(n.clone())), b, sp);
+                }
+                let yes = Arm { pattern: Pattern::Ctor(c.clone(), names.into_iter().map(Pattern::Bind).collect(), sp), body: b, span: sp };
+                let mut arms = vec![yes];
+                if tuple_size(c).is_none() {
+                    // tested already: the other variants never get here
+                    arms.push(Arm { pattern: Pattern::Wildcard, body: vec![Stmt::Expr(call_hidden("#fail", vec![mk(ExprKind::Str("no match arm matched".into()))], sp))], span: sp });
+                }
+                vec![Stmt::Expr(mk(ExprKind::Match(Box::new(e), arms)))]
+            }
+            Pattern::CtorNamed(..) => unreachable!("named patterns are resolved before list patterns"),
+            Pattern::List(elems, rest, _) => {
+                let mut b = body;
+                for (i, q) in elems.iter().enumerate().rev() {
+                    let at = element(&e, i, elems.len(), rest.as_ref().map(|r| r.0), sp);
+                    b = self.bind_pattern(q, at, b, sp);
+                }
+                if let Some((r, Some(name))) = rest {
+                    // the elements between the ones named before and after the `..`
+                    let len = call_hidden(&crate::hygiene::builtin_ref("len"), vec![e.clone()], sp);
+                    let hi = mk(ExprKind::Binary(BinOp::Sub, Box::new(len), Box::new(mk(ExprKind::Int((elems.len() - r) as i64)))));
+                    let slice = call_hidden("#slice", vec![e, mk(ExprKind::Int(*r as i64)), hi], sp);
+                    let mut with = vec![Stmt::Let { name: name.clone(), mutable: false, ty: None, value: slice, span: sp }];
+                    with.extend(b);
+                    b = with;
+                }
+                b
+            }
+        }
+    }
+}
+
+fn binds_any(p: &Pattern) -> bool {
+    match p {
+        Pattern::Bind(_) => true,
+        Pattern::Ctor(_, ps, _) => ps.iter().any(binds_any),
+        Pattern::CtorNamed(_, ps, _) => ps.iter().any(|(_, q)| binds_any(q)),
+        Pattern::List(ps, rest, _) => ps.iter().any(binds_any) || matches!(rest, Some((_, Some(_)))),
+        _ => false,
+    }
+}
+
+/// element i of a list pattern's elements on `e`: from the front before the `..` (at `rest`),
+/// from the back after it
+fn element(e: &Expr, i: usize, n: usize, rest: Option<usize>, sp: Span) -> Expr {
+    let mk = |k: ExprKind| Expr { kind: k, span: sp };
+    let idx = match rest {
+        Some(r) if i >= r => {
+            let len = call_hidden(&crate::hygiene::builtin_ref("len"), vec![e.clone()], sp);
+            mk(ExprKind::Binary(BinOp::Sub, Box::new(len), Box::new(mk(ExprKind::Int((n - i) as i64)))))
+        }
+        _ => mk(ExprKind::Int(i as i64)),
+    };
+    mk(ExprKind::Index(Box::new(e.clone()), Box::new(idx)))
+}
+
+fn call_hidden(f: &str, args: Vec<Expr>, sp: Span) -> Expr {
+    Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var(f.to_string()), span: sp }), args), span: sp }
+}
+
+/// a block of statements as an expression (its last statement's value)
+fn block_expr(body: Block, sp: Span) -> Expr {
+    let ex = |k: ExprKind| Expr { kind: k, span: sp };
+    ex(ExprKind::Match(Box::new(ex(ExprKind::Unit)), vec![Arm { pattern: Pattern::Wildcard, body, span: sp }]))
+}
+
+/// Without an arm that always matches: when every arm is a list pattern of names and `_`, the
+/// lengths they leave out ("missing []"); None when they cover every length. Anything else needs
+/// a catch-all.
+fn uncovered_lengths(arms: &[Arm]) -> Option<String> {
+    let mut exact = std::collections::BTreeSet::new();
+    let mut from: Option<usize> = None;
+    for a in arms {
+        match &a.pattern {
+            Pattern::List(ps, rest, _) if ps.iter().all(irrefutable) => match rest {
+                None => {
+                    exact.insert(ps.len());
+                }
+                Some(_) => from = Some(from.map_or(ps.len(), |f| f.min(ps.len()))),
+            },
+            _ => {}
+        }
+    }
+    let shape = |n: usize| format!("[{}]", vec!["_"; n].join(", "));
+    match from {
+        None if arms.iter().all(|a| matches!(a.pattern, Pattern::List(..))) => {
+            let n = (0..).find(|k| !exact.contains(k)).unwrap_or(0);
+            Some(format!("missing {} and other lengths", shape(n)))
+        }
+        None => Some("list patterns nested in other patterns need a catch-all arm".into()),
+        Some(f) => {
+            let missing: Vec<String> = (0..f).filter(|n| !exact.contains(n)).map(shape).collect();
+            if missing.is_empty() {
+                None
+            } else {
+                Some(format!("missing {}", missing.join(", ")))
+            }
+        }
+    }
 }

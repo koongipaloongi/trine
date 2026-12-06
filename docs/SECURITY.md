@@ -31,7 +31,7 @@ A Trine program can't read or write memory it doesn't own, in any engine.
 - **Integers never wrap.** `+ - *` on Int trap on overflow, unless the verifier proved they
   can't overflow (same re-checking as above). Division by zero traps.
 - **Match is exhaustive, map lookups of missing keys trap,** recursion deeper than 20,000
-  calls stops with an error instead of overflowing the stack.
+  calls (or `--max-depth`) stops with an error instead of overflowing the stack.
 
 What backs it: the compiler and VM are Rust with **zero `unsafe` blocks** (S1). The native
 runtime (`runtime/trine_rt.h`) and generated code are C, which Rust can't vouch for; that part

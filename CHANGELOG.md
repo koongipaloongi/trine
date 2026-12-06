@@ -3,6 +3,19 @@
 
 ## Unreleased
 
+- **List patterns in `match` (#15):** `[] => ...`, `[x] => ...`, `[first, ..rest] => ...`,
+  `[..init, last] => ...`, `[a, .., z] => ...`, nested in other patterns as well
+  (`("len", [VList(xs)]) => ...`). A match of list patterns that covers every length needs no
+  catch-all; one nested in another pattern does. `trine fmt` keeps them as written.
+- **`pop(xs)` and `truncate(xs, n)` (#14):** remove from the end of a list in place when it is
+  unique, like `push` adds (a stack was O(n) per removal with a slice).
+- **`swap(c, i, v)` (#19):** takes an element out of a List or Map, leaving `v`, so the element
+  is unique and changes in place: the way to keep mutable state in a collection (RECORDS.md
+  "Keeping mutable state in a store").
+- **Checked Int arithmetic (#16):** `checked_add checked_sub checked_mul checked_div checked_rem
+  checked_neg` give `None` where the operator would stop the program.
+- **`--max-depth=N` (#17):** raises the 20,000-call recursion limit, identically on every engine
+  (`trine run`, `trine test`, built executables), with the stack reserved to match.
 - **Faster updates in the interpreter and the VM (#8).** `g[i][j] = v`, a list updated inside a
   record (`st = bump(st, i)` with `St(xs, n) => ... ys[i] = v`), and values passed on in general
   no longer copy what they update: the interpreter moves a local variable's value on its last use

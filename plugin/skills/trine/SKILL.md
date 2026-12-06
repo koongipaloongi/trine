@@ -12,11 +12,10 @@ skill is written for Trine 1.x (`trine --version`).
 
 ## How to work
 
-1. **Find the compiler.** Run `trine --version`. If it's missing, ask the user before installing
-   it, and use the official installer, which checks every download against the release's checksums:
-   `curl -fsSL https://raw.githubusercontent.com/koongipaloongi/trine/main/install.sh | sh`
-   (Linux, macOS) or `irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex`
-   (Windows). Without a compiler, still write the code, and say it hasn't been checked.
+1. **Find the compiler.** Run `trine --version`. If it's missing, don't download or install
+   anything yourself: tell the user, and point them to https://trine-lang.org/install.html (installers that
+   check every download against the release's checksums, Homebrew, winget, or building from
+   source). Meanwhile, still write the code, and say it hasn't been checked.
 2. **Write the code** from the language card below. Don't guess at a built-in function: the card
    lists them, and references/library.md has the rest.
 3. **Check until clean.** `trine check file.tr --json` prints errors as JSON lines on stderr, each

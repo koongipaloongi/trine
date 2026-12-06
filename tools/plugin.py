@@ -30,10 +30,11 @@ REPO = "https://github.com/koongipaloongi/trine"
 
 NAME = "trine-lang"          # permanent: users install it as trine-lang@trine-lang
 MARKETPLACE = "trine-lang"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 # each released version and the hash of its content; a change to plugin/ needs a new version here
 RELEASED = {
     "1.0.0": "ef72b127157e7cc382fc9b42986ce1c6b3d4e52f68f1c08110fa2ea0410e9e3a",  # filled in by `python3 tools/plugin.py --record`
+    "1.0.1": "73b8e4d20a11b045263203c3946cb79b5a373ed606591395ae31e731358c15ed",  # no install one-liners (the directory refuses download-and-run commands)
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)
@@ -59,11 +60,10 @@ skill is written for Trine 1.x (`trine --version`).
 
 ## How to work
 
-1. **Find the compiler.** Run `trine --version`. If it's missing, ask the user before installing
-   it, and use the official installer, which checks every download against the release's checksums:
-   `curl -fsSL https://raw.githubusercontent.com/koongipaloongi/trine/main/install.sh | sh`
-   (Linux, macOS) or `irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex`
-   (Windows). Without a compiler, still write the code, and say it hasn't been checked.
+1. **Find the compiler.** Run `trine --version`. If it's missing, don't download or install
+   anything yourself: tell the user, and point them to %(site)sinstall.html (installers that
+   check every download against the release's checksums, Homebrew, winget, or building from
+   source). Meanwhile, still write the code, and say it hasn't been checked.
 2. **Write the code** from the language card below. Don't guess at a built-in function: the card
    lists them, and references/library.md has the rest.
 3. **Check until clean.** `trine check file.tr --json` prints errors as JSON lines on stderr, each
@@ -132,11 +132,13 @@ Update later with `claude plugin update %(name)s@%(market)s`.
   whether they type-check and pass their tests, with the plugin and without it). Not loaded in use.
 
 The plugin has no hooks, servers or scripts, and sends nothing anywhere. The skill tells Claude to
-run the `trine` command on your files (`trine check`, `test`, `fmt`, `run`) and, if the compiler
-isn't installed, to ask you before installing it with Trine's official installer, which downloads
-a release from GitHub and checks it against the release's published SHA-256 checksums. Claude
-asks before granting a program broad permissions (`--allow-c`, `--allow-python`, or running any
-program).
+run the `trine` command you have installed on your files (`trine check`, `test`, `fmt`, `run`).
+It never installs anything: if `trine` isn't found, Claude tells you and points you to the
+installation page, %(site)sinstall.html. Claude asks before granting a program broad permissions
+(`--allow-c`, `--allow-python`, or running any program).
+
+You need Trine installed for Claude to check and run code; without it, Claude still writes Trine
+and says the code hasn't been checked.
 
 ## Version
 
@@ -255,6 +257,29 @@ def problems(fs):
         errs.append("the description must read as plain YAML text (no ': ', ' #' or a leading symbol)")
     if len(DESCRIPTION) > 1024:
         errs.append("the description is over 1024 characters")
+    # what the directory accepts from an organization that isn't Verified: Markdown, text, JSON,
+    # YAML and images; no scripts, shebangs, agent files or settings; no download-and-run commands
+    allowed = re.compile(r"(\.(md|txt|json|ya?ml|png)|^LICENSE-(MIT|APACHE))$")
+    total = 0
+    for path, text in fs.items():
+        base = path.rsplit("/", 1)[-1]
+        if not allowed.search(base):
+            errs.append("%s: the directory takes only Markdown, text, JSON, YAML and images" % path)
+        if base.lower() in ("claude.md", "claude.local.md", "agents.md") or "/.claude/" in "/" + path:
+            errs.append("%s: a name the directory refuses" % path)
+        if isinstance(text, bytes):
+            if b"PK\x03\x04" in text:
+                errs.append("%s looks like it holds a zip archive" % path)
+            continue
+        total += len(text.encode())
+        if text.startswith("#!") or "\0" in text:
+            errs.append("%s starts with #! or holds a NUL byte" % path)
+        if re.search(r"\|\s*(sudo\s+)?(sh|bash|zsh|iex)\b|Invoke-Expression|\biex\s*\(|\b(curl|wget)\b[^\n`]*\|", text):
+            errs.append("%s has a download-and-run command (the directory refuses them): link to the install page" % path)
+        if path.startswith(".claude-plugin/") and path != ".claude-plugin/plugin.json":
+            errs.append("%s: only plugin.json and the icon may be in .claude-plugin/" % path)
+    if total > 500 * 1024:
+        errs.append("the plugin's text files are %d KiB together; the directory allows 500" % (total // 1024))
     if VERSION not in RELEASED:
         errs.append("version %s isn't in RELEASED (tools/plugin.py): add it with --record" % VERSION)
     elif RELEASED[VERSION] not in (None, content_hash(fs)):

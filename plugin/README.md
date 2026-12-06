@@ -27,15 +27,17 @@ Update later with `claude plugin update trine-lang@trine-lang`.
   whether they type-check and pass their tests, with the plugin and without it). Not loaded in use.
 
 The plugin has no hooks, servers or scripts, and sends nothing anywhere. The skill tells Claude to
-run the `trine` command on your files (`trine check`, `test`, `fmt`, `run`) and, if the compiler
-isn't installed, to ask you before installing it with Trine's official installer, which downloads
-a release from GitHub and checks it against the release's published SHA-256 checksums. Claude
-asks before granting a program broad permissions (`--allow-c`, `--allow-python`, or running any
-program).
+run the `trine` command you have installed on your files (`trine check`, `test`, `fmt`, `run`).
+It never installs anything: if `trine` isn't found, Claude tells you and points you to the
+installation page, https://trine-lang.org/install.html. Claude asks before granting a program broad permissions
+(`--allow-c`, `--allow-python`, or running any program).
+
+You need Trine installed for Claude to check and run code; without it, Claude still writes Trine
+and says the code hasn't been checked.
 
 ## Version
 
-Plugin 1.0.0, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
+Plugin 1.0.1, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
 problems at https://github.com/koongipaloongi/trine/issues.
 
 ## License

@@ -1379,6 +1379,16 @@ fn docs_site_builds_without_dead_links() {
     // Trine code is highlighted, shell sessions show their prompts, and the fonts are served from the site
     let tutorial = std::fs::read_to_string(out.join("tutorial.html")).unwrap();
     assert!(tutorial.contains("<span class=\"k\">fn</span>") && tutorial.contains("<span class=\"p\">$ </span>"));
+    // the playground's editor highlights with the same keywords as the docs pages
+    let words = |text: &str, start: &str, end: &str| -> Vec<String> {
+        let at = text.find(start).unwrap() + start.len();
+        let mut w: Vec<String> = text[at..at + text[at..].find(end).unwrap()].split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).map(String::from).collect();
+        w.sort();
+        w
+    };
+    let theme = std::fs::read_to_string(root().join("tools/site_theme.py")).unwrap();
+    let playground = std::fs::read_to_string(root().join("playground/index.html")).unwrap();
+    assert_eq!(words(&theme, "KEYWORDS = set(", ".split()"), words(&playground, "const KEYWORDS = new Set(", ".split("), "playground and site keywords differ");
     for f in ["fonts/inter.woff2", "fonts/jetbrains-mono.woff2", "fonts/LICENSE-Inter.txt", "favicon.svg"] {
         assert!(out.join(f).exists(), "the site has no {}", f);
     }

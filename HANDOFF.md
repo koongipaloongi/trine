@@ -37,9 +37,9 @@ First all-green public run: 2026-12-05 (3a6944e). Some tests skip on Windows (th
 need a POSIX shell), so Windows' network and process paths are compiled and partly exercised,
 not fully tested.
 
-## The first outside review (done)
+## The first stress test (done)
 
-An outside stress test of 1.0.0 filed 13 issues (#7–#19), all fixed and closed on 2026-12-06:
+The author's stress test of 1.0.0 filed 13 issues (#7–#19), all fixed and closed on 2026-12-06:
 eight bugs (floor division, in-place updates in the interpreter and VM, `--max-mem` on every
 engine, Windows names, lambda stack frames, built executables' arguments, `parse_float`, a
 `fix` that broke tuple `var`s) and five features (list patterns, `pop`/`truncate`, `swap`,

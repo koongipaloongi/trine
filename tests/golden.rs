@@ -419,7 +419,7 @@ fn interpreter_counts_ranges_instead_of_building_them() {
 }
 
 #[test]
-fn issues_from_the_first_outside_review_stay_fixed() {
+fn issues_from_the_first_stress_test_stay_fixed() {
     let dir = std::env::temp_dir().join(format!("trine-issues-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = |name: &str, src: &str| {
@@ -498,7 +498,7 @@ fn issues_from_the_first_outside_review_stay_fixed() {
 }
 
 #[test]
-fn features_from_the_first_outside_review() {
+fn features_from_the_first_stress_test() {
     // the working cases are in examples/stacks.tr (every engine, through the golden and
     // conformance tests); here: their errors, limits and tools
     let dir = std::env::temp_dir().join(format!("trine-features-{}", std::process::id()));

@@ -31,6 +31,13 @@ release does (docs/RELEASE.md).
    a newcomer needs it, the topic page otherwise. Docs say what's true now, without history.
 6. **Format.** `trine fmt` every `.tr` file you touch; `cargo build` must have no warnings.
 
+## AI-assisted contributions
+
+Welcome, on the same terms as any other: you have read and understood every line you submit,
+the tests pass, and the change is described honestly. Say in the pull request (or in a
+`Co-Authored-By:` line, as this repository's own commits do) when a tool such as an AI model
+wrote part of it. Trine itself was built this way: see "How Trine was built" in the README.
+
 ## Compatibility
 
 Trine 1.0 promises what docs/COMPATIBILITY.md says. A change that would break a program that

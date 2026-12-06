@@ -160,6 +160,14 @@ fuzzing holds them to identical output.
 - **Guides:** [the trine command](docs/CLI.md) · [running programs](docs/RUN.md) · [native builds](docs/NATIVE.md) · [testing](docs/TESTING.md) · [performance](docs/PERF.md) · [security](docs/SECURITY.md)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · [roadmap](ROADMAP.md) · [where things stand](HANDOFF.md). Security reports: see [docs/SECURITY.md](docs/SECURITY.md).
 
+## How Trine was built
+
+Trine was designed and directed by the author. Much of its code, tests and documentation was
+written with Claude, Anthropic's AI model, working step by step from a written roadmap
+([ROADMAP.md](ROADMAP.md), whose log records each step). Every claim in this README is backed
+by a test or by the benchmark command, and every commit made with Claude says so in its
+message. Questions about how this worked are welcome in the issues.
+
 ## License
 
 Trine is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the

@@ -405,6 +405,19 @@ fn claude_plugin_is_current() {
 }
 
 #[test]
+fn interpreter_counts_ranges_instead_of_building_them() {
+    // `for i in range(n)` in the interpreter used to build the n-element list first: range(10**8)
+    // took seconds and ~1.6 GB before the first round (a CI test hit --untrusted's time limit on it)
+    let dir = std::env::temp_dir().join(format!("trine-range-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("r.tr");
+    std::fs::write(&p, "fn main():\n  var t = 0\n  for i in range(1000000000000):\n    if i == 3:\n      break\n    t = t + i\n  for i in range(0, 9000000000000000000, 3000000000000000000):\n    t = t + 1\n  print(t)\n").unwrap();
+    let (ok, out, err) = trine(&["run", p.to_str().unwrap(), "--interp", "--max-time=10"]);
+    assert!(ok && out == "6\n", "{} {}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fuzz_generator_writes_programs_that_check() {
     // seeds whose generated program the checker once rejected (a generator bug, not the compiler's):
     // 41141 repeated an unannotated parameter with `*`, which SPEC 3.3 reads as a number
@@ -2923,13 +2936,15 @@ fn known_security_gaps_stay_closed() {
 
     // --untrusted
     let spam = tmp.join("spam.tr");
-    std::fs::write(&spam, "fn main():\n  for i in range(100000000):\n    print(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\")\n").unwrap();
+    // 1 KiB lines: the 16M output limit comes after ~16k prints, long before any time limit even on a
+    // slow, busy runner (58-byte lines took ~290k prints and hit --untrusted's 30 s first on macOS x86-64)
+    std::fs::write(&spam, "fn main():\n  let line = \"x\" * 1023\n  for i in range(100000000):\n    print(line)\n").unwrap();
     let s = spam.to_str().unwrap();
     for flag in ["--allow-c", "--allow-python", "--allow-run"] {
         let (ok, _, err) = trine(&["run", s, "--interp", "--untrusted", flag]);
         assert!(!ok && err.contains("--untrusted refuses"), "{}: {}", flag, err);
     }
-    let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", s, "--interp", "--untrusted", "--allow-run=ls"]).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", s, "--interp", "--untrusted", "--allow-run=ls", "--max-time=600"]).output().unwrap();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("output limit reached") && o.stdout.len() <= 16 << 20, "{}", String::from_utf8_lossy(&o.stderr));
 
     // Linux: the swap race against openat2 (kernels from 5.6 have it)

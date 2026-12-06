@@ -681,6 +681,45 @@ impl Interp {
                 Ok(Value::Unit)
             }
             Stmt::For { var, iter, body, .. } => {
+                // `for i in range(...)` counts instead of building the list first (range(10**8)
+                // took seconds and gigabytes before the first round); steps, the allocation the
+                // cost lens reports and the errors are the same as for the list
+                if let ExprKind::Call(f, args) = &iter.kind {
+                    if matches!(&f.kind, ExprKind::Var(n) if n == "range") && matches!(self.expr(f)?, Value::Builtin("range")) {
+                        let mut av = Vec::with_capacity(args.len());
+                        for a in args {
+                            av.push(self.expr(a)?);
+                        }
+                        let (start, stop, step) = match av.as_slice() {
+                            [Value::Int(n)] => (0, *n, 1),
+                            [Value::Int(a), Value::Int(z)] => (*a, *z, 1),
+                            [Value::Int(a), Value::Int(z), Value::Int(st)] if *st != 0 => (*a, *z, *st),
+                            _ => {
+                                call_builtin("range", &av, iter.span).map_err(Ctrl::Err)?; // its error
+                                unreachable!("range accepted arguments the loop doesn't")
+                            }
+                        };
+                        bump(|s| s.allocations += 1);
+                        let mut i = start;
+                        while if step > 0 { i < stop } else { i > stop } {
+                            tick(iter.span)?;
+                            self.scopes.push(HashMap::from([(var.clone(), Value::Int(i))]));
+                            let r = self.block(body);
+                            self.scopes.pop();
+                            match r {
+                                Ok(_) | Err(Ctrl::Continue) => {}
+                                Err(Ctrl::Break) => return Ok(Value::Unit),
+                                Err(e) => return Err(e),
+                            }
+                            match i.checked_add(step) {
+                                Some(n) => i = n,
+                                None => break,
+                            }
+                        }
+                        tick(iter.span)?;
+                        return Ok(Value::Unit);
+                    }
+                }
                 let xs = match self.expr(iter)? {
                     Value::List(xs) => xs,
                     Value::Gen(g) => {

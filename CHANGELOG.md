@@ -27,6 +27,9 @@
     the wrong value and is fixed.
   - New `--untrusted`: limits on by default, and the grants that give everything refused.
   - Native programs accept sizes like `--max-mem=1G` when run directly (it read as 1 byte).
+- The interpreter loops over `range(...)` by counting instead of building the list first:
+  `for i in range(10**8)` used to take seconds and gigabytes before its first round (and could
+  run into `--untrusted`'s time limit). Output, step counts and errors are unchanged.
 - Fixes from the first CI run on every platform: the browser playground builds again; native
   builds on Windows are reproducible (the linker no longer stamps the build time in).
 ## 1.0.0 (2026-12-05)

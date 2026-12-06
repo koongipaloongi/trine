@@ -89,6 +89,19 @@ Both pin each archive's checksum, so a published release's files must not change
 workflow refuses to replace them unless it is run with **replace** ticked, and then the tap and
 winget need the new files too.
 
+## Claude plugin
+
+To have Claude write Trine well, install the Trine plugin in Claude Code. It adds one skill: the
+language card, how to check and test with `trine`, and the reference pages.
+
+```sh
+claude plugin marketplace add koongipaloongi/trine
+claude plugin install trine-lang@trine-lang
+```
+
+Update it with `claude plugin update trine-lang@trine-lang`. What it contains and does:
+[plugin/README.md](../plugin/README.md); it's generated from these docs by `tools/plugin.py`.
+
 ## From source
 
 With [Rust](https://rustup.rs) installed:

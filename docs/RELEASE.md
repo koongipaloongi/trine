@@ -37,3 +37,5 @@ tools/release_check.sh            # stops at the first failure
     platform: check that its `verify` jobs pass (docs/INSTALL.md).
 15. Homebrew and winget: commit the release's `trine.rb` to the tap, and submit its winget
     manifests (docs/INSTALL.md).
+16. Claude plugin: `python3 tools/plugin.py --check` passes (CI runs it with Claude Code's
+    validator). If plugin/ changed since its last version, that version was raised and recorded.

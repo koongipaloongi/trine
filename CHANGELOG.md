@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+- **A Claude plugin.** `claude plugin marketplace add koongipaloongi/trine`, then
+  `claude plugin install trine-lang@trine-lang`: one skill that teaches Claude the language card,
+  the check-and-fix loop and the most common mistakes, with the spec and reference pages to open
+  when needed. Generated from the docs (`tools/plugin.py`), validated in CI, with an eval suite.
 - **Prebuilt binaries and installers.** Every release now carries Trine for Linux (x86-64,
   arm64), macOS (Apple silicon, Intel) and Windows x64, with `SHA256SUMS` and a signed build
   attestation for each archive. Install with `install.sh` (Linux, macOS) or `install.ps1`

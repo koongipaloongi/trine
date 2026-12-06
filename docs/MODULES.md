@@ -74,7 +74,7 @@ So reviewing a dependency's reach means reading those lines, not its code.
 
 ## The store and the tools across modules (18c, 18d)
 
-- **The store** (`.trine/`, see HASHING.md) keys a module's definitions by file:
+- **The store** (`.trine/`, see BET4.md) keys a module's definitions by file:
   `modules/geometry.tr:area`, `../geometry/lib.tr:area`, `shapes@v1/lib.tr:area` (a git
   package); definitions in the main file keep their plain names, and the library's are left out.
   `trine store` reports changes and renames per module, and a call that uses an old name after

@@ -96,6 +96,8 @@ def inline(text, links, src_path):
                 if os.path.basename(md) == name:
                     links.append((src_path, md))
                     return '<a href="%s">%s</a>' % (page_name(md), name)
+            if not any(os.path.exists(os.path.join(ROOT, d, name)) for d in ("", "docs")):
+                links.append((src_path, "docs/" + name))  # a page that doesn't exist: reported as dead
             return name
         p = re.sub(r"\b[A-Z0-9_]+\.md\b", bare, p)
         out.append(p)

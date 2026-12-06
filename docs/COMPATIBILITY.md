@@ -8,7 +8,7 @@ thing.** This page says exactly what that covers.
 | | promise |
 |---|---|
 | the language | SPEC.md 1.0: every program it accepts keeps being accepted and keeps its behavior, per edition |
-| definition hashes | a definition's hash (HASHING.md) never changes for the same definition: stores, `trine semdiff`, rename hints and `trine.lock` keep working across versions |
+| definition hashes | a definition's hash (BET4.md) never changes for the same definition: stores, `trine semdiff`, rename hints and `trine.lock` keep working across versions |
 | built-in functions and library names | none is removed or changes meaning; new ones may be added (a program's own definition of a name always wins) |
 | the command line | the commands and flags in CLI.md marked stable |
 | `--json` diagnostics | the shape (AGENTS.md) and the error **codes**; new codes may appear |

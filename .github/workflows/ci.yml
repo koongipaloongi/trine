@@ -108,3 +108,17 @@ jobs:
           persist-credentials: false
       - run: cargo build --release
       - run: ./target/release/trine fuzz --native --cases 150 --seed ${{ github.run_number }}000
+  plugin:
+    # the Claude plugin (plugin/, from tools/plugin.py): generated files current, the version raised
+    # with any change, and Claude Code's own validator (pinned) passing on the plugin and the marketplace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - run: python3 tools/plugin.py --check
+      - run: npx --yes @anthropic-ai/claude-code@2.1.337 plugin validate --strict ./plugin
+      - run: npx --yes @anthropic-ai/claude-code@2.1.337 plugin validate --strict .

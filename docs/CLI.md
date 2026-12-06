@@ -85,7 +85,7 @@ checks bounds (EDITOR.md). The command is stable; the text of its output is inte
 
 ### `trine hash`
 
-`trine hash <file.tr>`: the content hash of every definition (HASHING.md). Stable: a
+`trine hash <file.tr>`: the content hash of every definition (BET4.md). Stable: a
 definition's hash never changes.
 
 ### `trine store`

@@ -15,7 +15,7 @@ contribute in CONTRIBUTING.md.
   - **M10: the outside reading of the security model.** The threat model is written and every
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it.
-- Tests: 73 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
+- Tests: 74 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
   escapes, tutorial) + 3 unit; conformance 113 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
@@ -36,6 +36,27 @@ CI runs on every push to main and every pull request: tests on Linux (x86-64, ar
 First all-green public run: 2026-12-05 (3a6944e). Some tests skip on Windows (the network tests
 need a POSIX shell), so Windows' network and process paths are compiled and partly exercised,
 not fully tested.
+
+## Pending: the Claude plugin directory
+
+The plugin (`plugin/`, install id `trine-lang@trine-lang`) is published through this
+repository's own marketplace (`.claude-plugin/marketplace.json`) as soon as it's on main. Listing
+it in Anthropic's directory (claude.ai, Cowork and Claude Code) is the owner's step, from a paid
+claude.ai account:
+
+1. Optional, before submitting: run the eval suite on a machine with Claude Code signed in and
+   `trine` installed, from the repository root:
+   `claude plugin eval ./plugin --allow-tools Write Edit "Bash(trine:*)"`. It runs each case with
+   the plugin and without it; the `Δ` column is what the plugin adds. Results go to
+   `plugin/evals/results/` (ignored by git).
+2. Open https://claude.ai/directory/manage, **Submit new**, **Plugin bundle**; repository
+   `koongipaloongi/trine`, plugin path `plugin`. Select **Validate** and fix anything marked
+   **Blocking** (the CLI's checks pass in CI; the portal adds its own).
+3. The icon (`plugin/.claude-plugin/icon.png`) is taken the first time the plugin is saved in the
+   portal and can't be changed afterwards: it's final as committed.
+4. Submit. Each later version is picked up from main and scanned; raise `VERSION` in
+   `tools/plugin.py` for every change (the `claude_plugin_is_current` test enforces it).
+5. Never rename `trine-lang`: existing installs are recorded under that name.
 
 ## Pending: winget
 

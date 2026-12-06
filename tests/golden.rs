@@ -377,6 +377,34 @@ fn bet2_never_erases_a_needed_check() {
 /// Programs found by the fuzzer (roadmap S3) that once exposed real bugs. Each must behave
 /// identically on the interpreter and on every VM strategy, with no ownership or verifier bug.
 #[test]
+fn claude_plugin_is_current() {
+    // plugin/ is generated from the docs (tools/plugin.py): out of date, changed without a new
+    // version, or breaking a rule of Claude's plugin directory fails here, before users see it
+    if Command::new("python3").arg("-c").arg("pass").output().map(|o| !o.status.success()).unwrap_or(true) {
+        return;
+    }
+    let r = Command::new("python3").arg(root().join("tools/plugin.py")).arg("--check").output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    // the entry the marketplace lists is the plugin's own name (installs fail otherwise)
+    let manifest = std::fs::read_to_string(root().join("plugin/.claude-plugin/plugin.json")).unwrap();
+    let market = std::fs::read_to_string(root().join(".claude-plugin/marketplace.json")).unwrap();
+    assert!(manifest.contains("\"name\": \"trine-lang\"") && market.contains("\"name\": \"trine-lang\"") && market.contains("\"source\": \"./plugin\""));
+    // the skill's advice holds: its Trine examples check, and the repetition rule it states is real
+    let skill = std::fs::read_to_string(root().join("plugin/skills/trine/SKILL.md")).unwrap();
+    assert!(skill.contains("fn pad(xs: List[Int], n: Int)"));
+    let dir = std::env::temp_dir().join(format!("trine-plugin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("pad.tr");
+    std::fs::write(&p, "fn pad(xs: List[Int], n: Int):\n  xs + [0] * n + xs * 2\n\nfn main():\n  print(pad([1], 2))\n").unwrap();
+    let (ok, out, err) = trine(&["run", p.to_str().unwrap()]);
+    assert!(ok && out == "[1, 0, 0, 1, 1]\n", "{} {}", out, err);
+    std::fs::write(&p, "fn pad(xs, n):\n  len(xs * n)\n\nfn main():\n  print(pad([1], 2))\n").unwrap();
+    let (ok, _, err) = trine(&["check", p.to_str().unwrap()]);
+    assert!(!ok && err.contains("found Int"), "the skill says an unannotated parameter can't be repeated: {}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fuzz_generator_writes_programs_that_check() {
     // seeds whose generated program the checker once rejected (a generator bug, not the compiler's):
     // 41141 repeated an unannotated parameter with `*`, which SPEC 3.3 reads as a number

@@ -66,7 +66,9 @@ irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | ie
 ```
 
 Manual downloads, Homebrew, winget, verifying a build's origin, and building from source:
-[docs/INSTALL.md](docs/INSTALL.md).
+[docs/INSTALL.md](docs/INSTALL.md). Using Claude? The Trine plugin teaches it the language:
+`claude plugin marketplace add koongipaloongi/trine`, then
+`claude plugin install trine-lang@trine-lang`.
 
 ### 2. Write a program
 

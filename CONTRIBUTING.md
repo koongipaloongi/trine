@@ -29,7 +29,11 @@ release does (docs/RELEASE.md).
    instruction counts with the baseline and fails at 3%.
 5. **Write the docs.** The spec (docs/SPEC.md) for syntax and rules, the card (docs/CARD.md) if
    a newcomer needs it, the topic page otherwise. Docs say what's true now, without history.
-6. **Format.** `trine fmt` every `.tr` file you touch; `cargo build` must have no warnings.
+6. **Regenerate the Claude plugin** if you changed docs/CARD.md or a page it carries (the spec,
+   library, capabilities, agents, testing or packages page): `python3 tools/plugin.py`. If its
+   content changed, raise `VERSION` in tools/plugin.py and run `python3 tools/plugin.py --record`
+   (users only receive a new version); the `claude_plugin_is_current` test says when.
+7. **Format.** `trine fmt` every `.tr` file you touch; `cargo build` must have no warnings.
 
 ## AI-assisted contributions
 

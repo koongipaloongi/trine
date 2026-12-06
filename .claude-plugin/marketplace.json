@@ -1,0 +1,15 @@
+{
+  "name": "trine-lang",
+  "description": "The Trine programming language's plugins for Claude",
+  "owner": {
+    "name": "The Trine authors",
+    "url": "https://github.com/koongipaloongi/trine"
+  },
+  "plugins": [
+    {
+      "name": "trine-lang",
+      "source": "./plugin",
+      "description": "Write, check, test and fix programs in Trine, a statically typed language with Python-like syntax that compiles to native code. Use when working with .tr files or trine.toml, or when the user mentions the Trine programming language."
+    }
+  ]
+}

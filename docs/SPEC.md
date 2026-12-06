@@ -388,7 +388,7 @@ A package declares its edition in `trine.toml` (`[package] edition = "1.0"`); ev
 package is read by that edition's rules. A file outside any package, or in one that names no
 edition, is read as `0.9` unless `--edition` says otherwise. Packages of different editions
 work together: an edition only changes how a file is read, never what a definition means, so
-a definition's hash (HASHING.md) is the same in every edition.
+a definition's hash (BET4.md) is the same in every edition.
 
 `trine migrate [path] [--to EDITION] [--check]` moves a package to an edition: it rewrites
 every file (for 1.0: reserved words used as names get a `_` suffix, avoiding names already in

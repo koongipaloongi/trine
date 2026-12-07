@@ -37,6 +37,8 @@ fn main():
 
 ## In plain words
 
+![Trine at a glance. The old choice: code that is easy to write runs slowly, and fast code is hard to write; you can't have both. The Trine compiler checks every index. The result: close to C and Rust's speed, and no memory corruption.](assets/trine-at-a-glance.jpg)
+
 Trine is a programming language: a way of writing instructions for a computer. Code in it
 reads much like Python, one of the easiest languages to learn, but runs about as fast as C and
 Rust, which usually ask far more care of the programmer. It catches whole kinds of mistakes

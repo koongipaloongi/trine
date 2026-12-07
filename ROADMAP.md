@@ -157,6 +157,26 @@ and M5 together, M3, M4, M7, M8, M9 and M10. Platform rule from now on: a featur
 until it passes on every target in CI, or is explicitly marked unavailable there with a clear
 error (for example `python()` in the browser).
 
+## After 1.0: code mode (proposed 2026-12-06)
+
+The area to own next: the language AI agents write tool-calling programs in ("code mode"),
+today served by JavaScript isolates and a Python subset. The case, the competition, the risks
+and each step's done-when are in docs/CODEMODE.md. **C1 is a go / no-go gate:** nothing after
+it starts unless Trine code mode measurably beats JavaScript code mode.
+
+| step | status |
+|---|---|
+| C1 benchmark: plain tools vs JavaScript vs Trine code mode (success, rounds, tokens) | [ ] needs model API access |
+| C2 the `Tools` capability | [ ] |
+| C3 JSON Schema / MCP tool descriptions → Trine types | [ ] |
+| C4 embedding library (Rust and C; check + run in-process under 5 ms) | [ ] |
+| C5 pausing at a tool call and resuming (async hosts, approvals) | [ ] |
+| C6 Python and npm packages | [ ] |
+| C7 adapters: Pydantic AI, Mastra, TanStack AI, MCP SDKs | [ ] |
+| C8 launch, with the independent security review | [ ] |
+
+---
+
 ## Cross-cutting: security and performance (always on)
 
 These run alongside every phase. Each step on the main track must leave them no worse.
@@ -277,3 +297,4 @@ These run alongside every phase. Each step on the main track must leave them no 
 | 2026-12-06 | security: heap overflow on a huge list (native) | CI failed on macOS: `range(4000000000000)` natively ended with no message. macOS grants a 32 TB allocation lazily and kills the program as it fills it, but reading `list_grow` for the cause turned up a real bug: the size in bytes (`width * capacity`) wasn't checked for overflow, so `range(2**62)` wrapped around to a tiny buffer and wrote past it (a segfault in the old build, confirmed). Sizes are now checked before multiplying (and the capacity doubling can't overflow), `range(a, z)` checks `z - a`, the formatting buffer checks its growth and `realloc`, and the interpreter's `range` reports "out of memory" instead of Rust's capacity-overflow panic. Tested on every engine with sizes no machine can allocate (2**61, 2**62, MAX, MIN..MAX) |
 | 2026-12-06 | docs: plain words, FAQ, maturity | The plain-language explainer, the skeptics' FAQ and the stakeholder brief, moved into the repository: "In plain words" at the top of the README; `docs/FAQ.md`; `docs/MATURITY.md` (shown and how / not shown yet / two limits by design / what would justify relying on it; the brief's recommendation left out, the project speaks for itself). Both pages are on the site ("The project") and take their speed figures from `tools/benchmarks.py --write` like the README; the figures test covers all three pages; RELEASE.md item 17 reviews them each release |
 | 2026-12-06 | docs: the at-a-glance image | The author's three-panel image (the old choice, the compiler, the result) heads the README's "In plain words"; its claims were checked against the docs first ("≈ C/Rust speed", "No memory corruption", "Checks every index", "1.0 · young project"). `assets/trine-at-a-glance.jpg`, re-encoded without its EXIF data. `tools/site.py` shows an image on a line of its own (`![alt](path)`) and copies it next to the pages; dead image paths are reported like dead links |
+| 2026-12-06 | plan: code mode | Evaluated areas to own next (Python plus speed: Mojo 1.0, now open source and backed by Qualcomm; Python extensions: Rust's, a quarter to a third of new native PyPI code; agent sandboxes: a crowded hosting market) and chose **code mode**, where agents write programs that call tools and the language is still improvised (JavaScript isolates, Pydantic's Monty). Written up as `docs/CODEMODE.md` with steps C1–C8 and a new roadmap section; C1, a benchmark of plain tool calls vs JavaScript vs Trine code mode, decides whether the rest goes ahead. Measured for the C4 target: `trine run --vm` of a small program, process start included, takes about 4 ms |

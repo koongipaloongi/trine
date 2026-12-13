@@ -1,6 +1,6 @@
 # Trine for Claude
 
-This plugin teaches Claude to write [Trine](https://trine-lang.org/), a statically typed programming language
+This plugin teaches Claude to write Trine, a statically typed programming language
 with Python-like syntax that compiles to native code with overflow and bounds checks left on.
 It adds one skill, `trine`, which Claude uses whenever you work with `.tr` files or `trine.toml`,
 or ask about Trine. With it, Claude writes code from the language's one-page card, checks it with
@@ -15,18 +15,18 @@ program gets as narrow as it needs.
 - `evals/`: an eval suite that scores whether Claude's Trine type-checks and passes its tests,
   with the plugin and without it. Not loaded in normal use.
 
-The plugin is instructions only: Markdown, with no hooks, servers or scripts, and it sends
-nothing anywhere.
+The plugin is instructions only: Markdown and nothing that runs, and it sends nothing anywhere.
 
 ## Requirements
 
-The Trine compiler, so that Claude can check its code (documentation at https://trine-lang.org/). Without it,
-Claude still writes Trine and says the code hasn't been checked.
+The Trine compiler, so that Claude can check its code; Trine's own documentation (the homepage
+in the plugin's manifest) explains how to get it. Without it, Claude still writes Trine and
+says the code hasn't been checked.
 
 ## Version
 
-Plugin 1.0.6, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
-problems at https://github.com/koongipaloongi/trine/issues.
+Plugin 1.0.7, for Trine 1.x. Generated from the Trine repository, whose issue tracker
+takes reports of problems.
 
 ## License
 

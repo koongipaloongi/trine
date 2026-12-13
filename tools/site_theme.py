@@ -28,6 +28,7 @@ CSS = r"""
 @media (prefers-color-scheme:dark){:root{--bg:#0D1014;--ink:#E7E9EE;--soft:#B7BCC7;--muted:#A9AFBB;--line:#222832;--card:#12161C;
 --band:#0F1318;--accent:#8FB4FF;--accent-soft:#1A2538;--on-accent:#0D1014;--rust:#4A515C;--good:#7FE0B4;--slow:#F2B279;
 --k:#8FB4FF;--t:#C9A2F2;--n:#F2B279;--s:#8BD5A0;--c:#7A8190;--shadow:0 12px 40px #00000059;color-scheme:dark}}
+.figure img{display:block;max-width:100%;height:auto;border-radius:10px;border:1px solid var(--line)}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}

@@ -220,7 +220,7 @@ pub fn addr<T>(x: &T) -> usize {
     x as *const T as usize
 }
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"];
 
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
@@ -640,6 +640,21 @@ impl Checker {
             "wait" => func(vec![Type::Con("Task".into(), Rc::new(vec![a.clone()]))], a),
             "py_call" => func(vec![con("Py"), con("Str"), con("Str")], res_t(con("Str"))),
             "push" => func(vec![list(a.clone()), a.clone()], list(a)),
+            // #14: the list without its last element, and that element (in place when unique)
+            "pop" => func(vec![list(a.clone())], Type::Con("#T2".into(), Rc::new(vec![list(a.clone()), Type::Con("Option".into(), Rc::new(vec![a]))]))),
+            "truncate" => func(vec![list(a.clone()), con("Int")], list(a)),
+            // #16: overflow (and division by zero) as None instead of an error
+            "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" => {
+                func(vec![con("Int"), con("Int")], Type::Con("Option".into(), Rc::new(vec![con("Int")])))
+            }
+            "checked_neg" => func(vec![con("Int")], Type::Con("Option".into(), Rc::new(vec![con("Int")]))),
+            // #19: swap(c, i, v): the element at i (a List's index or a Map's key) taken out, and
+            // the collection with v there instead (in place when unique)
+            "swap" => {
+                let (k, v) = (self.fresh(), self.fresh());
+                self.deferred_member.push((a.clone(), Type::Con("#T2".into(), Rc::new(vec![k.clone(), v.clone()])), sp, "swap", 0));
+                func(vec![a.clone(), k, v.clone()], Type::Con("#T2".into(), Rc::new(vec![v, a])))
+            }
             "range" => func(vec![con("Int")], list(con("Int"))),
             "str" => func(vec![a], con("Str")),
             "sqrt" => func(vec![con("Float")], con("Float")),
@@ -1172,11 +1187,16 @@ impl Checker {
                         })?;
                     }
                 }
+                // `if false: [] else: e` is how the parser makes a list pattern's value a List (#15)
+                let list_pattern = matches!(branches.as_slice(), [(Expr { kind: ExprKind::Bool(false), .. }, b)] if matches!(b.as_slice(), [Stmt::Expr(Expr { kind: ExprKind::List(xs), .. })] if xs.is_empty()));
                 match els {
                     Some(b) => {
                         let bt = self.block(b)?;
                         let at = b.last().map_or(sp, stmt_span);
                         self.unify(&bt, &result, at).map_err(|_| {
+                            if list_pattern {
+                                return terr(sp, format!("a list pattern takes a List apart, found {}", self.show(&bt)));
+                            }
                             terr(at, format!("`if` branches have different types: `else` is {}, but the others are {}", self.show(&bt), self.show(&result)))
                         })?;
                         Ok(result)
@@ -1274,6 +1294,7 @@ impl Checker {
     fn pattern(&mut self, p: &Pattern, t: &Type, span: Span) -> TResult<()> {
         match p {
             Pattern::CtorNamed(..) => Err(terr(span, "internal: named pattern was not resolved")),
+            Pattern::List(..) => Err(terr(span, "internal: list pattern was not rewritten")),
             Pattern::Wildcard => Ok(()),
             Pattern::Bind(n) => {
                 self.rec_pats.push((addr(p), t.clone()));
@@ -1436,6 +1457,21 @@ impl Checker {
     /// `x in c` / `remove(c, x)` / `for x in c`: relate the element type `x` to the container `c`.
     /// False (nothing done) while `c` is unknown.
     fn solve_member(&mut self, c: &Type, x: &Type, span: Span, kind: &'static str, at: usize) -> TResult<bool> {
+        if kind == "swap" {
+            // `x` is (key, value): a List's index and element, or a Map's key and value
+            return match self.resolve(c) {
+                Type::Var(_) => Ok(false),
+                Type::Con(n, a) if n == "Map" => {
+                    self.unify(x, &Type::Con("#T2".into(), Rc::new(vec![a[0].clone(), a[1].clone()])), span)?;
+                    Ok(true)
+                }
+                Type::Con(n, a) if n == "List" => {
+                    self.unify(x, &Type::Con("#T2".into(), Rc::new(vec![con("Int"), a[0].clone()])), span)?;
+                    Ok(true)
+                }
+                other => Err(terr(span, format!("`swap` takes a List or a Map, found {}", self.show(&other)))),
+            };
+        }
         match self.resolve(c) {
             Type::Var(_) => Ok(false),
             Type::Con(n, a) if n == "Map" => {
@@ -1579,6 +1615,9 @@ impl Checker {
                 for (c, x, span, kind, at) in std::mem::take(&mut self.deferred_member) {
                     if kind == "remove" {
                         return Err(terr(span, "can't tell whether `remove` is given a Map or a Set here; add a type annotation"));
+                    }
+                    if kind == "swap" {
+                        return Err(terr(span, "can't tell whether `swap` is given a List or a Map here; add a type annotation"));
                     }
                     if kind == "for" {
                         // a loop over something not yet known: anything iterable (List, Map,

@@ -6,7 +6,7 @@ stdout, the same exit status, and (for programs that fail) the same first error 
 
   interp          the tree-walking interpreter (the reference)
   vm              the ownership-IR VM (Perceus + borrowing)
-  vm-reuse        the VM with drop-reuse
+  vm-no-reuse     the VM without takes and drop-reuse (`--vm` has them by default, as native does)
   native          compiled C, -O2 (what `trine run` caches)
   native-debug    compiled C, -O1, every removed check re-validated (TRINE_VERIFY_BOUNDS)
   release         `trine build --release` (-O3)
@@ -43,7 +43,7 @@ def first_error(err):
 def tiers(path, tmp):
     yield "interp", run([TRINE, "run", path, "--interp"])
     yield "vm", run([TRINE, "run", path, "--vm"])
-    yield "vm-reuse", run([TRINE, "run", path, "--vm", "--reuse"])
+    yield "vm-no-reuse", run([TRINE, "run", path, "--vm", "--no-reuse"])
     yield "native", run([TRINE, "run", path, "--native"])
     yield "native-debug", run([TRINE, "run", path, "--native", "--debug"])
     exe = os.path.join(tmp, "release.exe")

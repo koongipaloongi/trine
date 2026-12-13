@@ -1,0 +1,10 @@
+Some(14)
+None
+empty
+just 7
+a pair: 1, 2
+4 items from 5 to 8
+15 [1, 2]
+adding x / removing y with 2 flag(s) / unknown command list / nothing to do
+None Some(-2) Some(-4) Some(-1) None Some(-3)
+[{"x": 20}, {"y": 2, "z": 9}]

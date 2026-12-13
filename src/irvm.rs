@@ -334,7 +334,7 @@ impl<'a> Vm<'a> {
     /// Run function `fi` in `frame` (its arguments already in the first slots)
     fn call_frame(&mut self, fi: usize, mut frame: Vec<Option<Value>>, sp: Span) -> VR<Value> {
         self.depth += 1;
-        if self.depth > 20_000 {
+        if self.depth > crate::sysio::max_depth() {
             return Err(rt(sp, "stack overflow: recursion is too deep"));
         }
         bump(|s| s.calls += 1);
@@ -624,6 +624,9 @@ impl<'a> Vm<'a> {
                     }
                     let v = if *name == "grid" || *name == "sum" || *name == "par_map" || *name == "spawn" || *name == "sort_by" {
                         self.higher(name, &av, *sp)?
+                    } else if matches!(*name, "pop" | "truncate" | "swap") && args[0].mode != Mode::Bor {
+                        // the list is handed over: changed in place when nobody else has it (#14, #19)
+                        crate::interp::builtin_own(name, av, *sp)?
                     } else if (*name == "add" || *name == "remove" || *name == "#mset") && args[0].mode != Mode::Bor {
                         // the collection is handed over: changed in place when nobody else has it
                         if av[0].rc_count() != 1 {

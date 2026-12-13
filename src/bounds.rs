@@ -1064,11 +1064,17 @@ impl<'a> An<'a> {
                                     }
                                 },
                                 Mod => {
-                                    // Euclidean remainder: 0 <= r < |k|
+                                    // floor remainder, the sign of the divisor: 0 <= r < k for k > 0,
+                                    // k < r <= 0 for k < 0
                                     let r = self.fresh();
                                     if let Some(k) = y.as_const().filter(|k| *k != 0) {
-                                        self.add_fact(ge0(Lin::sym(r)));
-                                        self.add_fact(lt(&Lin::sym(r), &Lin::konst(k.abs())));
+                                        if k > 0 {
+                                            self.add_fact(ge0(Lin::sym(r)));
+                                            self.add_fact(lt(&Lin::sym(r), &Lin::konst(k)));
+                                        } else {
+                                            self.add_fact(ge0(Lin::sym(r).scale(-1)));
+                                            self.add_fact(lt(&Lin::konst(k), &Lin::sym(r)));
+                                        }
                                     }
                                     SV::Obj(r, Kind::Int)
                                 }

@@ -75,6 +75,29 @@ That run is 200 particles × 150 steps, with each step updating the particle and
 `.with(...)`. It takes 4.0 ms natively, against 67.7 ms for idiomatic *mutable* Python
 dataclasses (17× faster), with identical output.
 
+## Keeping mutable state in a store
+
+A program that keeps state in a collection (an interpreter's variables as a
+`List[Map[Str, Value]]`, say) reads an element, changes it, and writes it back, often in
+different functions. The read shares the element (the collection still holds it), so the change
+copies it. `swap` takes it out instead, leaving a placeholder, so it is unique and changes in
+place (#19):
+
+```trine
+fn set_var(frames: List[Map[Str, Int]], f: Int, name: Str, v: Int) -> List[Map[Str, Int]]:
+  let (frame, rest) = swap(frames, f, {})   # frame is unique: rest holds {} at f
+  var fr = frame
+  fr[name] = v                              # in place
+  var out = rest
+  out[f] = fr                               # back where it was
+  out
+```
+
+The same written as `var fr = frames[f]` copies the whole frame on every write (a 30,000-element
+sieve in an interpreter written in Trine took 4.0 s that way and 0.19 s with the swap). The
+compiler takes an element out by itself for `xs[i] = f(xs[i])` in one place (above); `swap` is
+for the general case, where the read and the write are apart.
+
 ## Evidence
 
 - **Golden program** `examples/records.tr`. It produces identical output in the interpreter, 4 VM

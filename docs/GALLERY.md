@@ -84,6 +84,7 @@ keeps it current.
 | example | what it shows |
 |---|---|
 | [`comprehensions.tr`](../examples/comprehensions.tr) | M1 conveniences: comprehensions, updates like `+=`, nested index assignment, repetition, |
+| [`division.tr`](../examples/division.tr) | Floor division: `/` and `%` on Ints round toward negative infinity, as in Python. |
 | [`ffi.tr`](../examples/ffi.tr) | C math from Trine: `extern fn` declares a libm function on numbers (no permission needed for pure math). |
 | [`higher_order.tr`](../examples/higher_order.tr) | Generic functions with zero annotations: map/filter/fold are inferred polymorphic |
 | [`immediates.tr`](../examples/immediates.tr) | Small values without allocation: Ints, Bools and nullary constructors are immediates, and Option of them is cheap. |
@@ -94,4 +95,5 @@ keeps it current.
 | [`server.tr`](../examples/server.tr) | An HTTP-style request handler for a todo service. Raw requests are parsed, routed, |
 | [`shapes.tr`](../examples/shapes.tr) | Algebraic data types + exhaustive pattern matching. |
 | [`slices.tr`](../examples/slices.tr) | Slices and string functions: take part of a list or a string, search, replace, change case. |
+| [`stacks.tr`](../examples/stacks.tr) | Stacks, list patterns and checked arithmetic: pop and truncate (#14), list patterns in match |
 | [`values.tr`](../examples/values.tr) | Mutable value semantics: no aliasing surprises, no lifetimes. |

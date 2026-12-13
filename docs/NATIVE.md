@@ -9,6 +9,13 @@ trine run program.tr --native              # build and run
 
 **Done when:** all golden programs run natively with identical output. **Status: done.**
 
+A built executable takes the same permissions and limits as `trine run` (`--allow-read=dir`,
+`--max-time=5`, `--untrusted`, ...), then the program's own arguments: everything from the first
+argument that isn't an option, or everything after `--`. So `./program input.txt` and
+`./program --allow-read=. -- --verbose` both work; an option the runtime doesn't know, before the
+program's arguments, is an error that says to put it after `--` (it used to be dropped silently,
+with any arguments after it).
+
 ## How it works
 
 `src/cgen.rs` transcribes the ownership IR into C after the Perceus pass (borrowing and drop-reuse)
@@ -26,7 +33,9 @@ counting, and builtins.
 
 Values are tagged (16 bytes). String literals, nullary constructors, and single-character strings
 are **immortal** objects with no reference counting. Integer overflow is checked
-(`__builtin_*_overflow`), recursion depth is limited to 20,000 as in the other engines, and every
+(`__builtin_*_overflow`), recursion depth is limited to 20,000 as in the other engines (`--max-depth=N` changes it, and
+the program's thread reserves 4 KiB of stack a level for it; a debug build's stack traces show
+at most the outer 20,000 calls), and every
 user-visible behaviour (printing, including Rust's float formatting, and error messages and
 positions) matches the interpreter byte for byte.
 

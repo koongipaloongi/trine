@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 /// Flags that select an engine or change the build: with any of them, `run` bypasses the cache.
-pub const ENGINE_FLAGS: &[&str] = &["--native", "--vm", "--interp", "--stats", "--debug", "--schedule", "--no-schedule", "--native-cpu", "--naive", "--no-borrow", "--reuse", "--prove"];
+pub const ENGINE_FLAGS: &[&str] = &["--native", "--vm", "--interp", "--stats", "--debug", "--schedule", "--no-schedule", "--native-cpu", "--naive", "--no-borrow", "--reuse", "--no-reuse", "--prove"];
 
 fn compiler_identity() -> String {
     let exe = std::env::current_exe().ok();

@@ -38,10 +38,12 @@ ORDER = [
     ("docs/SELFHOST.md", "Self-hosting"), ("docs/RELEASE.md", "Release checklist"), ("ROADMAP.md", "Roadmap"),
     ("docs/BET1.md", "Bet 1: reference counting"), ("docs/BET2.md", "Bet 2: bounds checks"),
     ("docs/BET3.md", "Bet 3: schedules"), ("docs/BET4.md", "Bet 4: the hashed store"), ("docs/LIBRARY.md", "The library"),
+    ("docs/FAQ.md", "Questions"), ("docs/MATURITY.md", "Maturity"), ("docs/CODEMODE.md", "Plan: code mode"),
 ]
 # links to repository files that aren't pages of the site go to GitHub
 REPO = "https://github.com/koongipaloongi/trine/blob/main/"
 SITE = set()  # the site's pages, by source path (set by main)
+IMAGES = set()  # images the pages show (`![alt](path)` on a line of its own), by source path
 
 # every page, grouped, on docs.html (pages not listed here go under "Under the hood")
 GROUPS = [
@@ -52,7 +54,7 @@ GROUPS = [
                "docs/FFI.md", "docs/PYTHON.md"]),
     ("Under the hood", ["docs/NATIVE.md", "docs/PERF.md", "docs/BENCHMARKS.md", "docs/FBIP.md", "docs/BET1.md", "docs/BET2.md",
                         "docs/BET3.md", "docs/BET4.md", "docs/FUZZING.md", "docs/SELFHOST.md"]),
-    ("The project", ["docs/COMPATIBILITY.md", "CHANGELOG.md", "docs/SECURITY.md", "CONTRIBUTING.md", "ROADMAP.md", "docs/RELEASE.md"]),
+    ("The project", ["docs/FAQ.md", "docs/MATURITY.md", "docs/CODEMODE.md", "docs/COMPATIBILITY.md", "CHANGELOG.md", "docs/SECURITY.md", "CONTRIBUTING.md", "ROADMAP.md", "docs/RELEASE.md"]),
 ]
 
 
@@ -121,6 +123,16 @@ def convert(md, links, src_path):
 
     while i < len(lines):
         l = lines[i]
+        im = re.match(r"^!\[([^\]]*)\]\(([^)\s]+)\)$", l.strip())
+        if im:
+            # an image on a line of its own: copied next to the pages
+            flush()
+            full = os.path.normpath(os.path.join(os.path.dirname(src_path), im.group(2)))
+            links.append((src_path, full))
+            IMAGES.add(full)
+            out.append('<p class="figure"><img src="%s" alt="%s"></p>' % (os.path.basename(full), html.escape(im.group(1))))
+            i += 1
+            continue
         if l.startswith("```"):
             flush()
             lang = l[3:].strip()
@@ -253,6 +265,9 @@ def main():
         json.dump(index, f, separators=(",", ":"))
     for a in ("og.png", "favicon.svg"):
         shutil.copy(os.path.join(ROOT, "assets", a), os.path.join(out_dir, a))
+    for a in IMAGES:
+        if os.path.exists(os.path.join(ROOT, a)):
+            shutil.copy(os.path.join(ROOT, a), os.path.join(out_dir, os.path.basename(a)))
     shutil.copytree(os.path.join(ROOT, "assets", "fonts"), os.path.join(out_dir, "fonts"), dirs_exist_ok=True)
     have = {os.path.normpath(p) for p, _ in pages}
     dead = sorted({(a, b) for a, b in links if os.path.normpath(b) not in have and not os.path.exists(os.path.join(ROOT, b))})

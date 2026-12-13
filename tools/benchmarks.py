@@ -264,12 +264,28 @@ def summary(d):
         "t_bet1": f"**{b1[low]:.1f}–100%** of refcount operations removed",
         "t_bet2": f"**{100 * erased / total:.2f}%** of bounds checks erased ({erased:,} of {total:,})",
         "t_bet3": f"**{secs(b3['reference'])} → {secs(b3['scheduled'])}** (naive Rust: {secs(next(r for r in v1 if r['name'] == 'matmul')['times']['rust'])})",
+        # bare figures, for prose (docs/FAQ.md, docs/MATURITY.md)
+        "py_x": f"{geo(py):.0f}×",
+        "rust_x": f"{geo(vs_rust):.2f}×",
+        "c_x": f"{geo(vs_c):.2f}×",
+        "range_rust": f"{min(vs_rust):.2f}× to {max(vs_rust):.2f}×",
+        "n_bench": f"{len(v1)}",
+        "bench_date": d["machine"]["date"],
     }
 
 
+# the pages whose figures are written between `<!-- n:KEY -->` and `<!-- /n -->`
+FIGURE_PAGES = ["README.md", "docs/FAQ.md", "docs/MATURITY.md"]
+
+
 def write_readme(d):
+    for page in FIGURE_PAGES:
+        write_figures(d, page)
+
+
+def write_figures(d, page):
     s = summary(d)
-    path = os.path.join(ROOT, "README.md")
+    path = os.path.join(ROOT, page)
     text = open(path).read()
     missing = []
 
@@ -282,7 +298,7 @@ def write_readme(d):
 
     text = re.sub(r"<!-- n:(\w+) -->.*?<!-- /n -->", sub, text, flags=re.S)
     if missing:
-        sys.exit(f"README.md asks for unknown figures: {missing}")
+        sys.exit(f"{page} asks for unknown figures: {missing}")
     open(path, "w").write(text)
 
 
@@ -300,7 +316,8 @@ METHOD = """\
   too). Changes to Trine are checked with deterministic instruction counts as well
   (`python3 tools/bench.py --instructions`, the regression gate).
 - **Reproduce:** `python3 tools/benchmarks.py` (needs cc, rustc and python3) measures all of it
-  and writes this page, `docs/BENCHMARKS.md`, `bench/numbers.json` and the README's figures."""
+  and writes this page, `docs/BENCHMARKS.md`, `bench/numbers.json` and the figures in the
+  README, the FAQ and the maturity page."""
 
 
 def write_doc(d):
@@ -450,7 +467,7 @@ def main():
     write_doc(d)
     write_html(d)
     write_readme(d)
-    print("wrote bench/numbers.json, docs/BENCHMARKS.md, docs/benchmarks.html and README.md's figures")
+    print("wrote bench/numbers.json, docs/BENCHMARKS.md, docs/benchmarks.html and the figures in " + ", ".join(FIGURE_PAGES))
 
 
 if __name__ == "__main__":

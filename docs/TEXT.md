@@ -5,7 +5,7 @@
 | function | type | rule |
 |---|---|---|
 | `parse_int(s)` | `(Str) -> Option[Int]` | optional `+`/`-`, then one or more ASCII digits; `None` for anything else or out of range |
-| `parse_float(s)` | `(Str) -> Option[Float]` | decimal only: optional sign, digits with optional fraction (at least one digit), optional exponent; no spaces, `inf`, `nan` or hex; correctly rounded; too large gives `inf` |
+| `parse_float(s)` | `(Str) -> Option[Float]` | decimal: optional sign, digits with optional fraction (at least one digit), optional exponent; no spaces or hex; correctly rounded; too large gives `inf`. Also exactly what `str` prints for the values that aren't finite, `inf`, `-inf` (or `+inf`) and `NaN`, so `parse_float(str(x))` gives `x` back for every Float; other spellings (`Infinity`, `nan`) are `None` |
 | `starts_with(s, p)` / `ends_with(s, p)` | `(Str, Str) -> Bool` | |
 | `trim(s)` | `(Str) -> Str` | removes ASCII spaces, tabs, newlines and carriage returns at both ends |
 | `format_float(x, d)` | `(Float, Int) -> Str` | exactly `d` decimals (0 to 17), correctly rounded from the exact binary value (so `1.125` → `"1.12"`: it is a tie, and ties go to even); `NaN`, `inf`, `-inf` as `str` prints them |

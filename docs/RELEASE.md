@@ -39,3 +39,5 @@ tools/release_check.sh            # stops at the first failure
     manifests (docs/INSTALL.md).
 16. Claude plugin: `python3 tools/plugin.py --check` passes (CI runs it with Claude Code's
     validator). If plugin/ changed since its last version, that version was raised and recorded.
+17. docs/MATURITY.md and docs/FAQ.md: update the as-of dates, and move each gap that has been
+    closed (an audit, a second maintainer, outside users) to what has been shown.

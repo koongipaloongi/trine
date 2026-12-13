@@ -1,0 +1,79 @@
+# Stacks, list patterns and checked arithmetic: pop and truncate (#14), list patterns in match
+# (#15), checked_add and friends (#16), and swap for state kept in a store (#19).
+
+type Expr = Num(Int) | Add(Expr, Expr) | Mul(Expr, Expr)
+
+# evaluate with an explicit stack instead of recursion: push work, pop it off
+fn eval(e: Expr) -> Option[Int]:
+  var todo = [e]
+  var vals = []
+  var ops = []
+  while len(todo) > 0:
+    let (rest, top) = pop(todo)
+    todo = rest
+    match top ?? Num(0):
+      Num(n) => vals = push(vals, n)
+      Add(a, b) =>
+        ops = push(ops, (0, len(vals)))
+        todo = push(push(todo, b), a)
+      Mul(a, b) =>
+        ops = push(ops, (1, len(vals)))
+        todo = push(push(todo, b), a)
+  # fold the operators back in, innermost first
+  while len(ops) > 0:
+    let (rest, op) = pop(ops)
+    ops = rest
+    match op:
+      Some((kind, _)) =>
+        let (v1, b) = pop(vals)
+        let (v2, a) = pop(v1)
+        let r = if kind == 0: checked_add(a ?? 0, b ?? 0) else: checked_mul(a ?? 0, b ?? 0)
+        match r:
+          Some(x) => vals = push(v2, x)
+          None => return None
+      None => ()
+  match vals:
+    [x] => Some(x)
+    _ => None
+
+fn describe(xs: List[Int]) -> Str:
+  match xs:
+    [] => "empty"
+    [x] => f"just {x}"
+    [a, b] => f"a pair: {a}, {b}"
+    [first, .., last] => f"{len(xs)} items from {first} to {last}"
+
+fn total(xs: List[Int]) -> Int:
+  match xs:
+    [] => 0
+    [x, ..rest] => x + total(rest)
+
+fn command(words: List[Str]) -> Str:
+  match words:
+    ["add", name] => f"adding {name}"
+    ["remove", name, ..flags] => f"removing {name} with {len(flags)} flag(s)"
+    [cmd, ..] => f"unknown command {cmd}"
+    [] => "nothing to do"
+
+# a store of frames, each a map of variables: swap takes a frame out unshared
+fn set_var(frames: List[Map[Str, Int]], f: Int, name: Str, v: Int) -> List[Map[Str, Int]]:
+  let (frame, rest) = swap(frames, f, {})
+  var fr = frame
+  fr[name] = v
+  var out = rest
+  out[f] = fr
+  out
+
+fn main():
+  print(eval(Add(Num(2), Mul(Num(3), Num(4)))))
+  print(eval(Mul(Num(4611686018427387904), Num(2))))
+  for xs in [[], [7], [1, 2], [5, 6, 7, 8]]:
+    print(describe(xs))
+  print(total([1, 2, 3, 4, 5]), truncate([1, 2, 3, 4, 5], 2))
+  print(command(["add", "x"]), "/", command(["remove", "y", "-f", "-q"]), "/", command(["list"]), "/", command([]))
+  print(checked_add(9223372036854775807, 1), checked_sub(5, 7), checked_div(7, -2), checked_rem(7, -2), checked_div(1, 0), checked_neg(3))
+  var frames = [{"x": 1}, {"y": 2}]
+  for i in range(3):
+    frames = set_var(frames, 0, "x", i * 10)
+  frames = set_var(frames, 1, "z", 9)
+  print(frames)

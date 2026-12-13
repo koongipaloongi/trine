@@ -15,7 +15,7 @@ contribute in CONTRIBUTING.md.
   - **M10: the outside reading of the security model.** The threat model is written and every
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it.
-- Tests: 75 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
+- Tests: 77 integration (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
   escapes, tutorial) + 3 unit; conformance 113 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
@@ -29,6 +29,11 @@ light and dark, the docs layout, highlighting, search) and the landing page, who
 from `bench/numbers.json`. `docs/benchmarks.html` (from `tools/benchmarks.py`) and
 `playground/index.html` copy the same palette by hand: change all three together.
 
+For readers who aren't programmers or are deciding whether to trust Trine: the README's "In
+plain words", `docs/FAQ.md` (the skeptics' questions) and `docs/MATURITY.md` (what is shown,
+what isn't, what would justify relying on it). Their speed figures are generated like the
+README's; their as-of dates and gaps are reviewed each release (RELEASE.md item 17).
+
 ## Platforms
 
 CI runs on every push to main and every pull request: tests on Linux (x86-64, arm64), macOS
@@ -36,6 +41,17 @@ CI runs on every push to main and every pull request: tests on Linux (x86-64, ar
 First all-green public run: 2026-12-05 (3a6944e). Some tests skip on Windows (the network tests
 need a POSIX shell), so Windows' network and process paths are compiled and partly exercised,
 not fully tested.
+
+## The first stress test (done)
+
+The author's stress test of 1.0.0 filed 13 issues (#7–#19), all fixed and closed on 2026-12-06:
+eight bugs (floor division, in-place updates in the interpreter and VM, `--max-mem` on every
+engine, Windows names, lambda stack frames, built executables' arguments, `parse_float`, a
+`fix` that broke tuple `var`s) and five features (list patterns, `pop`/`truncate`, `swap`,
+checked arithmetic, `--max-depth`). Following them up also closed a native heap overflow on huge
+lists, and `--untrusted`'s memory limit now applies to the interpreter and VM. See the ROADMAP
+log rows of that date and CHANGELOG "Unreleased"; the behavior change to note in a release is
+floor division (results differ from 1.0.0 only for a negative divisor).
 
 ## Pending: the Claude plugin directory (in review)
 
@@ -92,6 +108,9 @@ per version, or `wingetcreate update koongipaloongi.Trine --version X --urls <zi
 - Each step ticks its ROADMAP.md item and adds a row to the log there.
 
 ## Open items beyond 1.0 (ROADMAP.md)
+
+**Proposed next area: code mode** (docs/CODEMODE.md, ROADMAP.md C1–C8). Start with C1, the
+benchmark; it needs the owner's model API access and decides whether C2–C8 happen.
 
 Not started or partial, none promised for 1.0: 22b/c compile-time reflection and code
 generation, 25b/c an LLVM backend, 26b JIT tiering, 27b narrower integers in lists, 38 the

@@ -1,0 +1,17 @@
+# Floor division: `/` and `%` on Ints round toward negative infinity, as in Python.
+# `%` is the matching remainder, with the sign of the divisor, so a == (a / b) * b + a % b
+# (SPEC 4). Float `%` follows the same sign rule. Issue #7: these were Euclidean before.
+
+fn divmod(a: Int, b: Int) -> (Int, Int):
+  (a / b, a % b)
+
+# untyped: the boxed path in native code, not the unboxed one
+fn divmod_any(a, b):
+  (a / b, a % b)
+
+fn main():
+  for (a, b) in [(7, 2), (-7, 2), (7, -2), (-7, -2), (9, -4), (6, -3), (0, -5)]:
+    let (q, r) = divmod(a, b)
+    print(f"{a} / {b} = {q}, {a} % {b} = {r}", q * b + r == a, divmod_any(a, b) == (q, r))
+  print(-9223372036854775807 / 2, 9223372036854775807 % -10)
+  print(7.0 % -2.0, -7.0 % 2.0, -7.0 % -2.0, 7.5 % 2.0, -0.5 % 1.0)

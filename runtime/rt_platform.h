@@ -115,6 +115,8 @@ typedef int jmp_buf[1];
 
 typedef void *(*rt_thread_fn)(void *);
 
+/* each thread's stack: 1 GiB, more for a deep --max-depth (trine_rt.h rt_parse_grants) */
+static size_t rt_stack_bytes = (size_t)1 << 30;
 #if defined(TRINE_NO_THREADS)
 typedef int rt_thread_t;
 typedef int rt_mutex_t;
@@ -147,7 +149,7 @@ static int rt_thread_start(rt_thread_t *t, rt_thread_fn f, void *arg) {
     rt_thread_boot *b = malloc(sizeof *b);
     if (!b) return 0;
     b->f = f; b->arg = arg;
-    t->h = CreateThread(NULL, (SIZE_T)1 << 30, rt_thread_tramp, b, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+    t->h = CreateThread(NULL, (SIZE_T)rt_stack_bytes, rt_thread_tramp, b, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!t->h) { free(b); return 0; }
     return 1;
 }
@@ -173,7 +175,7 @@ typedef pthread_cond_t rt_cond_t;
 static int rt_thread_start(rt_thread_t *t, rt_thread_fn f, void *arg) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, (size_t)1 << 30); /* deep recursion is limited by depth, not the C stack */
+    pthread_attr_setstacksize(&attr, rt_stack_bytes); /* deep recursion is limited by depth, not the C stack */
     int ok = pthread_create(t, &attr, f, arg) == 0;
     pthread_attr_destroy(&attr);
     return ok;

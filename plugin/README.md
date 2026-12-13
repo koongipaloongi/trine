@@ -25,7 +25,7 @@ says the code hasn't been checked.
 
 ## Version
 
-Plugin 1.0.5, for Trine 1.x. Generated from the Trine repository, whose issue tracker
+Plugin 1.0.7, for Trine 1.x. Generated from the Trine repository, whose issue tracker
 takes reports of problems.
 
 ## License

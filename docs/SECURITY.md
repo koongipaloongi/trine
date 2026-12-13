@@ -31,9 +31,16 @@ A Trine program can't read or write memory it doesn't own, in any engine.
 - **Integers never wrap.** `+ - *` on Int trap on overflow, unless the verifier proved they
   can't overflow (same re-checking as above). Division by zero traps.
 - **Match is exhaustive, map lookups of missing keys trap,** recursion deeper than 20,000
-  calls stops with an error instead of overflowing the stack.
+  calls (or `--max-depth`) stops with an error instead of overflowing the stack.
 
-What backs it: the compiler and VM are Rust with **zero `unsafe` blocks** (S1). The native
+What backs it: the compiler, interpreter and VM are Rust, and the code that handles Trine's values
+(parsing, checking, the interpreter, the VM's values) uses no `unsafe` (S1). `unsafe` appears only
+where Rust can't check the other side: calls into the operating system and C (loading and calling
+C functions for `extern fn`, Linux's `openat2` sandbox, the OS's random source, a user-id check on
+the caches), the allocator that counts memory for `--max-mem` (Rust requires `unsafe` for any
+allocator), and one pointer read in the IR's generator inlining, with its safety argument written
+beside it. (Earlier versions of this page said "zero `unsafe` blocks"; that stopped being true
+when C calls arrived.) The native
 runtime (`runtime/trine_rt.h`) and generated code are C, which Rust can't vouch for; that part
 is covered by testing rather than by construction:
 - the differential fuzzer runs random programs on the interpreter, the VM and native code
@@ -94,7 +101,7 @@ trine run p.tr --max-steps=1000000 --max-time=5 --max-mem=256M --max-output=1M
 |---|---|---|
 | `--max-steps=N` | more than N steps: a step is one call of a function you wrote or a lambda, or one loop iteration (each loop test, the last one included) | **identical in all three engines** (tested), so a program stops at the same point everywhere: deterministic, unlike time. Loops inside scheduled kernels (`.sched`) aren't counted. Native builds count only when built for it (a separate cached build; a plain `trine build` executable refuses the flag instead of ignoring it), because counting costs speed (fib: 7 → 55 ms) |
 | `--max-time=S` | S seconds of wall-clock time | all engines; output already written stays |
-| `--max-mem=SIZE` | the heap would grow past SIZE (`64M`, `1G`) | native code (address-space cap) |
+| `--max-mem=SIZE` | the heap would grow past SIZE (`64M`, `1G`) | all engines: native code caps its address space; the interpreter and the VM count what the program allocates |
 | `--max-output=SIZE` | printing a line would exceed SIZE bytes | the line that doesn't fit isn't printed |
 
 Each limit ends the run with a runtime error naming the flag (`step limit reached
@@ -115,9 +122,10 @@ never runs it otherwise: no build scripts, no macros, no code from packages at c
 | gap | consequence | plan |
 |---|---|---|
 | **Limits are opt-in** | without flags, an infinite loop runs forever and an allocation loop runs until the OS stops it | `--untrusted` turns them all on (30 s, 16M of output, 1G of memory) and refuses the grants that give everything |
-| **`--max-mem` is native-only and approximate** | it caps the process's address space (Linux); the interpreter can't cap its own memory cleanly (capping its process would crash it rather than report the limit), so `--interp`/`--vm` refuse the flag and plain `trine run` compiles first | an allocator-level cap if needed |
+| **`--max-mem` on the interpreter and the VM** (closed) | **closed:** they count every allocation the program makes and stop with the same `memory limit reached` error as native code, so `--untrusted`'s 1G applies to them too (before, they refused the flag, and the preset's limit went unenforced). A failed allocation is an `out of memory` error on every engine, not an abort (#10). Native code's cap is on its address space, so it is approximate there | |
 | **Standard output is ungated** | any program can print | intended: output is how programs answer; `--max-output` caps its size |
 | **Resolve-then-open race (macOS, Windows, old Linux)** | a *different* process that can modify a granted directory tree can swap a directory for a link between Trine's path check and the open, redirecting one operation | **closed on Linux 5.6+:** every open and listing goes through `openat2(RESOLVE_BENEATH)` from the granted directory, so the kernel refuses any step out (tested by racing it). Elsewhere the check-then-open remains; Trine programs themselves can't race (tasks can't hold a `Dir`) |
+| **Heap overflow on a huge list** (closed) | **closed:** native code multiplied a list's length by its element size without checking, so `range(2**62)` wrapped around to a tiny buffer and wrote past it; a size that can't be allocated is now "out of memory" on every engine (tested), and the formatting buffer checks its growth too (found while fixing the issues from the first stress test) | |
 | **Type-checker blowup on purpose** (closed) | **closed:** a type that would have over 100,000 parts written out stops checking at once with `type-too-large` (a file that took over a minute now fails in milliseconds); sizes are measured on the shared form, so real programs pay nothing | |
 | **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`). URLs, revs and lock entries are checked first (below); a downloaded package can't name local paths or repositories; each fetch is shown. Git itself still talks to whatever server the URL names | use `--locked` for projects you don't trust, so nothing new is fetched |
 | **The shared caches of executables** | native builds are reused from `$TRINE_HOME/build` and `$TRINE_HOME/run`; anyone who can write there can replace an executable | **narrowed:** created private (0700), and refused with a warning when owned by another user or writable by others (the `/tmp/trine-cache` fallback with no home directory). Same trust as your home directory; `TRINE_NO_BUILD_CACHE=1` |

@@ -72,6 +72,7 @@ fn safety_errors_are_caught_and_explained() {
     expect_error("trait_ambiguous.tr", "Option[a] doesn't implement `Size`");
     expect_error("trait_not_general.tr", "this method only works when `a` in `impl First for List[a]` is Int");
     expect_error("ord_on_list.tr", "expected comparable (Int, Float, Str, or a tuple of those), found List[Int]");
+    expect_error("negative_mod_index.tr", "index -2 is out of bounds for a list of length 3");
 }
 
 /// Traits: requirements are inferred into signatures (no more defaulting `<` and `+` to Int),
@@ -187,7 +188,7 @@ fn ownership_vm_matches_golden_output_under_every_strategy() {
         let path = entry.unwrap().path();
         if path.extension().map_or(false, |e| e == "tr") {
             let expected = std::fs::read_to_string(path.with_extension("out")).unwrap();
-            for flags in [&["--vm", "--naive"][..], &["--vm", "--no-borrow"][..], &["--vm"][..], &["--vm", "--reuse"][..]] {
+            for flags in [&["--vm", "--naive"][..], &["--vm", "--no-borrow"][..], &["--vm"][..], &["--vm", "--no-reuse"][..]] {
                 let mut args = vec!["run", path.to_str().unwrap()];
                 args.extend_from_slice(flags);
                 let (ok, stdout, stderr) = trine(&args);
@@ -418,6 +419,149 @@ fn interpreter_counts_ranges_instead_of_building_them() {
 }
 
 #[test]
+fn issues_from_the_first_stress_test_stay_fixed() {
+    let dir = std::env::temp_dir().join(format!("trine-issues-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, src: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, src).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    // #8: nested index writes and a list updated through a record stay in place in the
+    // interpreter and the VM (they copied the whole row or list on every write)
+    let nested = file("nested.tr", "fn main():\n  var g = [[0] * 1000, [0]]\n  for i in range(500):\n    g[0][i] = i\n  var m = [{\"a\": 0}]\n  for i in range(100):\n    m[0][\"a\"] = i\n  print(g[0][499], m[0][\"a\"])\n");
+    let record = file("record.tr", "type St = St(xs: List[Int], n: Int)\n\nfn bump(st: St, i: Int) -> St:\n  match st:\n    St(xs, n) =>\n      var ys = xs\n      ys[i] = i\n      St(ys, n)\n\nfn main():\n  var st = St(xs: [0] * 1000, n: 0)\n  for i in range(500):\n    st = bump(st, i)\n  print(st.xs[499])\n");
+    for p in [&nested, &record] {
+        let (ok, _, err) = trine(&["run", p, "--interp", "--stats"]);
+        assert!(ok && err.contains(", 0 copied"), "interp copies in {}: {}", p, err);
+        let (ok, _, err) = trine(&["run", p, "--vm", "--stats"]);
+        assert!(ok && err.contains("copies 0 "), "vm copies in {}: {}", p, err);
+    }
+    // #9: `fix --apply` doesn't turn `var (a, b)` into `let` when b is reassigned
+    let tuple = file("tuple.tr", "fn pair(n):\n  (n, n + 1)\n\nfn main():\n  var (a, b) = pair(1)\n  b = b + a\n  print(a, b)\n");
+    let (_, _, err) = trine(&["lint", &tuple]);
+    assert!(err.contains("but `b` in the same `var (...)` is"), "{}", err);
+    let (ok, _, err) = trine(&["fix", &tuple, "--apply"]);
+    assert!(ok && !err.contains("applied"), "{}", err);
+    let (ok, out, err) = trine(&["run", &tuple]);
+    assert!(ok && out == "1 3\n", "{}", err);
+    // #10: running out of memory is an error naming the file on every engine, not an abort (a
+    // list no machine can allocate: 4e12 elements, tried first, are lazily granted by macOS,
+    // which then kills the program as it fills them)
+    let big = file("big.tr", "fn main():\n  let xs = range(2305843009213693952)\n  print(len(xs))\n");
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, _, err) = trine(&["run", &big, engine]);
+        assert!(!ok && err.contains("big.tr: runtime error: out of memory"), "{}: {}", engine, err);
+    }
+    // #12: a lambda's call adds no frame of its own in the interpreter (as in the VM and native)
+    let lam = file("lam.tr", "fn work(i):\n  1 / (i - 3)\n\nfn main():\n  let ts = [spawn(fn() => work(i)) for i in range(6)]\n  print([wait(t) for t in ts])\n");
+    let stacks: Vec<String> = ["--interp", "--vm"].iter().map(|e| trine(&["run", &lam, e]).2).collect();
+    assert_eq!(stacks[0], stacks[1]);
+    assert!(!stacks[0].contains("5:18"), "{}", stacks[0]);
+    // #13: a built program takes its arguments with or without `--`, and refuses unknown options
+    let args = file("args.tr", "fn main(sys):\n  print(args(sys))\n");
+    let exe = dir.join("args.exe");
+    assert!(trine(&["build", &args, "-o", exe.to_str().unwrap()]).0);
+    let run = |a: &[&str]| {
+        let o = Command::new(&exe).args(a).output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    assert_eq!(run(&["a", "b"]).1, "[\"a\", \"b\"]\n");
+    assert_eq!(run(&["--", "a", "b"]).1, "[\"a\", \"b\"]\n");
+    assert_eq!(run(&["in.txt", "--verbose"]).1, "[\"in.txt\", \"--verbose\"]\n");
+    let (code, _, err) = run(&["--bogus", "a"]);
+    assert!(code == Some(2) && err.contains("unknown option '--bogus'"), "{}", err);
+    // #18: parse_float reads back what `str` prints for every Float
+    let pf = file("pf.tr", "fn main():\n  for s in [\"inf\", \"-inf\", \"+inf\", \"NaN\", \"nan\", \"Infinity\", \"1e400\"]:\n    print(parse_float(s))\n  for x in [1.0 / 0.0, -1.0 / 0.0]:\n    print(parse_float(str(x)) == Some(x))\n");
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", &pf, engine]);
+        assert!(ok && out == "Some(inf)\nSome(-inf)\nSome(inf)\nSome(NaN)\nNone\nNone\nSome(inf)\ntrue\ntrue\n", "{}: {} {}", engine, out, err);
+    }
+    // #11: on Windows, a name ending in a dot or a space is refused by every engine (Win32 drops
+    // it, so native code opened "inside.txt" for "inside.txt." and the others didn't)
+    if cfg!(windows) {
+        std::fs::create_dir_all(dir.join("box")).unwrap();
+        std::fs::write(dir.join("box").join("inside.txt"), "hello").unwrap();
+        let dots = file("dots.tr", "fn main(sys):\n  match dir(sys, \"box\"):\n    Ok(d) =>\n      print(read_file(d, \"inside.txt\"))\n      print(read_file(d, \"inside.txt.\"))\n      print(read_file(d, \"inside.txt \"))\n    Err(e) => print(e)\n");
+        let outs: Vec<String> = ["--interp", "--vm", "--native"]
+            .iter()
+            .map(|e| {
+                let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", &dots, e, "--allow-read=box"]).env("TRINE_NO_CACHE", "1").current_dir(&dir).output().unwrap();
+                String::from_utf8_lossy(&o.stdout).to_string()
+            })
+            .collect();
+        assert!(outs[0].contains("Ok(\"hello\")") && outs[0].contains("Windows doesn't keep a name"), "{}", outs[0]);
+        assert_eq!(outs[0], outs[1]);
+        assert_eq!(outs[1], outs[2]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn features_from_the_first_stress_test() {
+    // the working cases are in examples/stacks.tr (every engine, through the golden and
+    // conformance tests); here: their errors, limits and tools
+    let dir = std::env::temp_dir().join(format!("trine-features-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, src: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, src).unwrap();
+        p.to_str().unwrap().to_string()
+    };
+    // #15: exhaustiveness, where list patterns may appear, and only Lists
+    for (src, msg) in [
+        ("fn f(xs: List[Int]) -> Int:\n  match xs:\n    [] => 0\n    [x] => 1\n\nfn main():\n  print(f([]))\n", "not exhaustive: missing [_, _] and other lengths"),
+        ("fn f(xs: List[Int]) -> Int:\n  match xs:\n    [x] => 1\n    [x, y, ..] => 2\n\nfn main():\n  print(f([]))\n", "not exhaustive: missing []"),
+        ("fn f(o: Option[List[Int]]) -> Int:\n  match o:\n    Some([x]) => x\n    None => 0\n\nfn main():\n  print(f(None))\n", "nested in other patterns need a catch-all arm"),
+        ("fn main():\n  let [a, b] = [1, 2]\n  print(a)\n", "a list pattern can only be used in a `match` arm"),
+        ("fn main():\n  match \"ab\":\n    [a, b] => print(a)\n    _ => print(0)\n", "a list pattern takes a List apart, found Str"),
+        ("fn main():\n  match [1]:\n    [.., x, ..] => print(x)\n    _ => print(0)\n", "only one `..`"),
+    ] {
+        let (ok, _, err) = trine(&["check", &file("lp.tr", src)]);
+        assert!(!ok && err.contains(msg), "{}: {}", msg, err);
+    }
+    // #15: fmt keeps list patterns as written, and the result checks
+    let pat = file("pat.tr", "fn f(xs: List[Int]) -> Int:\n  match xs:\n    [] => 0\n    [first, ..rest] => first + f(rest)\n\nfn g(xs: List[Int]) -> Int:\n  match xs:\n    [a, .., z] => a + z\n    _ => 0\n\nfn main():\n  print(f([1, 2, 3]), g([4, 5, 6]))\n");
+    let before = std::fs::read_to_string(&pat).unwrap();
+    assert!(trine(&["fmt", &pat]).0);
+    assert_eq!(std::fs::read_to_string(&pat).unwrap(), before, "fmt changed list patterns");
+    assert_eq!(trine(&["run", &pat]).1, "6 10\n");
+    // #14, #19: their errors, the same on every engine
+    for (call, msg) in [
+        ("truncate([1, 2], 3)", "can't truncate a list of length 2 to 3"),
+        ("swap([1, 2], 5, 0)", "index 5 is out of bounds for a list of length 2"),
+        ("swap({\"a\": 1}, \"b\", 2)", "key \"b\" is not in the map"),
+    ] {
+        let p = file("err.tr", &format!("fn main():\n  print({})\n", call));
+        for engine in ["--interp", "--vm", "--native"] {
+            let (ok, _, err) = trine(&["run", &p, engine]);
+            assert!(!ok && err.contains(msg), "{} {}: {}", call, engine, err);
+        }
+    }
+    // #14: pop works in place (no copies) on the interpreter and the VM
+    let stack = file("stack.tr", "fn main():\n  var xs = [0] * 1000\n  for i in range(500):\n    let (rest, _) = pop(xs)\n    xs = rest\n  print(len(xs))\n");
+    let (ok, out, err) = trine(&["run", &stack, "--interp", "--stats"]);
+    assert!(ok && out == "500\n" && err.contains(", 0 copied"), "{} {}", out, err);
+    let (ok, _, err) = trine(&["run", &stack, "--vm", "--stats"]);
+    assert!(ok && err.contains("copies 0 "), "{}", err);
+    // #17: --max-depth raises the recursion limit on every engine, and built executables take it
+    let deep = file("deep.tr", "fn depth(n):\n  if n == 0: 0 else: 1 + depth(n - 1)\n\nfn main():\n  print(depth(50000))\n");
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, _, err) = trine(&["run", &deep, engine]);
+        assert!(!ok && err.contains("stack overflow: recursion is too deep"), "{}: {}", engine, err);
+        let (ok, out, err) = trine(&["run", &deep, engine, "--max-depth=60000"]);
+        assert!(ok && out == "50000\n", "{}: {}", engine, err);
+    }
+    let exe = dir.join("deep.exe");
+    assert!(trine(&["build", &deep, "-o", exe.to_str().unwrap()]).0);
+    let o = Command::new(&exe).arg("--max-depth=60000").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "50000\n");
+    let o = Command::new(&exe).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("recursion is too deep"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn fuzz_generator_writes_programs_that_check() {
     // seeds whose generated program the checker once rejected (a generator bug, not the compiler's):
     // 41141 repeated an unannotated parameter with `*`, which SPEC 3.3 reads as a number
@@ -444,7 +588,7 @@ fn fuzz_regressions_stay_fixed() {
             let p = path.to_str().unwrap();
             let (_, reference, ref_err) = trine(&["run", p]);
             let ref_msg = ref_err.lines().next().unwrap_or("").split(": ").last().unwrap_or("").to_string();
-            for flags in [&["--vm", "--naive"][..], &["--vm", "--no-borrow"][..], &["--vm"][..], &["--vm", "--reuse"][..], &["--vm", "--reuse", "--prove"][..]] {
+            for flags in [&["--vm", "--naive"][..], &["--vm", "--no-borrow"][..], &["--vm"][..], &["--vm", "--no-reuse"][..], &["--vm", "--reuse", "--prove"][..]] {
                 let mut args = vec!["run", p];
                 args.extend_from_slice(flags);
                 let (_, out, err) = trine(&args);
@@ -903,6 +1047,7 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("task_sys", "task-authority", false),
         ("task_dir", "task-authority", false),
         ("async_as_value", "async-as-value", false),
+        ("negative_mod_index", "index-out-of-bounds", false),
     ];
     let dir = std::env::temp_dir().join(format!("trine-fix-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1065,13 +1210,13 @@ fn resource_limits_stop_runaway_programs() {
         assert!(!ok && err.contains("time limit reached"), "{}: {}", engine, err);
         assert!(t.elapsed().as_secs_f64() < 8.0, "{} took {:?}", engine, t.elapsed());
     }
-    // memory limit: native only
+    // memory limit, on every engine (the interpreter and the VM count their allocations, #10)
     let hog = dir.join("hog.tr");
     std::fs::write(&hog, "fn main():\n  var xs = []\n  var i = 0\n  while i < 1000000000:\n    xs = push(xs, \"item number \" + str(i))\n    i = i + 1\n  print(len(xs))\n").unwrap();
-    let (ok, _, err) = trine(&["run", hog.to_str().unwrap(), "--native", "--max-mem=64M"]);
-    assert!(!ok && err.contains("memory limit reached"), "{}", err);
-    let (ok, _, err) = trine(&["run", hog.to_str().unwrap(), "--interp", "--max-mem=64M"]);
-    assert!(!ok && err.contains("enforced by native code"), "{}", err);
+    for engine in ["--native", "--interp", "--vm"] {
+        let (ok, _, err) = trine(&["run", hog.to_str().unwrap(), engine, "--max-mem=64M"]);
+        assert!(!ok && err.contains("runtime error: memory limit reached (--max-mem=67108864)"), "{}: {}", engine, err);
+    }
     // an executable built without step counting refuses --max-steps instead of ignoring it
     let exe = dir.join("p.exe");
     let (ok, _, _) = trine(&["build", ps, "-o", exe.to_str().unwrap()]);
@@ -1807,13 +1952,21 @@ fn m2_tools_and_io_work_everywhere() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// M5: every figure in the README is produced by `python3 tools/benchmarks.py`, which writes it
-/// between `<!-- n:KEY -->` and `<!-- /n -->`. Outside those (and code), no measurement may
-/// appear: a number followed by a unit (ms, s, ×, x, %, k), or a decimal, in prose or tables.
+/// M5: every figure in the README (and in the FAQ and the maturity page, which quote the same
+/// measurements) is produced by `python3 tools/benchmarks.py`, which writes it between
+/// `<!-- n:KEY -->` and `<!-- /n -->`. Outside those (and code), no measurement may appear: a
+/// number followed by a unit (ms, s, ×, x, %, k), or a decimal, in prose or tables.
 #[test]
 fn readme_figures_come_from_the_benchmark_command() {
-    let text = std::fs::read_to_string(root().join("README.md")).unwrap();
     let script = std::fs::read_to_string(root().join("tools/benchmarks.py")).unwrap();
+    for (page, at_least) in [("README.md", 8), ("docs/FAQ.md", 2), ("docs/MATURITY.md", 2)] {
+        assert!(script.contains(&format!("\"{}\"", page)), "tools/benchmarks.py doesn't write the figures in {}", page);
+        figures_are_generated(page, &script, at_least);
+    }
+}
+
+fn figures_are_generated(page: &str, script: &str, at_least: usize) {
+    let text = std::fs::read_to_string(root().join(page)).unwrap();
     // drop code blocks, inline code and the generated figures (checking each figure's key)
     let mut prose = String::new();
     let mut in_code = false;
@@ -1835,12 +1988,12 @@ fn readme_figures_come_from_the_benchmark_command() {
         plain.push_str(&rest[..i]);
         let after = &rest[i + 7..];
         let key = &after[..after.find(" -->").unwrap()];
-        assert!(script.contains(&format!("\"{}\": ", key)), "README asks for figure `{}`, which tools/benchmarks.py doesn't produce", key);
+        assert!(script.contains(&format!("\"{}\": ", key)), "{} asks for figure `{}`, which tools/benchmarks.py doesn't produce", page, key);
         keys += 1;
         rest = &after[after.find("<!-- /n -->").expect("unclosed figure") + 11..];
     }
     plain.push_str(rest);
-    assert!(keys >= 8, "the README's figures should be generated ({} found)", keys);
+    assert!(keys >= at_least, "{}'s figures should be generated ({} found)", page, keys);
     let mut out = String::new();
     let mut code = false;
     for c in plain.chars() {
@@ -1870,7 +2023,7 @@ fn readme_figures_come_from_the_benchmark_command() {
             // (a version number isn't a measurement: "Trine 1.0", "Version 2.0", "at 1.0")
             let before: String = cs[start.saturating_sub(8)..start].iter().collect();
             let version = before.ends_with("Trine ") || before.ends_with("ersion ") || before.ends_with(" at ");
-            assert!(!measured || version, "README.md has a figure not produced by tools/benchmarks.py: `{}`", shown);
+            assert!(!measured || version, "{} has a figure not produced by tools/benchmarks.py: `{}`", page, shown);
         }
         i += 1;
     }
@@ -2829,6 +2982,21 @@ fn readme_code_sample_prints_what_it_says() {
 /// - Linux: a granted directory swapped for a link mid-open can't leak what's outside it.
 #[test]
 fn known_security_gaps_stay_closed() {
+    // native code computed a list's size in bytes without checking for overflow: range(2**62)
+    // wrapped around to a tiny buffer and wrote past it (a heap overflow; found while fixing #10)
+    {
+        let dir = std::env::temp_dir().join(format!("trine-range-overflow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (k, n) in ["4611686018427387904", "9223372036854775807", "-9223372036854775807 - 1, 9223372036854775807"].iter().enumerate() {
+            let p = dir.join(format!("r{}.tr", k));
+            std::fs::write(&p, format!("fn main():\n  let xs = range({})\n  print(len(xs))\n", n)).unwrap();
+            for engine in ["--native", "--interp", "--vm"] {
+                let (ok, _, err) = trine(&["run", p.to_str().unwrap(), engine]);
+                assert!(!ok && err.contains("runtime error: out of memory"), "range({}) {}: {}", n, engine, err);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     let tmp = std::env::temp_dir().join(format!("trine-gaps-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();

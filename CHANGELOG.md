@@ -3,6 +3,59 @@
 
 ## Unreleased
 
+- **Docs for deciding about Trine:** an "In plain words" summary at the top of the README, a
+  FAQ for skeptics (docs/FAQ.md: why not Python, is it safe for untrusted code, who would use
+  it) and a maturity page (docs/MATURITY.md: what has been shown and how, what hasn't, and what
+  would justify relying on it). Their figures come from the benchmark measurements. An
+  at-a-glance image heads the plain summary, on GitHub and the website.
+- **Security: a heap overflow in native code is closed.** A list's size in bytes was computed
+  without an overflow check, so `range(2**62)` wrapped around to a tiny buffer and the runtime
+  wrote past it (a crash; on another platform, memory corruption). Sizes that can't be allocated
+  are now "out of memory" on every engine, and the string buffer checks its growth too. Found
+  while making running out of memory a clean error (#10).
+- **List patterns in `match` (#15):** `[] => ...`, `[x] => ...`, `[first, ..rest] => ...`,
+  `[..init, last] => ...`, `[a, .., z] => ...`, nested in other patterns as well
+  (`("len", [VList(xs)]) => ...`). A match of list patterns that covers every length needs no
+  catch-all; one nested in another pattern does. `trine fmt` keeps them as written.
+- **`pop(xs)` and `truncate(xs, n)` (#14):** remove from the end of a list in place when it is
+  unique, like `push` adds (a stack was O(n) per removal with a slice).
+- **`swap(c, i, v)` (#19):** takes an element out of a List or Map, leaving `v`, so the element
+  is unique and changes in place: the way to keep mutable state in a collection (RECORDS.md
+  "Keeping mutable state in a store").
+- **Checked Int arithmetic (#16):** `checked_add checked_sub checked_mul checked_div checked_rem
+  checked_neg` give `None` where the operator would stop the program.
+- **`--max-depth=N` (#17):** raises the 20,000-call recursion limit, identically on every engine
+  (`trine run`, `trine test`, built executables), with the stack reserved to match.
+- **Faster updates in the interpreter and the VM (#8).** `g[i][j] = v`, a list updated inside a
+  record (`st = bump(st, i)` with `St(xs, n) => ... ys[i] = v`), and values passed on in general
+  no longer copy what they update: the interpreter moves a local variable's value on its last use
+  (a small liveness analysis, `src/lastuse.rs`) and takes a row out of its container while it is
+  updated, and the VM uses the same ownership analysis as native code by default (`--no-reuse`
+  turns it off). The issue's examples went from 9 to 14 seconds down to under 0.1 on both engines.
+- **`--max-mem` on every engine (#10).** The interpreter and the VM count what a program allocates
+  and stop with the same `memory limit reached` error as native code (they used to refuse the
+  flag, and `--untrusted`'s 1G limit wasn't enforced on them). Running out of memory is an
+  `out of memory` error naming the file on every engine, not an abort; a limit hit outside the
+  program's code no longer shows the position `0:0`.
+- **`trine fix --apply` no longer breaks a tuple `var` (#9)**: when only some names in
+  `var (a, b)` are reassigned, the warning says how to split the binding and no "certain" fix
+  turns it into `let`.
+- **Stack traces through lambdas match (#12)**: the interpreter showed an extra frame for a call
+  through a lambda (a spawned task's included); a lambda's body is part of its function, as in
+  the VM and native code.
+- **Built executables take their arguments (#13)**: `./program a b` passes `a b` (only arguments
+  after `--` used to reach the program, and everything else was dropped silently); an unknown
+  option before them is an error.
+- **`parse_float` reads `inf`, `-inf` and `NaN` (#18)**, exactly as `str` prints them, so every
+  Float round-trips.
+- **Windows: names ending in a dot or a space are refused (#11)** on every engine; Win32 drops
+  them, so native code used to open `inside.txt` for `inside.txt.` and the others didn't.
+- **Int `/` and `%` now follow the spec (#7)**: floor division, and a remainder with the sign of
+  the divisor, as in Python. 1.0.0 used Euclidean division instead, which gives different
+  answers when the divisor is negative (`7 / -2` was `-3`, now `-4`; `7 % -2` was `1`, now `-1`);
+  results with a positive divisor are unchanged. Float `%` takes the sign of the divisor as well
+  (`7.0 % -2.0` is `-1.0`). The bounds-check verifier's model of `%` was corrected to match,
+  so an index computed with a negative divisor keeps its check.
 - **A Claude plugin.** `claude plugin marketplace add koongipaloongi/trine`, then
   `claude plugin install trine-lang@trine-lang`: one skill that teaches Claude the language card,
   the check-and-fix loop and the most common mistakes, with the spec and reference pages to open

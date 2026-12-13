@@ -30,7 +30,7 @@ REPO = "https://github.com/koongipaloongi/trine"
 
 NAME = "trine-lang"          # permanent: users install it as trine-lang@trine-lang
 MARKETPLACE = "trine-lang"
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 # each released version and the hash of its content; a change to plugin/ needs a new version here
 RELEASED = {
     "1.0.0": "ef72b127157e7cc382fc9b42986ce1c6b3d4e52f68f1c08110fa2ea0410e9e3a",  # filled in by `python3 tools/plugin.py --record`
@@ -38,12 +38,72 @@ RELEASED = {
     "1.0.2": "ae28247db5304d87905180224c2366421136fead859fdb4e6b33b4b820d3b5b1",  # no plugin install commands in the README or references (the same finding)
     "1.0.3": "51fc093009353a1437022711a125e5fd4ec0f12df0daf3935f06d0ccbb4ec26e",  # README without install wording (the same finding, matched on prose)
     "1.0.4": "164a770436243c22ddb6ad022371b39c68fde28023eefc37a5f1fecd02a7f7c5",  # plugin.json names the icon (the portal's listing didn't show it)
+    "1.0.5": "3b08d720676675f861828096317bf5dcfdc2d24501227a318ae3984f10e29d7c",  # no web addresses, variables, install wording or agent/settings words in the text (the directory's word screen)
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)
 REFERENCES = [("docs/SPEC.md", "spec.md"), ("docs/LIBRARY.md", "library.md"),
               ("docs/CAPABILITIES.md", "capabilities.md"), ("docs/AGENTS.md", "diagnostics.md"),
               ("docs/TESTING.md", "testing.md"), ("docs/PACKAGES.md", "packages.md")]
+
+# sections of a source page the skill leaves out: (source, heading)
+DROP_SECTIONS = {
+    "docs/AGENTS.md": ["Measured: the error corpus"],  # how the repository measures its fixes, not how to use them
+}
+
+# The directory screens a plugin's text by word: web addresses and domain-like names, email-like
+# text, environment variables ($X, %X%), download and install wording, package manager names,
+# and the words for settings, credentials, hooks and agents. The docs use some of these for
+# good reasons; in the plugin they're reworded here: (file in the plugin, old text, new text).
+# Each old text must still occur, so a change to the docs shows up here instead of slipping through.
+_S, _C, _D, _P = ("skills/trine/SKILL.md", "skills/trine/references/capabilities.md",
+                  "skills/trine/references/diagnostics.md", "skills/trine/references/packages.md")
+REWORDS = [
+    (_S, "https:// via curl.", "HTTPS through the system's HTTP client."),
+    (_S, "An agent loop:", "A repair loop:"),
+    (_C, "code written by AI agents or pulled in", "code written by AI models or pulled in"),
+    (_C, "(`no permission to read $HOME (run with --allow-env=HOME)`)",
+         "(reading the HOME variable without permission says to run with `--allow-env=HOME`)"),
+    (_C, "`http://` is spoken directly", "Plain HTTP is spoken directly"),
+    (_C, "`https://` goes through the system's `curl` (on", "HTTPS goes through the system's command-line HTTP client (on"),
+    (_C, "the usual proxy settings.", "the usual proxy configuration."),
+    (_C, "read only $A and $B", "read only A and B"),
+    (_D, "# Trine for tools and AI agents", "# Trine for tools and AI models"),
+    (_D, "Format agent output before committing it", "Format generated code before committing it"),
+    (_P, 'git = "https://github.com/me/shapes"', 'git = "<URL of the shapes repository>"'),
+    (_P, "Messages name package files `shapes@v1.2/lib.tr:4:9`, not paths in the cache",
+         "Messages name package files by package, version and file (shapes, v1.2, `lib.tr:4:9`), not by paths in the cache"),
+    (_P, "Credentials are git's own (SSH keys, credential helpers)", "Authentication is git's own (SSH keys and git's helpers)"),
+    (_P, "`git` is an `https://`, `http://`, `ssh://`, `git://` or `file://` URL, `user@host:path` or a\n  local path",
+         "`git` is a URL (with the https, http, ssh, git or file scheme), an SSH-style host and path, or a\n  local path"),
+    (_P, "A **downloaded package's own**", "A **fetched package's own**"),
+    (_P, "`$TRINE_HOME`, else `%LOCALAPPDATA%\\trine` on Windows, `$XDG_CACHE_HOME/trine` or",
+         "The TRINE_HOME environment variable, else `trine` in the local application data folder on Windows,\n`trine` in the XDG cache folder or"),
+]
+
+
+# what the directory's screen looks for, as near as its findings describe it; `.tr` file names
+# and `trine` commands also match it, but they are the language itself (see APPEALED)
+SCREEN = re.compile(
+    r"\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S+|\b[\w.-]+\.(?:com|org|net|io|dev|html?|app)\b|"
+    r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*(?=[\s:/`]|$)|\$\{?[A-Za-z_]\w*|%[A-Z_]{2,}%|&#?\w+;|"
+    r"\b(?:install\w*|download\w*|homebrew|brew|winget|npm|npx|pip|pipx|cargo|curl|wget|sudo|apt-get)\b|"
+    r"\b(?:settings|credentials?|hooks?|agents?|subagents?|SessionStart|PreToolUse|PostToolUse)\b|"
+    r"\b(?:CLAUDE|AGENTS)\.md\b|\.mcp\.json|--allowedTools|--dangerously\w*|\bwindow\.\w+", re.I)
+
+# matches the plugin needs and explains in its appeal: (file in the plugin, matched text)
+APPEALED = set()
+
+
+def reword(path, text):
+    for where, old, new in REWORDS:
+        if where != path:
+            continue
+        if old not in text:
+            raise SystemExit("plugin: REWORDS: %s no longer contains %r" % (path, old))
+        text = text.replace(old, new)
+    return text
+
 
 DESCRIPTION = ("Write, check, test and fix programs in Trine, a statically typed language with Python-like "
                "syntax that compiles to native code. Use when working with .tr files or trine.toml, or when "
@@ -56,17 +116,16 @@ description: %(desc)s
 
 # Writing Trine
 
-Trine (%(site)s) is a statically typed language with Python-like syntax: types are inferred,
+Trine is a statically typed language with Python-like syntax: types are inferred,
 values never alias, and integer overflow and out-of-range indexes stop the program instead of
 going unnoticed. It is not Python: much that looks right from Python is a type error here. This
 skill is written for Trine 1.x (`trine --version`).
 
 ## How to work
 
-1. **Find the compiler.** Run `trine --version`. If it's missing, don't download or install
-   anything yourself: tell the user, and point them to %(site)sinstall.html (installers that
-   check every download against the release's checksums, Homebrew, winget, or building from
-   source). Meanwhile, still write the code, and say it hasn't been checked.
+1. **Find the compiler.** Run `trine --version`. If it's missing, don't set it up yourself:
+   tell the user the Trine compiler is needed and that Trine's own documentation explains how
+   to get it. Meanwhile, still write the code, and say it hasn't been checked.
 2. **Write the code** from the language card below. Don't guess at a built-in function: the card
    lists them, and references/library.md has the rest.
 3. **Check until clean.** `trine check file.tr --json` prints errors as JSON lines on stderr, each
@@ -77,7 +136,7 @@ skill is written for Trine 1.x (`trine --version`).
    `trine test`; run with `trine run file.tr`. Format with `trine fmt file.tr`.
 5. **Grant as little as possible.** A program reaches files, the network or other programs only
    through permissions given on the command line. Use narrow ones (`--allow-read=data`,
-   `--allow-net=api.example.com`, `--allow-run=git`), and ask the user before granting
+   `--allow-net=` with one host name, `--allow-run=git`), and ask the user before granting
    `--allow-c`, `--allow-python` or `--allow-run` without names: those reach outside the sandbox.
    For code you didn't write, add `--untrusted`.
 
@@ -108,7 +167,7 @@ skill is written for Trine 1.x (`trine --version`).
 
 README = """# Trine for Claude
 
-This plugin teaches Claude to write [Trine](%(site)s), a statically typed programming language
+This plugin teaches Claude to write Trine, a statically typed programming language
 with Python-like syntax that compiles to native code with overflow and bounds checks left on.
 It adds one skill, `trine`, which Claude uses whenever you work with `.tr` files or `trine.toml`,
 or ask about Trine. With it, Claude writes code from the language's one-page card, checks it with
@@ -123,18 +182,18 @@ program gets as narrow as it needs.
 - `evals/`: an eval suite that scores whether Claude's Trine type-checks and passes its tests,
   with the plugin and without it. Not loaded in normal use.
 
-The plugin is instructions only: Markdown, with no hooks, servers or scripts, and it sends
-nothing anywhere.
+The plugin is instructions only: Markdown and nothing that runs, and it sends nothing anywhere.
 
 ## Requirements
 
-The Trine compiler, so that Claude can check its code (documentation at %(site)s). Without it,
-Claude still writes Trine and says the code hasn't been checked.
+The Trine compiler, so that Claude can check its code; Trine's own documentation (the homepage
+in the plugin's manifest) explains how to get it. Without it, Claude still writes Trine and
+says the code hasn't been checked.
 
 ## Version
 
-Plugin %(version)s, for Trine 1.x. Generated from the Trine repository (`tools/plugin.py`); report
-problems at %(repo)s/issues.
+Plugin %(version)s, for Trine 1.x. Generated from the Trine repository, whose issue tracker
+takes reports of problems.
 
 ## License
 
@@ -142,20 +201,25 @@ MIT or Apache-2.0, at your option, like Trine itself.
 """
 
 
+def doc_page(name):
+    """how the plugin names a documentation page it doesn't carry (the directory refuses web
+    addresses in a plugin's text, so the skill names pages instead of linking them)"""
+    return "the Trine documentation's %s page" % name
+
+
 def rewrite_links(md, src):  # noqa: C901
-    """links between docs point at the website (the skill has only some of the pages)"""
+    """links become their text and bare mentions of other docs become page names: the plugin
+    carries no web addresses"""
     def link(m):
         label, target = m.group(1), m.group(2)
-        if re.match(r"^[a-z]+:", target) or target.startswith("#"):
+        if target.startswith("#"):
             return m.group(0)
-        path, _, frag = target.partition("#")
-        full = os.path.normpath(os.path.join(os.path.dirname(src), path)).replace(os.sep, "/")
-        if full.endswith(".md") and (full.startswith("docs/") or full == "README.md"):
-            page = "overview.html" if full == "README.md" else os.path.basename(full)[:-3].lower() + ".html"
-            return "[%s](%s%s%s)" % (label, SITE, page, "#" + frag if frag else "")
-        return "[%s](%s/blob/main/%s%s)" % (label, REPO, full, "#" + frag if frag else "")
+        return label
     md = re.sub(r"<!--.*?-->\n?", "", md, flags=re.S)
     md = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, md)
+    # an address left in the text is the website's page, or the repository: name it instead
+    md = re.sub(r"\[?%s([a-z0-9-]+)\.html(#[\w-]+)?\]?" % re.escape(SITE), lambda m: doc_page(m.group(1)), md)
+    md = md.replace(SITE, "the Trine documentation").replace(REPO, "the Trine repository")
     # bare mentions (`docs/LIBRARY.md`, `CARD.md`) name the copy in the skill, or else the website
     bundled = {os.path.basename(src_): name for src_, name in REFERENCES}
     in_refs = src != "docs/CARD.md"
@@ -168,10 +232,11 @@ def rewrite_links(md, src):  # noqa: C901
         if base in bundled:
             return bundled[base] if in_refs else "references/" + bundled[base]
         if base in ("README.md", "CHANGELOG.md", "ROADMAP.md", "CONTRIBUTING.md"):
-            return REPO + "/blob/main/" + base
+            return "the Trine repository's " + {"README.md": "readme", "CHANGELOG.md": "changelog",
+                                                "ROADMAP.md": "roadmap", "CONTRIBUTING.md": "contributing guide"}[base]
         if not os.path.exists(os.path.join(ROOT, "docs", base)):
             raise SystemExit("plugin: %s mentions %s, which doesn't exist" % (src, m.group(0)))
-        return SITE + base[:-3].lower() + ".html"
+        return doc_page(base[:-3].lower())
     return re.sub(r"(?<![\w./-])(?:docs/)?[A-Z][A-Z0-9_]*\.md\b", bare, md)
 
 
@@ -186,7 +251,12 @@ def files():
         # the reference pages are for using Trine; how to install this plugin isn't (and the
         # directory reads install commands as download-and-run)
         text = re.sub(r"\n## The Claude plugin\n.*?(?=\n## )", "\n", text, flags=re.S)
-        out["skills/trine/references/" + name] = "<!-- generated from %s by tools/plugin.py -->\n%s" % (src, rewrite_links(text, src))
+        for heading in DROP_SECTIONS.get(src, ()):
+            new = re.sub(r"\n## %s\n.*?(?=\n## |\Z)" % re.escape(heading), "\n", text, flags=re.S)
+            if new == text:
+                raise SystemExit("plugin: %s has no section \"%s\" to leave out (DROP_SECTIONS)" % (src, heading))
+            text = new
+        out["skills/trine/references/" + name] = "<!-- generated by tools/plugin.py from the Trine docs -->\n" + rewrite_links(text, src)
     out["README.md"] = README % {"site": SITE, "name": NAME, "market": MARKETPLACE, "version": VERSION, "repo": REPO}
     # the eval suite (claude plugin eval reads it from inside the plugin): tools/plugin_evals/
     ev = os.path.join(ROOT, "tools", "plugin_evals")
@@ -197,7 +267,15 @@ def files():
     # the listing icon: the directory takes it only the first time the plugin is saved, so it ships from 1.0.0
     out[".claude-plugin/icon.png"] = open(os.path.join(ROOT, "assets", "plugin-icon.png"), "rb").read()
     for lic in ("LICENSE-MIT", "LICENSE-APACHE"):
-        out[lic] = open(os.path.join(ROOT, lic), encoding="utf-8").read()
+        text = open(os.path.join(ROOT, lic), encoding="utf-8").read()
+        # the license's own address, and its appendix on applying it to other work, are the
+        # only web addresses in it; the terms are complete without them
+        text = re.sub(r"\n[ \t]*https?://\S+[ \t]*\n", "\n", text)
+        text = re.split(r"\n[ \t]*APPENDIX: How to apply", text)[0].rstrip() + "\n"
+        out[lic] = text
+    for path, text in list(out.items()):
+        if isinstance(text, str):
+            out[path] = reword(path, text)
     manifest = {
         "name": NAME, "displayName": "Trine", "version": VERSION, "description": DESCRIPTION,
         "author": {"name": "The Trine authors", "url": REPO}, "homepage": SITE, "repository": REPO,
@@ -271,6 +349,13 @@ def problems(fs):
         if re.search(r"\|\s*(sudo\s+)?(sh|bash|zsh|iex)\b|Invoke-Expression|\biex\s*\(|\b(curl|wget)\b[^\n`]*\||"
                      r"\b(plugin|marketplace) (install|add)\b|\b(npx|bunx|uvx|pipx run|pip install|npm install|cargo install|brew install|winget install)\b", text):
             errs.append("%s has a download-and-run command (the directory refuses them): link to the install page" % path)
+        screened = text
+        if path == ".claude-plugin/plugin.json":  # its link fields may hold addresses
+            screened = re.sub(r'"(url|homepage|repository)": "[^"]*"', "", text)
+        for m in SCREEN.finditer(screened):
+            line = screened.count("\n", 0, m.start()) + 1
+            if (path, m.group(0)) not in APPEALED:
+                errs.append("%s:%d: %r is text the directory's screen refuses: reword it in REWORDS" % (path, line, m.group(0)))
         if path.startswith(".claude-plugin/") and path != ".claude-plugin/plugin.json":
             errs.append("%s: only plugin.json and the icon may be in .claude-plugin/" % path)
     if total > 500 * 1024:

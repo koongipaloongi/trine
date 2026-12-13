@@ -1,7 +1,7 @@
 {
   "name": "trine-lang",
   "displayName": "Trine",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Write, check, test and fix programs in Trine, a statically typed language with Python-like syntax that compiles to native code. Use when working with .tr files or trine.toml, or when the user mentions the Trine programming language.",
   "author": {
     "name": "The Trine authors",

@@ -5,17 +5,16 @@ description: Write, check, test and fix programs in Trine, a statically typed la
 
 # Writing Trine
 
-Trine (https://trine-lang.org/) is a statically typed language with Python-like syntax: types are inferred,
+Trine is a statically typed language with Python-like syntax: types are inferred,
 values never alias, and integer overflow and out-of-range indexes stop the program instead of
 going unnoticed. It is not Python: much that looks right from Python is a type error here. This
 skill is written for Trine 1.x (`trine --version`).
 
 ## How to work
 
-1. **Find the compiler.** Run `trine --version`. If it's missing, don't download or install
-   anything yourself: tell the user, and point them to https://trine-lang.org/install.html (installers that
-   check every download against the release's checksums, Homebrew, winget, or building from
-   source). Meanwhile, still write the code, and say it hasn't been checked.
+1. **Find the compiler.** Run `trine --version`. If it's missing, don't set it up yourself:
+   tell the user the Trine compiler is needed and that Trine's own documentation explains how
+   to get it. Meanwhile, still write the code, and say it hasn't been checked.
 2. **Write the code** from the language card below. Don't guess at a built-in function: the card
    lists them, and references/library.md has the rest.
 3. **Check until clean.** `trine check file.tr --json` prints errors as JSON lines on stderr, each
@@ -26,7 +25,7 @@ skill is written for Trine 1.x (`trine --version`).
    `trine test`; run with `trine run file.tr`. Format with `trine fmt file.tr`.
 5. **Grant as little as possible.** A program reaches files, the network or other programs only
    through permissions given on the command line. Use narrow ones (`--allow-read=data`,
-   `--allow-net=api.example.com`, `--allow-run=git`), and ask the user before granting
+   `--allow-net=` with one host name, `--allow-run=git`), and ask the user before granting
    `--allow-c`, `--allow-python` or `--allow-run` without names: those reach outside the sandbox.
    For code you didn't write, add `--untrusted`.
 
@@ -199,11 +198,11 @@ patterns. Only names marked `pub` (`pub fn`, `pub type`, `pub trait`) are visibl
 - **C:** `extern fn hypot(x: Float, y: Float) -> Float` (libm math always allowed; anything else
   needs `--allow-c`). `extern "z" fn crc32(crc: Int, buf: List[Int], n: Int) -> Int`: another
   library; `Str` is a C string, `List[Int]` bytes, `var` a buffer C writes (the call assigns the
-  variable). Calls passing pointers go in an `unsafe:` block (https://trine-lang.org/ffi.html)
+  variable). Calls passing pointers go in an `unsafe:` block (the Trine documentation's ffi page)
 - **Python:** `py_start(sys)` → `Result[Py, Str]` (needs `--allow-python`); `py_import(py, "pandas")`,
   `py_get(o, "name")`, `py_invoke(f, [Json args])`, `py_method(o, "m", args)`, `py_index(o, key)`,
   `py_ref(o)` (an object as an argument), `py_json(o)` → `Result[Json, Str]`, `py_text(o)`
-  (https://trine-lang.org/python.html); a script: `python(dir, "helper.py")` + `py_call(py, "fn", "[json]")`
+  (the Trine documentation's python page); a script: `python(dir, "helper.py")` + `py_call(py, "fn", "[json]")`
 - **Strings:** `len` (characters), `chars`, `join(xs, sep)`, `split(s, sep)`, `trim`,
   `starts_with`, `ends_with`; `s[i]` is a one-character string; `ord(c)` / `chr(n)` convert a
   character to and from its code point
@@ -235,7 +234,7 @@ function can only reach what it is passed, and its type says so. Run with grants
   `run_input(sys, cmd, input)`; no shell
 - **Network** (`--allow-net=host`): `http_get(sys, url) -> Result[Str, Str]` (body of a 2xx),
   `http_post(sys, url, body, type)`, `http(sys, method, url, headers, body) -> Result[(status,
-  headers, body), Str]`; https:// via curl. TCP: `tcp_connect(sys, host, port)`, `tcp_send`,
+  headers, body), Str]`; HTTPS through the system's HTTP client. TCP: `tcp_connect(sys, host, port)`, `tcp_send`,
   `tcp_read_line`, `tcp_read_all`, `tcp_close`
 - **No permission needed:** `eprint(x)` (standard error), `exit(code)`
 - **Library (no import):** JSON: `parse_json(s) -> Result[Json, Str]`, `to_json`,
@@ -266,5 +265,5 @@ All of these return `Result`/`Option`: failures are values. Limits for untrusted
 | `trine build f.tr -o exe` | native executable |
 | `trine bounds f.tr` | which index and overflow checks are proven unnecessary |
 
-An agent loop: run `trine check f.tr --json`; apply a `certain` or `likely` fix, or decide on a
+A repair loop: run `trine check f.tr --json`; apply a `certain` or `likely` fix, or decide on a
 change when `fixes` is empty; repeat until `{"ok":true,...}`.

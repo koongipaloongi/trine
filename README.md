@@ -64,6 +64,9 @@ no permission for 'private' (run with --allow-read=private or --allow-write=priv
 - **Mistakes show up before it runs.** Types are checked everywhere without you writing them.
   Leave out the `None` line above, and `trine check` stops with
   `match on Option is not exhaustive: missing None`.
+- **Functions can say what they promise.** Start one with `requires amount > 0`, or
+  `ensures result >= 0`, and every call is checked; a broken promise says whether the caller or the
+  function is at fault ([contracts](docs/CONTRACTS.md)).
 - **No surprises from shared data.** Every list, map and record is its own value: change a copy
   and the original stays as it was. Memory is managed for you, with no garbage collector pauses.
 - **AI assistants can write it well.** The whole language fits on

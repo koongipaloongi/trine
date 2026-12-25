@@ -78,6 +78,11 @@ class T(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 class Web(http.server.ThreadingHTTPServer):
+    # The default lets 5 connections wait to be accepted. A test opens 7 at once, and on a busy
+    # machine the extra ones were dropped and retried a second later, which looked like
+    # requests that didn't overlap.
+    request_queue_size = 64
+
     def server_bind(self):
         # HTTPServer.server_bind looks up its own name (socket.getfqdn), which can stall for many
         # seconds on machines with slow reverse DNS (macOS CI runners): skip it

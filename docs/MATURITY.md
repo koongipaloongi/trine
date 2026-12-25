@@ -1,6 +1,6 @@
 # How mature is Trine?
 
-As of December 2026 (Trine 1.0). Reviewed at every release (RELEASE.md).
+As of December 2026 (Trine 1.1). Reviewed at every release (RELEASE.md).
 
 Trine 1.0 is a complete language with a compatibility promise, but a young project: one
 author, no outside users yet, no independent audit. This page separates what has been shown,
@@ -28,7 +28,7 @@ people ask first are on FAQ.md; the security model in detail is on SECURITY.md.
 | **More than one maintainer** | if the author stops, the project stops; no organization stands behind it |
 | **Speed on real programs** | the benchmark set is small, chosen by the author and timed on one machine; your program may land anywhere in the measured spread (<!-- n:range_rust -->0.35× to 2.24×<!-- /n --> of Rust's time) |
 | **An ecosystem** | a standard library and a package system exist, but few packages; the Python bridge fills gaps at the cost of Python's speed and safety |
-| **A proof for native code** | the generated C's safety rests on testing (fuzzing, sanitizers), not on a verified compiler |
+| **A proof for native code** | the generated C's safety rests on testing (fuzzing, sanitizers), not on a verified compiler; [Rattle](https://github.com/anthropics/rattle), a research preview, shows what closing this fully takes |
 
 ## Two further limits, by design
 

@@ -175,6 +175,20 @@ it starts unless Trine code mode measurably beats JavaScript code mode.
 | C7 adapters: Pydantic AI, Mastra, TanStack AI, MCP SDKs | [ ] |
 | C8 launch, with the independent security review | [ ] |
 
+## After 1.1: contracts (proposed 2026-12-25)
+
+Optional `requires` and `ensures` conditions on a function: what it needs from its caller and
+what it promises back. They are checked at run time, with no proofs to write; the verifier
+removes the checks it can prove, as it does for bounds. They supply what BET2.md says inference
+can't know ("non-empty", "rectangular"), and tell a reviewer what a function promises without
+reading its body. Full formal verification (as in Anthropic's Rattle) is not the goal.
+
+| step | done when | status |
+|---|---|---|
+| K1 run-time contracts | conditions can't have effects; a broken one is a runtime error saying whether the caller (`requires`) or the function (`ensures`) is at fault, the same on every engine; programs that use the two words as names keep working; conformance and the fuzzer cover them; SPEC.md says how they affect a definition's hash | [ ] |
+| K2 proved contracts | `requires` facts feed the bounds verifier, proved checks are removed, and `trine check` reports a call that is certain to break one; every proof passes the Z3 cross-check. Limits: the prover knows linear integer facts, so other conditions stay run-time checks. Starts only if K1 gets used | [ ] |
+| K3 contracts from tool schemas | limits in a JSON Schema (a minimum, a length) become contracts on the tool's function. Part of C3, so only if code mode goes ahead | [ ] |
+
 ---
 
 ## Cross-cutting: security and performance (always on)
@@ -298,3 +312,5 @@ These run alongside every phase. Each step on the main track must leave them no 
 | 2026-12-06 | docs: plain words, FAQ, maturity | The plain-language explainer, the skeptics' FAQ and the stakeholder brief, moved into the repository: "In plain words" at the top of the README; `docs/FAQ.md`; `docs/MATURITY.md` (shown and how / not shown yet / two limits by design / what would justify relying on it; the brief's recommendation left out, the project speaks for itself). Both pages are on the site ("The project") and take their speed figures from `tools/benchmarks.py --write` like the README; the figures test covers all three pages; RELEASE.md item 17 reviews them each release |
 | 2026-12-06 | docs: the at-a-glance image | The author's three-panel image (the old choice, the compiler, the result) heads the README's "In plain words"; its claims were checked against the docs first ("≈ C/Rust speed", "No memory corruption", "Checks every index", "1.0 · young project"). `assets/trine-at-a-glance.jpg`, re-encoded without its EXIF data. `tools/site.py` shows an image on a line of its own (`![alt](path)`) and copies it next to the pages; dead image paths are reported like dead links |
 | 2026-12-06 | plan: code mode | Evaluated areas to own next (Python plus speed: Mojo 1.0, now open source and backed by Qualcomm; Python extensions: Rust's, a quarter to a third of new native PyPI code; agent sandboxes: a crowded hosting market) and chose **code mode**, where agents write programs that call tools and the language is still improvised (JavaScript isolates, Pydantic's Monty). Written up as `docs/CODEMODE.md` with steps C1–C8 and a new roadmap section; C1, a benchmark of plain tool calls vs JavaScript vs Trine code mode, decides whether the rest goes ahead. Measured for the C4 target: `trine run --vm` of a small program, process start included, takes about 4 ms |
+| 2026-12-25 | 1.1.0 prepared | Version raised to 1.1.0 (a minor release: list patterns, `pop`/`truncate`, `swap`, checked arithmetic and `--max-depth` are additions; the native heap overflow and stress-test bugs #7–#13, #18 are fixed). CHANGELOG's unreleased notes became the 1.1.0 section, with the security fix and the floor-division change first; MATURITY.md and FAQ.md re-dated; HANDOFF.md lists what is left before publishing. `plugin/` is unchanged |
+| 2026-12-25 | CI: the test server's connection queue | `parallel_fetcher_is_deterministic_and_concurrent` failed once on macOS arm64: five overlapping 300 ms requests added 1.44 s. Trine wasn't at fault: Python's HTTP server lets 5 connections wait, the test opens 7 at once, and a dropped attempt is retried after a second. Reproduced on Linux by stopping the server for 50 ms while they connect (1.3 s in 5 of 6 runs; 0.36 s with a queue of 64). `tools/test_server.py` now asks for 64; the test's limit is unchanged |

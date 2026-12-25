@@ -1,7 +1,7 @@
 # Questions a skeptic would ask
 
 Straight answers to the questions people ask before taking Trine seriously, including the
-unflattering ones. Written in December 2026, for Trine 1.1; the speed figures below are
+unflattering ones. Written in December 2026, for Trine 1.2; the speed figures below are
 regenerated from the measurements (BENCHMARKS.md, measured <!-- n:bench_date -->2026-11-30<!-- /n -->)
 every time they are re-run. How mature the project is, claim by claim, is on MATURITY.md.
 

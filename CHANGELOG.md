@@ -9,6 +9,8 @@
   effects. `trine doc` and the editor show them, they are part of a definition's hash, and
   `trine lint` warns when one makes the function copy a list it would have updated in place.
   Programs that use `requires`, `ensures` or `result` as names work as before.
+  New: [examples/contracts.tr](examples/contracts.tr), a stop on the tour, and highlighting on the
+  website and in the playground.
 
 ## 1.1.0 (2026-12-25)
 

@@ -1,0 +1,11 @@
+fn split_bill(total: Int, people: Int) -> List[Int]:
+  requires people > 0, "someone has to pay"
+  ensures sum(result, 0) == total
+  let share = total / people
+  let extra = total % people
+  let each = [share for _ in range(people)]
+  each[:people - extra] + [share + 1 for _ in range(extra)]
+
+fn main():
+  print(split_bill(100, 4))
+  print(split_bill(100, 3))

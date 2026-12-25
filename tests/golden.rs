@@ -1592,6 +1592,11 @@ fn docs_site_builds_without_dead_links() {
     let theme = std::fs::read_to_string(root().join("tools/site_theme.py")).unwrap();
     let playground = std::fs::read_to_string(root().join("playground/index.html")).unwrap();
     assert_eq!(words(&theme, "KEYWORDS = set(", ".split()"), words(&playground, "const KEYWORDS = new Set(", ".split("), "playground and site keywords differ");
+    // `requires` and `ensures` are colored where they start a contract, by the same rule in both
+    let contracts = std::fs::read_to_string(out.join("contracts.html")).unwrap();
+    assert!(contracts.contains("<span class=\"k\">requires</span> amount"), "contracts aren't highlighted");
+    let rule = |text: &str, start: &str, end: &str| { let at = text.find(start).unwrap() + start.len(); text[at..at + text[at..].find(end).unwrap()].to_string() };
+    assert_eq!(rule(&theme, "CONTRACT = re.compile(r'", "')\n"), rule(&playground, "const CONTRACT = /", "/;\n").as_str(), "playground and site color contracts differently");
     for f in ["fonts/inter.woff2", "fonts/jetbrains-mono.woff2", "fonts/LICENSE-Inter.txt", "favicon.svg"] {
         assert!(out.join(f).exists(), "the site has no {}", f);
     }

@@ -1,6 +1,6 @@
 # A first hour with Trine
 
-Sixteen short programs covering what people write in their first hour with a new language. Every
+Seventeen short programs covering what people write in their first hour with a new language. Every
 program here is in [`docs/tour/`](tour/) and is checked by the test suite: it must produce exactly
 the output shown, on the interpreter, the ownership VM and native code.
 
@@ -506,6 +506,30 @@ fn main():
 Khoor, Zruog!
 Hello, World!
 7 vowels
+```
+
+## 17. Saying what a function promises
+
+`requires` says what a function needs from its caller, and `ensures` what it gives back (`result` is the value returned). Both are checked on every call: `split_bill(100, 0)` would stop with ``the caller of `split_bill` broke its contract: requires people > 0: someone has to pay``. They are optional ([CONTRACTS.md](CONTRACTS.md)).
+
+<!-- tour: 17_contracts.tr -->
+```trine
+fn split_bill(total: Int, people: Int) -> List[Int]:
+  requires people > 0, "someone has to pay"
+  ensures sum(result, 0) == total
+  let share = total / people
+  let extra = total % people
+  let each = [share for _ in range(people)]
+  each[:people - extra] + [share + 1 for _ in range(extra)]
+
+fn main():
+  print(split_bill(100, 4))
+  print(split_bill(100, 3))
+```
+
+```output
+[25, 25, 25, 25]
+[33, 33, 34]
 ```
 
 ## Coming from Python

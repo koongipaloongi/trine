@@ -922,6 +922,49 @@ impl Gen {
         }
     }
 
+    /// About one function in four gets contracts, true and false ones (K1). They are drawn from a
+    /// copy of the generator's randomness, so the rest of the program is the same with and without.
+    fn contracts(&mut self, params: &[Ty], ret: Ty, ps: &mut [String]) -> Vec<String> {
+        let mut rng = Rng::new(self.rng.0 ^ 0x5bd1_e995);
+        if !rng.chance(25) {
+            return vec![];
+        }
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        match ret {
+            Ty::Int => after.extend([format!("result != {}", rng.range(-3, 3)), "result == result".into()]),
+            Ty::List => after.extend([format!("len(result) != {}", rng.range(0, 5)), "len(result) >= 0".into()]),
+            Ty::Opt => after.extend(["result != None".to_string(), format!("result != Some({})", rng.range(-3, 3))]),
+            _ => after.extend([format!("result != Err({})", rng.range(-3, 3)), "result == result".into()]),
+        }
+        for (t, p) in params.iter().zip(ps.iter_mut()) {
+            let v = p.split(':').next().unwrap().to_string();
+            match t {
+                Ty::Int => {
+                    before.extend([format!("{} != {}", v, rng.range(-3, 9)), format!("{} < 1000 or {} > 5", v, v)]);
+                    if ret == Ty::Int {
+                        after.push(format!("result != {}, f\"{{result}} from {{{}}}\"", v, v));
+                    }
+                }
+                Ty::List => {
+                    *p = format!("{}: List[Int]", v);
+                    before.extend([format!("len({}) != {}", v, rng.range(0, 6)), format!("len({}) >= 0", v)]);
+                    if ret == Ty::List {
+                        after.extend([format!("len(result) != len({}) + 1", v), format!("result == {} or len({}) >= 0", v, v)]);
+                    }
+                }
+                _ => before.push(format!("{} != Some({})", v, rng.range(-3, 3))),
+            }
+        }
+        let mut out = Vec::new();
+        if !before.is_empty() && rng.chance(60) {
+            out.push(format!("requires {}", before[rng.below(before.len() as u64) as usize]));
+        }
+        for _ in 0..1 + rng.below(2) {
+            out.push(format!("ensures {}", after[rng.below(after.len() as u64) as usize]));
+        }
+        out
+    }
+
     fn function(&mut self, idx: usize) {
         let n = self.rng.below(3) as usize;
         let params: Vec<Ty> = (0..n).map(|_| [Ty::Int, Ty::Int, Ty::Int, Ty::List, Ty::List, Ty::Opt][self.rng.below(6) as usize]).collect();
@@ -937,9 +980,13 @@ impl Gen {
             ps.push(if *t == Ty::Opt { format!("{}: Option[Int]", v) } else { v.clone() });
             self.bind(&v, *t, false);
         }
+        let contracts = self.contracts(&params, ret, &mut ps);
         self.cost = 0;
         self.loop_mult = 1;
         self.line(0, &format!("fn {}({}):", name, ps.join(", ")));
+        for c in contracts {
+            self.line(1, &c);
+        }
         let k = 1 + self.rng.below(4) as usize;
         for _ in 0..k {
             self.stmt(1, 0);
@@ -1075,7 +1122,7 @@ fn parse_check(src: &str) -> Result<ast::Program, String> {
 /// The program the engines run (records lowered) and its type-check result.
 fn parse_check2(src: &str) -> Result<(ast::Program, types::Checked), String> {
     let toks = lexer::lex(src).map_err(|e| e.render("case.tr", src))?;
-    let prog = parser::parse(toks).map_err(|e| e.render("case.tr", src))?;
+    let prog = parser::parse(toks, src).map_err(|e| e.render("case.tr", src))?;
     let c = types::check(&prog).map_err(|e| e.render("case.tr", src))?;
     if !c.info.needs_lowering() {
         return Ok((prog, c));
@@ -1166,9 +1213,10 @@ pub fn program_case(src: &str) -> Verdict {
         }
     }
     // metamorphic: renaming variables and functions keeps every hash
-    let renamed = rename_idents(src);
-    if let Ok(p2) = parse_check(&renamed) {
-        let (h1, h2) = (hash::hash_program(&prog), hash::hash_program(&p2));
+    // (of the source, as `trine hash` does: a lowered contract's error message shows names)
+    let source = |src: &str| lexer::lex(src).ok().and_then(|t| parser::parse(t, src).ok());
+    if let (Some(p1), Some(p2)) = (source(src), source(&rename_idents(src))) {
+        let (h1, h2) = (hash::hash_program(&p1), hash::hash_program(&p2));
         let a: Vec<&String> = h1.iter().map(|d| &d.hash).collect();
         let b: Vec<&String> = h2.iter().map(|d| &d.hash).collect();
         if a != b {

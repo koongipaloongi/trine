@@ -199,6 +199,31 @@ fn ownership_vm_matches_golden_output_under_every_strategy() {
     }
 }
 
+/// Checking a contract counts no references a check written by hand wouldn't: `result` and the
+/// parameters are read where they are, not through references of their own.
+#[test]
+fn contracts_add_no_reference_counting() {
+    let dir = std::env::temp_dir().join(format!("trine-contract-rc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    let main = "\nfn main():\n  let a = A(\"x\", [1, 2])\n  print(g(a, 1))\n  print(a)\n";
+    let program = |body: &str| format!("type A = A(owner: Str, xs: List[Int])\n\nfn g(a: A, n: Int) -> A:\n{}{}", body, main);
+    let dups = |body: &str| -> (String, String) {
+        std::fs::write(&f, program(body)).unwrap();
+        let (ok, out, err) = trine(&["rc", f.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        let row: Vec<&str> = out.lines().find(|l| l.starts_with("perceus+reuse")).unwrap().split_whitespace().collect();
+        (row[1].to_string(), out)
+    };
+    let new = "A(a.owner + \"!\", [n])\n";
+    for (what, cond) in [("the result", "len(result.xs) > 0"), ("a parameter", "result.owner != a.owner")] {
+        let (with, out) = dups(&format!("  ensures {}\n  {}", cond, new));
+        let (by_hand, _) = dups(&format!("  let r = {}  if not ({}): print(\"broken\")\n  r\n", new, cond.replace("result", "r")));
+        assert_eq!(with, by_hand, "{}\n{}", what, out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Bet 1 regression guard: Perceus + borrow inference removes >= 90% of refcount *overhead*
 /// (rc ops that are not the final free of an object) on every golden program.
 #[test]
@@ -1592,6 +1617,11 @@ fn docs_site_builds_without_dead_links() {
     let theme = std::fs::read_to_string(root().join("tools/site_theme.py")).unwrap();
     let playground = std::fs::read_to_string(root().join("playground/index.html")).unwrap();
     assert_eq!(words(&theme, "KEYWORDS = set(", ".split()"), words(&playground, "const KEYWORDS = new Set(", ".split("), "playground and site keywords differ");
+    // `requires` and `ensures` are colored where they start a contract, by the same rule in both
+    let contracts = std::fs::read_to_string(out.join("contracts.html")).unwrap();
+    assert!(contracts.contains("<span class=\"k\">requires</span> amount"), "contracts aren't highlighted");
+    let rule = |text: &str, start: &str, end: &str| { let at = text.find(start).unwrap() + start.len(); text[at..at + text[at..].find(end).unwrap()].to_string() };
+    assert_eq!(rule(&theme, "CONTRACT = re.compile(r'", "')\n"), rule(&playground, "const CONTRACT = /", "/;\n").as_str(), "playground and site color contracts differently");
     for f in ["fonts/inter.woff2", "fonts/jetbrains-mono.woff2", "fonts/LICENSE-Inter.txt", "favicon.svg"] {
         assert!(out.join(f).exists(), "the site has no {}", f);
     }
@@ -3199,4 +3229,371 @@ fn known_security_gaps_stay_closed() {
         let _ = flipper.wait();
     }
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+// ---------------------------------------------------------------- contracts (K1, docs/CONTRACTS.md)
+
+/// `src` written to its own file, then `trine ARGS... FILE` with `args[0]` the command
+fn on_source(tag: &str, src: &str, args: &[&str]) -> (bool, String, String) {
+    let dir = std::env::temp_dir().join(format!("trine-contract-{}-{}", tag, std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("c.tr");
+    std::fs::write(&f, src).unwrap();
+    let mut a = vec![args[0], f.to_str().unwrap()];
+    a.extend(&args[1..]);
+    let r = trine(&a);
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+#[test]
+fn contracts_parse_only_where_they_can() {
+    let accepted = [
+        "  requires x > 0\n  x\n",
+        "  requires (x > 0)\n  x\n",
+        "  requires (x > 0) and x < 9\n  x\n",
+        "  requires -x < 0\n  x\n",
+        "  requires [1, 2] != [x]\n  x\n",
+        "  requires not b\n  x\n",
+        "  requires x > 0, \"x must be positive\"\n  x\n",
+        "  requires x > 0, f\"x is {x}\"\n  ensures result > 0, f\"got {result}\"\n  requires x < 100\n  x\n",
+        "  requires (x > 0 and  # a comment\n    x < 9)\n  x\n",
+        "  # a comment first\n  ensures result == x\n\n  let y = x\n  y\n",
+    ];
+    for body in accepted {
+        let src = format!("fn f(x: Int, b: Bool) -> Int:\n{}\nfn main():\n  print(f(1, false))\n", body);
+        let (ok, _, err) = on_source("accept", &src, &["check"]);
+        assert!(ok, "{}\n{}", src, err);
+    }
+    // parameters taken apart, methods and async functions
+    let more = "trait Size:\n  fn size(self) -> Int\n\ntype Box = Box(n: Int)\n\nimpl Size for Box:\n  fn size(self) -> Int:\n    ensures result >= 0\n    self.n\n\nfn add((a, b): (Int, Int)) -> Int:\n  requires a > 0\n  a + b\n\nasync fn later(n: Int) -> Int:\n  requires n > 0\n  n\n\nfn main():\n  print(add((1, 2)), size(Box(3)), await later(1))\n";
+    let (ok, _, err) = on_source("more", more, &["check"]);
+    assert!(ok, "{}", err);
+
+    let main = "\nfn main():\n  print(1)\n";
+    let rejected = [
+        ("fn f(x: Int) -> Int:\n  let y = x\n  requires x > 0\n  y\n", "move this `requires` to the top"),
+        ("fn f(x: Int) -> Int:\n  if x > 0:\n    ensures result > 0\n    x\n  else: 0\n", "move this `ensures` to the top"),
+        ("fn f(x: Int) -> Int:\n  requires x > 0\n", "`f` has a contract but no body"),
+        ("fn f(x: Int) -> Int: requires x > 0\n", "on a line of its own"),
+        ("fn g(n: Int) yields Int:\n  requires n > 0\n  yield n\n", "a generator can't have a contract"),
+        ("test \"t\":\n  requires 1 > 0\n  assert(true)\n", "a test can't have a contract"),
+        ("fn f(result: Int) -> Int:\n  ensures result > 0\n  result\n", "can't have a parameter named `result`"),
+        ("fn f((a, result): (Int, Int)) -> Int:\n  ensures result > 0\n  a\n", "can't have a parameter named `result`"),
+        ("fn f(x: Int) -> Int:\n  requires match x:\n    _ => true\n  x\n", "must fit on one line"),
+    ];
+    for (src, want) in rejected {
+        let (ok, _, err) = on_source("reject", &format!("{}{}", src, main), &["check"]);
+        assert!(!ok && err.contains(want), "{}\nwanted {:?}, got:\n{}", src, want, err);
+    }
+    let (ok, _, err) = on_source("main", "fn main():\n  requires 1 > 0\n  print(1)\n", &["check"]);
+    assert!(!ok && err.contains("`main` can't have a contract"), "{}", err);
+}
+
+/// `requires`, `ensures` and `result` are still names wherever they were before (1.1.0's output)
+#[test]
+fn contract_words_stay_ordinary_names() {
+    let programs = [
+        ("fn requires(b: Bool) -> Int:\n  if b: 1 else: 0\n\nfn f(x: Int) -> Int:\n  requires (x > 0)\n\nfn main():\n  print(f(3))\n", "1\n"),
+        ("fn f(requires: Int) -> Int:\n  requires - 1\n\nfn main():\n  print(f(3))\n", "2\n"),
+        ("fn f(ensures: List[Int]) -> Int:\n  ensures [0]\n\nfn main():\n  print(f([7]))\n", "7\n"),
+        ("fn f(x: Int) -> Int:\n  let result = x + 1\n  result\n\nfn main():\n  let requires = 5\n  print(f(3), requires)\n", "4 5\n"),
+        ("fn f(xs: List[Int]) -> Int:\n  var ensures = 0\n  for requires in xs:\n    ensures += requires\n  ensures\n\nfn main():\n  print(f([1, 2]))\n", "3\n"),
+        ("fn f(x: Int) -> Int:\n  match x:\n    0 => 0\n    requires =>\n      requires - 1\n\nfn main():\n  print(f(3))\n", "2\n"),
+    ];
+    for (src, want) in programs {
+        for edition in ["0.9", "1.0"] {
+            let (ok, out, err) = on_source("names", src, &["run", "--interp", "--edition", edition]);
+            assert!(ok && out == want, "{}\n{}{}", src, out, err);
+        }
+    }
+}
+
+#[test]
+fn formatter_spaces_contracts_like_keywords() {
+    let src = "fn f(a: Bool, b: Int) -> Int:\n  requires   (a or b>0) , \"no\"\n  requires [b]!=[]\n  ensures -result<9\n  b\n";
+    let (ok, out, err) = on_source("fmt", src, &["fmt", "--stdout"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "fn f(a: Bool, b: Int) -> Int:\n  requires (a or b > 0), \"no\"\n  requires [b] != []\n  ensures -result < 9\n  b\n");
+    // a function of the program's own keeps the layout of a call
+    let own = "fn requires(b: Bool) -> Int:\n  1\n\nfn f(x: Int) -> Int:\n  requires (x > 0)\n";
+    let (ok, out, err) = on_source("fmtown", own, &["fmt", "--stdout"]);
+    assert!(ok && out.contains("  requires(x > 0)\n"), "{}{}", out, err);
+}
+
+#[test]
+fn contracts_are_typed() {
+    let cases = [
+        ("  requires x\n  x\n", "a contract's condition: expected Bool, found Int"),
+        ("  requires x > 0, x\n  x\n", "a contract's message: expected Str, found Int"),
+        ("  ensures result\n  x\n", "a contract's condition: expected Bool, found Int"),
+        ("  ensures len(result) > 0\n  x\n", "Int"),
+        ("  requires result > 0\n  x\n", "unknown name `result`"),
+        ("  requires y > 0\n  let y = x\n  y\n", "unknown name `y`"),
+        ("  requires Some(x)? > 0\n  x\n", "`?` has nothing to return from in a contract"),
+    ];
+    for (body, want) in cases {
+        let src = format!("fn f(x: Int) -> Int:\n{}\nfn main():\n  print(f(1))\n", body);
+        let (ok, _, err) = on_source("typed", &src, &["check"]);
+        assert!(!ok && err.contains(want), "{}\nwanted {:?}, got:\n{}", src, want, err);
+    }
+    // the result's type comes from the function, declared or not, and a record's fields are known
+    let good = "type P = P(x: Int, y: Int)\n\nfn mk(x: Int) -> P:\n  ensures result.x == x\n  P(x, 0)\n\nfn inferred(x):\n  ensures result > x\n  x + 1\n\nfn main():\n  print(mk(1).x, inferred(1))\n";
+    let (ok, _, err) = on_source("typedok", good, &["check"]);
+    assert!(ok, "{}", err);
+}
+
+#[test]
+fn contracts_have_no_effects() {
+    let rest = "\nfn main(sys):\n  print(1)\n";
+    let refused = [
+        ("fn f(x: Int) -> Int:\n  requires print(x) == ()\n  x\n", "a contract can't print"),
+        ("fn log(x: Int):\n  print(x)\n\nfn is_ok(x: Int) -> Bool:\n  log(x)\n  true\n\nfn f(x: Int) -> Int:\n  requires is_ok(x)\n  x\n", "`is_ok` prints, so it can't be used in a contract (`is_ok` calls `log`, which calls `print`)"),
+        ("trait Good:\n  fn good(self) -> Bool\n\nimpl Good for Int:\n  fn good(self) -> Bool: true\n\nimpl Good for Str:\n  fn good(self) -> Bool:\n    print(self)\n    true\n\nfn f(x: Int) -> Int:\n  requires good(x)\n  x\n", "`good` prints, so it can't be used in a contract"),
+        ("fn why(x: Int) -> Str:\n  eprint(\"no\")\n  \"why\"\n\nfn f(x: Int) -> Int:\n  requires x > 0, why(x)\n  x\n", "`why` prints"),
+        ("fn stop(x: Int) -> Bool:\n  exit(3)\n  true\n\nfn f(x: Int) -> Int:\n  ensures stop(result)\n  x\n", "`stop` exits the program"),
+        ("async fn later(x: Int) -> Bool:\n  true\n\nfn f(x: Int) -> Int:\n  requires await later(x)\n  x\n", "a contract can't"),
+        ("extern fn getpid() -> Int\n\nfn f(x: Int) -> Int:\n  requires getpid() > 0\n  x\n", "`getpid` is a C function"),
+        ("fn f(x: Int, ok: (Int) -> Bool) -> Int:\n  requires ok(x)\n  x\n", "a contract can't use `ok`, which holds a function"),
+        ("type Rule = Rule(ok: (Int) -> Bool)\n\nfn f(r: Rule) -> Int:\n  requires r == r\n  1\n", "a contract can't use `r`, which holds a function"),
+        ("fn f(d: Dir) -> Int:\n  requires list_dir(d) == list_dir(d)\n  1\n", "a contract can't use `d`, which holds"),
+        ("fn f((d, n): (Dir, Int)) -> Int:\n  requires list_dir(d) == list_dir(d)\n  n\n", "a contract can't use `d`, which holds"),
+        ("fn f(x: Int) -> (Int) -> Int:\n  ensures result(1) > 0\n  fn(y) => x + y\n", "a contract can't use `result`, which holds a function"),
+    ];
+    for (src, want) in refused {
+        let (ok, _, err) = on_source("effect", &format!("{}{}", src, rest), &["check"]);
+        assert!(!ok && err.contains(want), "{}\nwanted {:?}, got:\n{}", src, want, err);
+    }
+    let (_, out, err) = on_source("effectjson", &format!("{}{}", refused[1].0, rest), &["check", "--json"]);
+    assert!(format!("{}{}", out, err).contains("contract-effect"), "{}{}", out, err);
+    let (_, out, err) = on_source("placejson", "fn f(x: Int) -> Int:\n  print(x)\n  requires x > 0\n  x\n", &["check", "--json"]);
+    assert!(format!("{}{}", out, err).contains("contract-place"), "{}{}", out, err);
+
+    let accepted = "extern fn hypot(x: Float, y: Float) -> Float\n\ntrait Good:\n  fn good(self) -> Bool\n\nimpl Good for Int:\n  fn good(self) -> Bool: self > 0\n\nfn every(xs: List[Int], ok: (Int) -> Bool) -> Bool:\n  for x in xs:\n    if not ok(x): return false\n  true\n\nfn even(n: Int) -> Bool:\n  if n == 0: true else: not even(n - 1)\n\nfn f(xs: List[Int], print: Int) -> Int:\n  requires every(xs, fn(x) => x > 0)\n  requires even(len(xs)), \"odd\"\n  requires good(print) and hypot(3.0, 4.0) == 5.0\n  ensures result == len(xs)\n  len(xs)\n\nfn main():\n  let n = f([1, 2], 1)\n";
+    let (ok, _, err) = on_source("pure", accepted, &["check"]);
+    assert!(ok, "{}", err);
+}
+
+const ENGINES: [&[&str]; 4] = [&["--interp"], &["--vm"], &["--native", "--debug"], &["--native"]];
+
+/// `src` run on each engine: every one must fail with `message` as its whole first line (after the
+/// position), after printing `out`; call stacks are the same, and left out of release native code
+fn fails_everywhere(tag: &str, src: &str, out: &str, at: &str, message: &str, stack: &[&str]) {
+    for engine in ENGINES {
+        let mut args = vec!["run"];
+        args.extend(engine);
+        let (ok, stdout, err) = on_source(tag, src, &args);
+        let first = err.lines().next().unwrap_or("");
+        assert!(!ok && first.ends_with(&format!("c.tr:{}: runtime error: {}", at, message)), "{:?}\n{}\nwanted {} {:?}, got:\n{}{}", engine, src, at, message, stdout, err);
+        assert_eq!(stdout, out, "{:?}\n{}", engine, src);
+        for s in stack {
+            assert_eq!(err.contains(s), engine != ["--native"], "{:?}: {:?} in\n{}", engine, s, err);
+        }
+    }
+}
+
+fn prints_everywhere(tag: &str, src: &str, out: &str) {
+    for engine in ENGINES {
+        let mut args = vec!["run"];
+        args.extend(engine);
+        let (ok, stdout, err) = on_source(tag, src, &args);
+        assert!(ok && stdout == out, "{:?}\n{}\n{}{}", engine, src, stdout, err);
+    }
+}
+
+#[test]
+fn requires_is_checked_everywhere() {
+    let withdraw = |call: &str| format!("fn withdraw(balance: Int, amount: Int) -> Int:\n  requires amount > 0, f\"{{amount}} is not positive\"\n  requires amount<=balance   # enough money\n  print(\"in\")\n  balance - amount\n\nfn main():\n  print(withdraw(10, 3))\n  print({})\n", call);
+    let caller = ["  in `withdraw`", "  called from `main` at "];
+    fails_everywhere("req1", &withdraw("withdraw(5, -1)"), "in\n7\n", "2:12", "the caller of `withdraw` broke its contract: requires amount > 0: -1 is not positive", &caller);
+    fails_everywhere("req2", &withdraw("withdraw(5, 6)"), "in\n7\n", "3:12", "the caller of `withdraw` broke its contract: requires amount <= balance", &caller);
+
+    // methods, tuple parameters, async functions, records, a condition over two lines
+    let all = "type Box = Box(n: Int)\n\ntrait Size:\n  fn size(self, k: Int) -> Int\n\nimpl Size for Box:\n  fn size(self, k: Int) -> Int:\n    requires self.n > k\n    self.n\n\nfn add((a, b): (Int, Int)) -> Int:\n  requires a > 0\n  a + b\n\nasync fn later(n: Int) -> Int:\n  requires (n > 0 and  # both\n    n < 9)\n  n\n\nfn main():\n  print(size(Box(3), 1), add((1, 2)), await later(1))\n";
+    prints_everywhere("reqall", all, "3 3 1\n");
+    for (from, to, at, message) in [
+        ("Box(3), 1", "Box(3), 5", "8:14", "the caller of `size` broke its contract: requires self.n > k"),
+        ("add((1, 2))", "add((0, 2))", "12:12", "the caller of `add` broke its contract: requires a > 0"),
+        ("later(1)", "later(9)", "16:12", "the caller of `later` broke its contract: requires (n > 0 and n < 9)"),
+    ] {
+        fails_everywhere("reqmore", &all.replace(from, to), "", at, message, &[]);
+    }
+
+    // the check is not a step
+    let steps = |contract: &str| {
+        let src = format!("fn f(x: Int) -> Int:\n{}  if x == 0: 0 else: f(x - 1)\n\nfn main():\n  print(f(5))\n", contract);
+        (1..40).find(|n| on_source("steps", &src, &["run", "--interp", &format!("--max-steps={}", n)]).0).expect("runs in 40 steps")
+    };
+    assert_eq!(steps("  requires x >= 0\n"), steps(""));
+}
+
+/// Contracts in an imported module, in a constant's computation and in the REPL
+#[test]
+fn requires_is_checked_in_modules_constants_and_the_repl() {
+    let dir = std::env::temp_dir().join(format!("trine-contract-mod-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bank.tr"), "fn positive(x: Int) -> Bool: x > 0\n\npub fn take(amount: Int) -> Int:\n  requires positive(amount), \"nothing to take\"\n  amount\n").unwrap();
+    let main = dir.join("main.tr");
+    std::fs::write(&main, "import \"bank.tr\"\n\nfn main():\n  print(bank.take(2))\n  print(bank.take(0))\n").unwrap();
+    for engine in ENGINES {
+        let mut args = vec!["run", main.to_str().unwrap()];
+        args.extend(engine);
+        let (ok, out, err) = trine(&args);
+        assert!(!ok && out == "2\n" && err.contains("bank.tr:4:12: runtime error: the caller of `bank.take` broke its contract: requires positive(amount): nothing to take"), "{:?}: {}{}", engine, out, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let c = |n: &str| format!("fn half(n: Int) -> Int:\n  requires n % 2 == 0\n  n / 2\n\nconst H = half({})\n\nfn main():\n  print(H)\n", n);
+    prints_everywhere("const", &c("6"), "3\n");
+    let (ok, _, err) = on_source("constbad", &c("7"), &["check"]);
+    assert!(!ok && err.contains("while computing `H` at compile time: the caller of `half` broke its contract: requires n % 2 == 0"), "{}", err);
+
+    use std::io::Write;
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("repl").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    p.stdin.take().unwrap().write_all(b"fn half(n: Int) -> Int:\n  requires n % 2 == 0\n  n / 2\n\nhalf(8)\nhalf(7)\n").unwrap();
+    let o = p.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(text.contains('4') && text.contains("the caller of `half` broke its contract: requires n % 2 == 0"), "{}", text);
+}
+
+#[test]
+fn ensures_is_checked_at_every_exit() {
+    let passes = "type P = P(x: Int)\n\nfn last(x: Int) -> Int:\n  ensures result == x + 1\n  x + 1\n\nfn early(xs: List[Int], y: Int) -> Int:\n  ensures result >= 0, \"negative\"\n  for x in xs:\n    if x == y: return x\n  0\n\nfn opt(o: Option[Int]) -> Option[Int]:\n  ensures match_none(result) or o == Some(1)\n  let v = o?\n  Some(v)\n\nfn match_none(o: Option[Int]) -> Bool:\n  match o:\n    None => true\n    _ => false\n\nfn res(r: Result[Str, Int]) -> Result[Int, Int]:\n  ensures result != Err(9)\n  Ok(len(r?) + len(r?))\n\nfn unit(x: Int):\n  ensures result == () and x > 0\n  print(x)\n\nfn loop_end(x: Int):\n  ensures x > 0\n  for i in range(x):\n    print(i)\n\nfn field(p: P) -> P:\n  ensures result.x > p.x\n  p.with(x: p.x + 1)\n\nfn inferred(x):\n  ensures result > x\n  if x > 5: return x + 2\n  x + 1\n\nfn same(x: a) -> a:\n  ensures true\n  x\n\nfn fact(n: Int) -> Int:\n  requires n >= 0\n  ensures result >= n\n  if n < 2: return 1\n  n * fact(n - 1)\n\nfn lam(xs: List[Int]) -> List[Int]:\n  ensures len(result) == len(xs) and every(result, fn(x) => x > 0)\n  [x + 1 for x in xs]\n\nfn every(xs: List[Int], f: (Int) -> Bool) -> Bool:\n  for x in xs:\n    if not f(x): return false\n  true\n\nfn main():\n  print(last(1), early([1, 2], 2), early([], 1), opt(None), opt(Some(1)), res(Ok(\"ab\")), res(Err(3)))\n  unit(1)\n  loop_end(2)\n  print(field(P(1)).x, inferred(1), inferred(9), same(\"s\"), fact(5), lam([1, 2]))\n";
+    prints_everywhere("ensok", passes, "2 2 0 None Some(1) Ok(4) Err(3)\n1\n0\n1\n2 2 11 s 120 [2, 3]\n");
+
+    // each way out, with a value that breaks the promise; what was printed before stays
+    let broken = [
+        ("fn f(x: Int) -> Int:\n  ensures result > x, f\"{result} for {x}\"\n  print(\"in\")\n  x\n", "f(3)", "in\n", "2:11", "`f` broke its contract: ensures result > x: 3 for 3"),
+        ("fn f(x: Int) -> Int:\n  ensures result > 0\n  while true:\n    return x\n  5\n", "f(0)", "", "2:11", "`f` broke its contract: ensures result > 0"),
+        ("fn f(o: Option[Int]) -> Option[Str]:\n  ensures result != None\n  let v = o?\n  Some(str(v))\n", "f(None)", "", "2:11", "`f` broke its contract: ensures result != None"),
+        ("fn f(o: Result[Int, Str]) -> Result[Str, Str]:\n  ensures result != Err(\"e\")\n  Ok(str(o? + 1))\n", "f(Err(\"e\"))", "", "2:11", "`f` broke its contract: ensures result != Err(\"e\")"),
+        ("fn f(x: Int):\n  ensures x > 0\n  print(\"in\")\n", "f(0)", "in\n", "2:11", "`f` broke its contract: ensures x > 0"),
+        ("fn f(x: Int):\n  ensures x > 0\n  if x == 0: return\n  print(\"in\")\n", "f(0)", "", "2:11", "`f` broke its contract: ensures x > 0"),
+        ("fn f(x: Int) -> Int:\n  ensures result > 0\n  ensures result > 1\n  ensures result > 2\n  x\n", "f(1)", "", "3:11", "`f` broke its contract: ensures result > 1"),
+        // the condition means the values the function was called with
+        ("fn f(x: Int) -> Int:\n  ensures result == x\n  let x = x + 1\n  x\n", "f(1)", "", "2:11", "`f` broke its contract: ensures result == x"),
+        ("fn f(xs: List[Int]) -> Int:\n  ensures result == len(xs)\n  let xs = push(xs, 1)\n  len(xs)\n", "f([1])", "", "2:11", "`f` broke its contract: ensures result == len(xs)"),
+        ("fn f((a, b): (Int, Int)) -> Int:\n  ensures result == a\n  let a = a + b\n  a\n", "f((1, 2))", "", "2:11", "`f` broke its contract: ensures result == a"),
+        // a runtime error in the body is itself, not a broken promise; one in a condition too
+        ("fn f(x: Int) -> Int:\n  ensures false\n  1 / x\n", "f(0)", "", "3:5", "division by zero"),
+        ("fn f(xs: List[Int]) -> Int:\n  ensures xs[0] > 0\n  1\n", "f([])", "", "2:14", "index 0 is out of bounds for a list of length 0"),
+        // a condition's own calls are checked like any other
+        ("fn g(x: Int) -> Bool:\n  requires x > 0\n  true\n\nfn f(x: Int) -> Int:\n  ensures g(result)\n  x\n", "f(0)", "", "2:12", "the caller of `g` broke its contract: requires x > 0"),
+    ];
+    for (f, call, out, at, message) in broken {
+        fails_everywhere("ensbad", &format!("{}\nfn main():\n  print({})\n", f, call), out, at, message, &["  in `"]);
+    }
+    // not after `exit`
+    for engine in ENGINES {
+        let mut args = vec!["run"];
+        args.extend(engine);
+        let (_, out, err) = on_source("ensexit", "fn f(x: Int) -> Int:\n  ensures false\n  print(x)\n  exit(0)\n  x\n\nfn main():\n  print(f(1))\n", &args);
+        assert!(out == "1\n" && !err.contains("broke"), "{:?} {}{}", engine, out, err);
+    }
+}
+
+/// A function an `ensures` calls is that function, whatever the body calls its own: a local with the
+/// same name used to be called instead, so a broken promise could pass.
+#[test]
+fn ensures_calls_what_it_names() {
+    let src = std::fs::read_to_string(root().join("tests/contracts/hidden_names.tr")).unwrap();
+    let before = "6 2 4 3 Some(4) Some(2) None\n4\n";
+    fails_everywhere("hidden", &src, before, "52:11", "`last` broke its contract: ensures result <= limit()", &["  in `"]);
+}
+
+/// `len(parameter)` in an `ensures` is read on entry, so the body still updates the list in place
+/// (kept to the end, it is copied on every call: 80 times slower when measured)
+#[test]
+fn ensures_len_keeps_updates_in_place() {
+    let src = |contract: &str| format!("fn add(xs: List[Int], x: Int) -> List[Int]:\n{}  push(xs, x)\n\nfn main():\n  var xs = [0]\n  for i in range(20000):\n    xs = add(xs, i)\n  print(len(xs))\n", contract);
+    let time = |contract: &str| {
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let (ok, out, err) = on_source("inplace", &src(contract), &["run", "--vm"]);
+                assert!(ok && out == "20001\n", "{}", err);
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (without, with) = (time(""), time("  ensures len(result) == len(xs) + 1\n"));
+    assert!(with < without * 10, "{:?} with the contract, {:?} without", with, without);
+}
+
+#[test]
+fn contracts_are_part_of_a_definition() {
+    let dir = std::env::temp_dir().join(format!("trine-contract-hash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = "fn take(have: Int, n: Int) -> Int:\n  have - n\n\nfn main():\n  print(take(3, 1))\n";
+    let with = plain.replace("  have - n\n", "  requires n > 0, \"nothing to take\"\n  ensures result < have\n  have - n\n");
+    let take = |src: &str| hashes(src, &dir).into_iter().find(|(n, _)| n == "take").unwrap().1;
+    let base = take(&with);
+    for (what, from, to) in [
+        ("renamed parameters", "have", "stock"),
+        ("layout and comments", "  requires n > 0, ", "  # how many\n  requires   n>0 ,   "),
+    ] {
+        let other = with.replace(from, to);
+        assert!(other != with && take(&other) == base, "{}", what);
+    }
+    for (what, from, to) in [
+        ("a condition", "n > 0", "n > 1"),
+        ("a message", "nothing to take", "nothing"),
+        ("no message", ", \"nothing to take\"", ""),
+        ("one removed", "  ensures result < have\n", ""),
+        ("the other kind", "ensures result < have", "requires n < have"),
+    ] {
+        let other = with.replace(from, to);
+        assert!(other != with && take(&other) != base, "{}", what);
+    }
+    assert_ne!(take(plain), base);
+    std::fs::write(dir.join("a.tr"), plain).unwrap();
+    std::fs::write(dir.join("b.tr"), &with).unwrap();
+    let (ok, out, err) = trine(&["semdiff", dir.join("a.tr").to_str().unwrap(), dir.join("b.tr").to_str().unwrap()]);
+    assert!(ok && out.contains("take"), "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tools_show_contracts() {
+    let src = "# Takes some.\nfn take(have: Int, n: Int) -> Int:\n  requires n>0, \"nothing to take\"\n  ensures result < have\n  have - n\n\nfn main():\n  print(take(3, 1))\n";
+    let (ok, out, err) = on_source("doc", src, &["doc"]);
+    assert!(ok && out.contains("`take : (Int, Int) -> Int`\n\n- requires `n > 0`\n- ensures `result < have`\n"), "{}{}", out, err);
+
+    use std::io::Write;
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("lsp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut inp = p.stdin.take().unwrap();
+    let text = src.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    for m in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+        format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///tmp/t.tr","text":"{}"}}}}}}"#, text),
+        r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/t.tr"},"position":{"line":7,"character":9}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"exit"}"#.to_string(),
+    ] {
+        write!(inp, "Content-Length: {}\r\n\r\n{}", m.len(), m).unwrap();
+    }
+    drop(inp);
+    let out = String::from_utf8_lossy(&p.wait_with_output().unwrap().stdout).into_owned();
+    assert!(out.contains(r"fn take : (Int, Int) -> Int\nrequires n > 0\nensures result < have"), "{}", out);
+}
+
+/// An `ensures` that needs the whole of a list the body updates makes every call copy it
+#[test]
+fn lint_warns_when_a_contract_makes_an_update_copy() {
+    let f = |contract: &str, body: &str| format!("fn f(xs: List[Int], x: Int) -> List[Int]:\n  ensures {}\n{}\nfn main():\n  print(f([1], 2))\n", contract, body);
+    let want = "keeps `xs` until `f` returns, so updating it copies it";
+    let push = "  push(xs, x)\n";
+    let loops = "  var ys = xs\n  for i in range(len(ys)):\n    ys[i] = x\n  ys\n";
+    for (src, warns) in [
+        (f("result != xs", push), true),
+        (f("result != xs", loops), true),
+        (f("len(result) > len(xs)", push), false),
+        (f("result != xs", "  [x]\n"), false),
+    ] {
+        let (_, out, err) = on_source("lint", &src, &["lint"]);
+        assert_eq!(format!("{}{}", out, err).contains(want), warns, "{}\n{}{}", src, out, err);
+    }
+    let (_, out, err) = on_source("lintjson", &f("result != xs", push), &["lint", "--json"]);
+    assert!(format!("{}{}", out, err).contains("contract-copies"), "{}{}", out, err);
 }

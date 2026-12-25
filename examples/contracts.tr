@@ -1,0 +1,44 @@
+# Contracts: what a function needs (requires) and promises (ensures), checked on every call.
+# A broken one stops the program and says whether the caller or the function is at fault.
+
+type Account = Account(owner: Str, balance: Int)
+
+fn withdraw(account: Account, amount: Int) -> Account:
+  requires amount > 0, f"{amount} is not a positive amount"
+  requires amount <= account.balance
+  ensures result.balance >= 0
+  account.with(balance: account.balance - amount)
+
+fn bonus(i, extra): if i < extra: 1 else: 0
+
+# a promise about the whole answer, not how it is worked out
+fn split_bill(total: Int, people: Int) -> List[Int]:
+  requires people > 0, "someone has to pay"
+  requires total >= 0
+  ensures sum(result, 0) == total
+  ensures len(result) == people
+  let share = total / people
+  let extra = total % people
+  [share + bonus(i, extra) for i in range(people)]
+
+# a condition can call functions, as long as they have no side effects
+fn is_right(xs: List[Int], wanted: Int, found: Option[Int]) -> Bool:
+  match found:
+    Some(i) => xs[i] == wanted
+    None => [x for x in xs if x == wanted] == []
+
+fn find_first(xs: List[Int], wanted: Int) -> Option[Int]:
+  ensures is_right(xs, wanted, result)
+  for i in range(len(xs)):
+    if xs[i] == wanted: return Some(i)
+  None
+
+test "the whole balance can be withdrawn":
+  assert(withdraw(Account("Ada", 10), 10).balance == 0)
+
+fn main():
+  let ada = Account("Ada", 100)
+  print(withdraw(ada, 30))
+  print(split_bill(100, 3))
+  print(find_first([4, 8, 15], 15), find_first([4, 8, 15], 16))
+  # withdraw(ada, 500) would stop here: the caller of `withdraw` broke its contract

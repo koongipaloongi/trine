@@ -1,0 +1,12 @@
+# fails: the caller of `size` broke its contract: requires k >= 0
+trait Size:
+  fn size(self, k: Int) -> Int
+
+impl Size for Str:
+  fn size(self, k: Int) -> Int:
+    requires k >= 0
+    len(self) + k
+
+fn main():
+  print(size("abc", 1))
+  print(size("abc", -1))

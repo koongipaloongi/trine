@@ -120,13 +120,16 @@ const src = $("src"), hl = $("hl");
 const KEYWORDS = new Set(("fn let var if elif else while for in return break continue match type trait impl where true false and or not " +
   "import as pub const extern yields yield with async await test unsafe").split(" "));
 const TOKEN = /(#[^\n]*)|(f?"(?:\\.|[^"\\\n])*"?)|(\b\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+// first on an indented line, with a condition after them; ordinary names anywhere else
+const CONTRACT = /^[ \t]+(requires|ensures) +(?!(and|or|in)\b)[\w"(\[-]/;
 const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 function highlightLine(line) {
   let out = "", pos = 0;
+  const contractAt = CONTRACT.test(line) ? line.search(/\S/) : -1;
   for (const m of line.matchAll(TOKEN)) {
     out += esc(line.slice(pos, m.index));
     const [text, c, s, n, w] = m;
-    const kind = c ? "c" : s ? "s" : n ? "n" : KEYWORDS.has(w) ? "k" : w[0] >= "A" && w[0] <= "Z" ? "t" : "";
+    const kind = c ? "c" : s ? "s" : n ? "n" : KEYWORDS.has(w) || m.index === contractAt ? "k" : w[0] >= "A" && w[0] <= "Z" ? "t" : "";
     out += kind ? `<span class="${kind}">${esc(text)}</span>` : esc(text);
     pos = m.index + text.length;
   }

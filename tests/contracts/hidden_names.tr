@@ -1,0 +1,60 @@
+# fails: `last` broke its contract: ensures result <= limit()
+# A function that an `ensures` calls is that function, whatever the body calls its own.
+trait Named:
+  fn name(self) -> Str
+
+impl Named for Int:
+  fn name(self) -> Str: "int"
+
+fn limit() -> Int: 5
+
+fn double(n: Int) -> Int: n * 2
+
+fn by_let(n: Int) -> Int:
+  ensures result == double(n)
+  let double = n + n
+  double
+
+fn by_method(n: Int) -> Int:
+  ensures name(result) == name(n), name(n)
+  let name = "k"
+  n + len(name)
+
+fn by_builtin(n: Int) -> Int:
+  ensures result <= max(n, 2) and abs(result) == result
+  let max = fn(a: Int, b: Int) => a
+  let abs = max(n, 0)
+  abs
+
+fn by_loop(xs: List[Int]) -> Int:
+  ensures result <= limit()
+  for limit in xs:
+    if limit < 5: return limit
+  0
+
+fn by_match(o: Option[Int]) -> Option[Int]:
+  ensures result == None or limit() == 5
+  match o:
+    Some(limit) =>
+      if limit > 3: return Some(limit)
+      let n = o?
+      Some(n + limit)
+    None => None
+
+fn in_condition(xs: List[Int]) -> Int:
+  ensures [double for double in xs] == xs and double(1) == 2
+  var double = 0
+  for x in xs: double += x
+  let add = fn(double) => double + 1
+  add(double)
+
+fn last(n: Int) -> Int:
+  ensures result <= limit()
+  let limit = fn() => 1000
+  if n > 0: return 900
+  limit()
+
+fn main():
+  print(by_let(3), by_method(1), by_builtin(4), by_loop([9, 3]), by_match(Some(4)), by_match(Some(1)), by_match(None))
+  print(in_condition([1, 2]))
+  print(last(1))

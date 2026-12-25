@@ -1,7 +1,23 @@
 # Changelog
 
 
-## Unreleased
+## 1.2.0 (2026-12-25)
+
+Contracts: functions can say what they need and what they promise, and every call is checked.
+Nothing else in the language changes, and programs written for 1.1 run as before.
+
+- **Contracts:** a function can start with `requires` and `ensures` conditions, saying what it needs
+  and what it promises (docs/CONTRACTS.md). They are always checked, the same on every engine, and a
+  broken one says whether the caller or the function is at fault. Conditions can't have side
+  effects. `trine doc` and the editor show them, they are part of a definition's hash, and
+  `trine lint` warns when one makes the function copy a list it would have updated in place.
+  Programs that use `requires`, `ensures` or `result` as names work as before.
+  New: [examples/contracts.tr](examples/contracts.tr), a stop on the tour, and highlighting on the
+  website and in the playground.
+- **Windows install steps:** docs/INSTALL.md starts with downloading Trine by hand and checking it,
+  and no longer suggests a command that Windows antivirus blocked. The FAQ explains the warnings.
+- **A new opening for the README:** what Trine is for, a program that is refused a folder it wasn't
+  granted, and the limits to know before relying on it. A test runs its example.
 
 ## 1.1.0 (2026-12-25)
 

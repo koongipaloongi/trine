@@ -15,7 +15,10 @@ checks = 0
 
 def sh(cwd, *cmd, ok=True, env=None):
     e = dict(os.environ, GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@x", GIT_COMMITTER_NAME="a",
-             GIT_COMMITTER_EMAIL="a@x", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+             GIT_COMMITTER_EMAIL="a@x", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
+             # `trine run` leaves a build going in the background, which notes its time in .trine/
+             # when it ends: in the middle of `git clean`, that made git fail on a busy machine
+             TRINE_NO_BACKGROUND="1")
     e.update(env or {})
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=e)
     if ok and r.returncode != 0:

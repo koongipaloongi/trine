@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TOPICS = [
     ("Start here", ["hello", "fib", "fizzbuzz", "calc", "collections", "records", "tour"]),
-    ("Types, traits and generics", ["trait", "generic", "option", "result", "match", "record", "tuple", "type"]),
+    ("Types, traits and generics", ["trait", "generic", "option", "result", "match", "record", "tuple", "type", "contract"]),
     ("Text and data", ["text", "string", "json", "csv", "parse", "time", "word"]),
     ("Performance", ["fbip", "matmul", "nbody", "sort", "bench", "kernel", "grid", "sched", "par"]),
     ("Concurrency", ["task", "async", "spawn", "fetch"]),

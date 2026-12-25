@@ -22,6 +22,10 @@ type-checked with the file every time (`trine check` counts the tests), but noth
 Both are checks at the call, so the failure points at the line that failed. They work in any
 program, not only in tests. A program that defines its own `assert` keeps it.
 
+For a condition that every call must meet, use a contract instead: `requires` and `ensures` lines at
+the top of a function are checked on each call, and the error says whether the caller or the function
+is at fault (the Trine documentation's contracts page).
+
 ## `trine test`
 
 ```

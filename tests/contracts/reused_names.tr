@@ -1,0 +1,48 @@
+# A contract's parameters and `result` mean the same whatever the body or the condition calls its own.
+fn each(xs, f): [f(x) for x in xs]
+
+fn by_let(n: Int) -> Int:
+  ensures result == n + 1
+  let r = n + 1
+  let n = 100
+  if n > 5: return r
+  n
+
+fn by_loop(n: Int, xs: List[Int]) -> Int:
+  ensures result == n + len(xs)
+  var total = n
+  for n in xs:
+    total += n - n + 1
+  total
+
+fn by_match(n: Int, o: Option[Int]) -> Int:
+  ensures result >= n
+  match o:
+    Some(n) => n + 1000
+    None => n
+
+fn by_lambda(n: Int, xs: List[Int]) -> List[Int]:
+  ensures len(result) == len(xs) and n < 10
+  each(xs, fn(n) => n * 2)
+
+fn own_result(n: Int) -> Int:
+  ensures result == n * 2
+  var result = 0
+  while result < n * 2:
+    result += 1
+  result
+
+fn inner_result(xs: List[Int]) -> List[Int]:
+  ensures len([result for result in xs]) == len(result)
+  ensures each(result, fn(result) => result - 1) == xs
+  [x + 1 for x in xs]
+
+fn tupled((a, b): (Int, Int)) -> Int:
+  ensures result == a - b
+  let d = a - b
+  let (a, b) = (0, 0)
+  d + a + b
+
+fn main():
+  print(by_let(1), by_loop(2, [7, 8]), by_match(3, Some(4)), by_match(3, None))
+  print(by_lambda(4, [1, 2]), own_result(5), inner_result([1, 2]), tupled((9, 4)))

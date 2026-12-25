@@ -13,7 +13,10 @@ stdout, the same exit status, and (for programs that fail) the same first error 
   wasi            `trine build --target wasm32-wasi`, run by wasmtime (with --wasi; needs the
                   ziglang and wasmtime Python packages)
 
-Programs: examples/*.tr, tests/errors/*.tr, and N generated programs (`trine fuzz --show`).
+tests/contracts/*.tr also say how they end (`# fails: MESSAGE` on the first line, or nothing for a
+program that succeeds): a check left out of the shared lowering is missing on every engine alike.
+
+Programs: examples/*.tr, tests/errors/*.tr, tests/contracts/*.tr, and N generated programs (`trine fuzz --show`).
 
 Usage: python3 tools/conform.py [--fuzz N] [--quick] [--wasi]   (exit status 1 on any mismatch)
 """
@@ -38,6 +41,15 @@ def first_error(err):
             # the file name may differ (temporary copies); the message after it must not
             return line.split(": ", 1)[-1]
     return ""
+
+
+def expected(path):
+    """The error a contract program must end with ("" to succeed); None if it doesn't say."""
+    if os.path.basename(os.path.dirname(path)) != "contracts":
+        return None
+    with open(path, encoding="utf-8") as f:
+        first = f.readline().strip()
+    return first[len("# fails: "):] if first.startswith("# fails: ") else ""
 
 
 def tiers(path, tmp):
@@ -71,7 +83,7 @@ def main():
     if "--quick" in sys.argv:
         n_fuzz = 10
     tmp = tempfile.mkdtemp()
-    programs = sorted(glob.glob(os.path.join(ROOT, "examples", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "errors", "*.tr")))
+    programs = sorted(glob.glob(os.path.join(ROOT, "examples", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "errors", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "contracts", "*.tr")))
     for seed in range(1, n_fuzz + 1):
         p = os.path.join(tmp, f"fuzz{seed}.tr")
         with open(p, "w") as f:
@@ -84,6 +96,10 @@ def main():
         names = [n for n, _ in results]
         ref = results[0][1]
         marks = []
+        want = expected(path)
+        if want is not None and (ref[0] != (1 if want else 0) or ref[2] != (want and "runtime error: " + want)):
+            bad += 1
+            print(f"MISMATCH {os.path.relpath(path, ROOT)}: should end with {want or 'success'!r}, but got {ref}")
         for name, r in results:
             same = r == ref
             marks.append("ok" if same else "DIFF")

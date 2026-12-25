@@ -36,6 +36,17 @@ pub struct Fix {
 pub fn code(e: &Error) -> &'static str {
     let m = e.msg.as_str();
     let table: &[(&str, &str)] = &[
+        // (first: a contract's own message can say anything)
+        ("broke its contract", "contract-broken"),
+        ("this contract keeps", "contract-copies"),
+        ("can't have a contract", "contract-place"),
+        ("has a contract but no body", "contract-place"),
+        ("a contract is part of what a function promises", "contract-place"),
+        ("goes on a line of its own, at the top", "contract-place"),
+        ("a contract must fit on one line", "contract-place"),
+        ("where `result` is the value returned", "contract-place"),
+        ("can't be used in a contract", "contract-effect"),
+        ("a contract can't", "contract-effect"),
         ("is only allowed in a generator", "yield-outside-generator"),
         ("moved into the task started at", "task-moved"),
         ("a task started in a loop can't take", "task-moved"),
@@ -216,7 +227,7 @@ fn enclosing_fn(lines: &[&str], at: usize) -> Option<usize> {
 }
 
 fn parse(src: &str) -> Option<Program> {
-    crate::parser::parse(crate::lexer::lex(src).ok()?).ok()
+    crate::parser::parse(crate::lexer::lex(src).ok()?, src).ok()
 }
 
 fn wildcards(n: usize) -> String {

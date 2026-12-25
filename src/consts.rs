@@ -11,7 +11,8 @@ use crate::ast::*;
 use crate::error::Error;
 use std::collections::{HashMap, HashSet};
 
-fn walk(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+/// Every expression inside `e` and itself, innermost first.
+pub fn walk(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     match &mut e.kind {
         ExprKind::List(xs) => xs.iter_mut().for_each(|x| walk(x, f)),
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
@@ -130,9 +131,10 @@ pub fn fold(prog: &mut Program, consts: &HashSet<String>) -> Result<(), Error> {
     if consts.is_empty() {
         return Ok(());
     }
-    crate::types::check(prog)?;
+    let checked = crate::types::check(prog)?;
     let mut values: HashMap<String, Expr> = HashMap::new();
-    let snapshot = prog.clone();
+    // (the interpreter runs everything as written but contracts)
+    let snapshot = if checked.info.contracts { crate::records::desugar(prog, &checked.info) } else { prog.clone() };
     let mut it = crate::interp::Interp::new(&snapshot);
     for item in &snapshot.items {
         let Item::Fn(f) = item else { continue };

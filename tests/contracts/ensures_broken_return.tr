@@ -1,0 +1,10 @@
+# fails: `first_over` broke its contract: ensures result < 100
+fn first_over(xs: List[Int], n: Int) -> Int:
+  ensures result < 100
+  for x in xs:
+    if x > n: return x
+  0
+
+fn main():
+  print(first_over([1, 5, 9], 4))
+  print(first_over([1, 500], 4))

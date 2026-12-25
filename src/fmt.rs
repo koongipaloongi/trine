@@ -158,7 +158,9 @@ fn text(r: &R) -> String {
 }
 
 /// Join a line's tokens with canonical spacing.
-fn respace(toks: &[R]) -> String {
+/// `contract`: the line starts with `requires` or `ensures` as a contract (K1), which is spaced like
+/// a keyword.
+fn respace(toks: &[R], contract: bool) -> String {
     let mut s = String::new();
     let mut unary_prev = false;
     // open brackets, innermost last: (kind, an `if` seen inside it); a colon directly in `[...]`
@@ -166,6 +168,7 @@ fn respace(toks: &[R]) -> String {
     let mut open: Vec<(char, bool)> = Vec::new();
     for (k, t) in toks.iter().enumerate() {
         let p = if k == 0 { None } else { Some(&toks[k - 1]) };
+        let head = contract && k == 1;
         let slice_colon = |c: &R| matches!(c, R::Colon) && matches!(open.last(), Some(('[', false)));
         let space = match (p, t) {
             (None, _) => false,
@@ -178,7 +181,7 @@ fn respace(toks: &[R]) -> String {
             (Some(q), R::Open('(' | '[')) => {
                 // a call or index: `f(x)`, `xs[i]`, `"s"[0]`, `g(x)(y)`, lambda `fn(x)`
                 // (`yield (a, b)` and `yields (Int, Int)` aren't calls: they keep the space)
-                let contextual = matches!(q, R::Word(w) if (w == "yield" || w == "yields") && k >= 1);
+                let contextual = matches!(q, R::Word(w) if (w == "yield" || w == "yields") && k >= 1) || head;
                 !(matches!(q, R::Word(w) if !KEYWORDS.contains(&w.as_str()) || w == "fn") || matches!(q, R::Close(_) | R::Lit(_) | R::Question)) || contextual
             }
             _ => true,
@@ -200,9 +203,15 @@ fn respace(toks: &[R]) -> String {
             _ => {}
         }
         // a minus is unary after nothing, an operator, an opening bracket, a comma, a colon or a keyword
-        unary_prev = matches!(t, R::Op(o) if o == "-") && (p.is_none() || matches!(p, Some(R::Op(_) | R::Open(_) | R::Comma | R::Colon)) || p.map_or(false, is_kw));
+        unary_prev = matches!(t, R::Op(o) if o == "-") && (p.is_none() || matches!(p, Some(R::Op(_) | R::Open(_) | R::Comma | R::Colon)) || p.map_or(false, is_kw) || head);
     }
     s
+}
+
+/// An expression's source, maybe over several lines, on one line and without its comments.
+pub fn one_line(src: &str) -> String {
+    let toks: Vec<R> = src.lines().flat_map(|l| split(l).0).collect();
+    respace(&toks, false)
 }
 
 fn depth_change(toks: &[R]) -> i32 {
@@ -243,7 +252,7 @@ struct Line {
 }
 
 fn format_once(src: &str) -> Result<String, String> {
-    lex(src).map_err(|e| e.render("<input>", src))?;
+    let bound = crate::contracts::Bound::of(&lex(src).map_err(|e| e.render("<input>", src))?);
     let mut lines: Vec<Line> = Vec::new();
     let mut depth = 0;
     for raw in src.lines() {
@@ -316,7 +325,19 @@ fn format_once(src: &str) -> Result<String, String> {
         let closes_first = matches!(toks.first(), Some(R::Close(_)));
         let ind = if l.cont && !closes_first { l.level * 2 + 2 } else { l.level * 2 };
         let mut s = " ".repeat(ind);
-        s.push_str(&respace(toks));
+        let contract = match toks.first() {
+            Some(R::Word(w)) if !l.cont && (w == "requires" || w == "ensures") => {
+                let next = match toks.get(1) {
+                    Some(R::Open('(')) => Tok::LParen,
+                    Some(R::Open('[')) => Tok::LBracket,
+                    Some(R::Op(o)) if o == "-" => Tok::Minus,
+                    _ => Tok::Eof, // (spaced as a contract anyway)
+                };
+                bound.starts(&Tok::Ident(w.clone()), &next)
+            }
+            _ => false,
+        };
+        s.push_str(&respace(toks, contract));
         if let Some((col, c)) = &l.comment {
             if toks.is_empty() {
                 s.push_str(c);

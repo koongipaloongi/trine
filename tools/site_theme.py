@@ -225,6 +225,9 @@ TOP_LINKS = [("docs.html", "Docs"), ("tutorial.html", "Tutorial"), ("playground/
 
 KEYWORDS = set("fn let var if elif else while for in return break continue match type trait impl where true false and or not "
                "import as pub const extern yields yield with async await test unsafe".split())
+# `requires` and `ensures` are ordinary names except where they start a contract: first on an indented line,
+# with a condition after them
+CONTRACT = re.compile(r'^[ \t]+(requires|ensures) +(?!(and|or|in)\b)[\w"(\[-]')
 TOKEN = re.compile(r'(?P<c>#[^\n]*)|(?P<s>f?"(?:\\.|[^"\\\n])*"?)|(?P<n>\b\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?\b)|(?P<w>\b[A-Za-z_][A-Za-z0-9_]*\b)')
 
 
@@ -235,7 +238,10 @@ def highlight_trine(code):
         out.append(html.escape(code[pos:m.start()]))
         text, kind = m.group(0), m.lastgroup
         if kind == "w":
-            kind = "k" if text in KEYWORDS else "t" if text[0].isupper() else None
+            line = code[code.rfind("\n", 0, m.start()) + 1:]
+            contract = CONTRACT.match(line) if text in ("requires", "ensures") else None
+            starts = contract and code[:m.start()].endswith("\n" + line[:contract.start(1)])
+            kind = "k" if text in KEYWORDS or starts else "t" if text[0].isupper() else None
         out.append('<span class="%s">%s</span>' % (kind, html.escape(text)) if kind else html.escape(text))
         pos = m.end()
     out.append(html.escape(code[pos:]))

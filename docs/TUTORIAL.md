@@ -158,7 +158,7 @@ also compiles in the background and uses the native build from the second run on
 
 ## Where next
 
-- [TOUR.md](TOUR.md): sixteen short programs, one feature each.
+- [TOUR.md](TOUR.md): seventeen short programs, one feature each.
 - [GALLERY.md](GALLERY.md): every example in the repository, by topic.
 - [CARD.md](CARD.md): the whole language on one page; [SPEC.md](SPEC.md) decides the details.
 - [EDITOR.md](EDITOR.md): the language server, for types and ownership hints as you type.

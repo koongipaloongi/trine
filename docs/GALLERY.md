@@ -18,6 +18,7 @@ keeps it current.
 
 | example | what it shows |
 |---|---|
+| [`contracts.tr`](../examples/contracts.tr) | Contracts: what a function needs (requires) and promises (ensures), checked on every call. |
 | [`generics.tr`](../examples/generics.tr) | Generic types: Option and Result come built in; `?` passes failures up. |
 | [`traits.tr`](../examples/traits.tr) | Traits: one generic definition works for every type that implements what it needs. |
 | [`tuples.tr`](../examples/tuples.tr) | Tuples: a few values travelling together, without declaring a type. |

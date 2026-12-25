@@ -32,7 +32,7 @@ ORDER = [
     ("docs/CAPABILITIES.md", "Capabilities"), ("docs/SECURITY.md", "Security"), ("docs/MODULES.md", "Modules"),
     ("docs/RECORDS.md", "Records"), ("docs/TRAITS.md", "Traits"), ("docs/GENERICS.md", "Generics"),
     ("docs/COLLECTIONS.md", "Collections"), ("docs/TEXT.md", "Text"), ("docs/CONST.md", "Constants"),
-    ("docs/EFFECTS.md", "Effects"), ("docs/PARALLEL.md", "par_map"), ("docs/FFI.md", "Calling C"),
+    ("docs/EFFECTS.md", "Effects"), ("docs/CONTRACTS.md", "Contracts"), ("docs/PARALLEL.md", "par_map"), ("docs/FFI.md", "Calling C"),
     ("docs/PYTHON.md", "Python bridge"), ("docs/NATIVE.md", "Native code"), ("docs/PERF.md", "Performance"),
     ("docs/BENCHMARKS.md", "Benchmarks"), ("docs/FBIP.md", "In-place updates"), ("docs/FUZZING.md", "Fuzzing"),
     ("docs/SELFHOST.md", "Self-hosting"), ("docs/RELEASE.md", "Release checklist"), ("ROADMAP.md", "Roadmap"),
@@ -49,7 +49,7 @@ IMAGES = set()  # images the pages show (`![alt](path)` on a line of its own), b
 GROUPS = [
     ("Start", ["README.md", "docs/INSTALL.md", "docs/TUTORIAL.md", "docs/TOUR.md", "docs/GALLERY.md", "docs/CARD.md"]),
     ("The language", ["docs/SPEC.md", "docs/RECORDS.md", "docs/COLLECTIONS.md", "docs/GENERICS.md", "docs/TRAITS.md", "docs/TEXT.md",
-                      "docs/CONST.md", "docs/EFFECTS.md", "docs/MODULES.md", "docs/CAPABILITIES.md", "docs/PARALLEL.md"]),
+                      "docs/CONST.md", "docs/EFFECTS.md", "docs/CONTRACTS.md", "docs/MODULES.md", "docs/CAPABILITIES.md", "docs/PARALLEL.md"]),
     ("Tools", ["docs/CLI.md", "docs/RUN.md", "docs/TESTING.md", "docs/PACKAGES.md", "docs/EDITOR.md", "docs/AGENTS.md",
                "docs/FFI.md", "docs/PYTHON.md"]),
     ("Under the hood", ["docs/NATIVE.md", "docs/PERF.md", "docs/BENCHMARKS.md", "docs/FBIP.md", "docs/BET1.md", "docs/BET2.md",

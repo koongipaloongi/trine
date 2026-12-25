@@ -1,6 +1,6 @@
 # How mature is Trine?
 
-As of December 2026 (Trine 1.1). Reviewed at every release (RELEASE.md).
+As of December 2026 (Trine 1.2). Reviewed at every release (RELEASE.md).
 
 Trine 1.0 is a complete language with a compatibility promise, but a young project: one
 author, no outside users yet, no independent audit. This page separates what has been shown,

@@ -55,14 +55,15 @@ impl Session {
     }
 
     fn check(src: &str) -> Result<(crate::ast::Program, crate::types::Checked), crate::error::Error> {
-        let prog = crate::parser::parse(crate::lexer::lex(src)?)?;
+        let prog = crate::parser::parse(crate::lexer::lex(src)?, src)?;
         let checked = crate::types::check(&prog)?;
         Ok((prog, checked))
     }
 
     /// Run `src`; return the new output (after what was already shown) and the total length.
     fn run(&self, src: &str) -> Result<(String, usize), crate::error::Error> {
-        let (prog, _) = Self::check(src)?;
+        let (prog, checked) = Self::check(src)?;
+        let prog = if checked.info.contracts { crate::records::desugar(&prog, &checked.info) } else { prog };
         crate::interp::capture_output(true);
         let mut it = crate::interp::Interp::new(&prog);
         let r = it.run_main();

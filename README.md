@@ -5,6 +5,8 @@ and tools you grant them.**
 
 **[Try it in your browser](https://trine-lang.org/playground/)** · [Website](https://trine-lang.org) · [Install](#quickstart) · [Tutorial](docs/TUTORIAL.md) · [Language card](docs/CARD.md)
 
+![Trine at a glance. The old choice: code that is easy to write runs slowly, and fast code is hard to write; you can't have both. The Trine compiler checks every index. The result: close to C and Rust's speed, and no memory corruption.](assets/trine-at-a-glance.jpg)
+
 A script usually runs with everything you can do: every file you can open, every site you can
 reach. That is a lot of trust to give code you didn't write, whether it came from a colleague, a
 package or an AI. A Trine program starts with no access to your files, the network or other
@@ -106,8 +108,6 @@ fn main():
 > in half an hour. The [tour](docs/TOUR.md) shows one feature per program, the
 > [gallery](docs/GALLERY.md) lists every example, and the [language card](docs/CARD.md) is the
 > whole language on one page (<!-- n:card -->~2.6k tokens<!-- /n -->, every example in it run by the tests).
-
-![Trine at a glance. The old choice: code that is easy to write runs slowly, and fast code is hard to write; you can't have both. The Trine compiler checks every index. The result: close to C and Rust's speed, and no memory corruption.](assets/trine-at-a-glance.jpg)
 
 ## How it works
 

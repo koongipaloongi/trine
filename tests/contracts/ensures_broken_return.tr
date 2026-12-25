@@ -1,3 +1,4 @@
+# fails: `first_over` broke its contract: ensures result < 100
 fn first_over(xs: List[Int], n: Int) -> Int:
   ensures result < 100
   for x in xs:

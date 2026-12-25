@@ -1,3 +1,4 @@
+# fails: the caller of `size` broke its contract: requires k >= 0
 trait Size:
   fn size(self, k: Int) -> Int
 

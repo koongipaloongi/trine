@@ -1,3 +1,4 @@
+# fails: `half` broke its contract: ensures result * 2 == n: 5 is odd
 fn half(n: Int) -> Int:
   ensures result * 2 == n, f"{n} is odd"
   n / 2

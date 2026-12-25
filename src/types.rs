@@ -204,6 +204,8 @@ pub struct TypeInfo {
     /// `for` statements in generic code over any iterable (an `Iter` requirement): decided at
     /// run time unless specialization gives the function a copy at a known type
     pub poly_fors: std::collections::HashSet<usize>,
+    /// some function has a contract (lowered by `records::desugar`)
+    pub contracts: bool,
     /// all-Float records held unboxed (`Repr::Rec`): constructor name and number of fields
     pub float_recs: Vec<(String, usize)>,
 }
@@ -212,7 +214,7 @@ impl TypeInfo {
     /// Does the program use syntax that `records::desugar` lowers (record access/update, loops
     /// over maps and sets)?
     pub fn needs_lowering(&self) -> bool {
-        !self.records.is_empty() || !self.iters.is_empty() || !self.repeats.is_empty()
+        !self.records.is_empty() || !self.iters.is_empty() || !self.repeats.is_empty() || self.contracts
     }
 }
 
@@ -287,6 +289,12 @@ struct Checker {
     task_exprs: Vec<(Span, Type)>,
     lam_caps: Vec<(Span, String, Type)>,
     spawn_caps: Vec<(Span, String, Type)>,
+    /// the values contracts mention (K1), judged once their types are known
+    contract_vals: Vec<(Span, String, Type)>,
+    /// the type of the next lambda's parameter: `result` in an `ensures`
+    result_type: Option<Type>,
+    /// inside a contract: how deep in lambdas its own expression is
+    contract_floor: Option<usize>,
     rec_binds: Vec<(usize, Type)>,
     /// records of two or more Floats (45a): type, its one constructor, number of fields
     float_recs: Vec<(String, String, usize)>,
@@ -663,9 +671,6 @@ impl Checker {
             // f-string widths: `{x:>6}` (any value, a width, an alignment code)
             "#pad" => func(vec![a, con("Int"), con("Int")], con("Str")),
             "#fail" => func(vec![con("Str")], a),
-            // contracts (contracts.rs): a condition and its message
-            "#requires" => func(vec![func(vec![], con("Bool")), func(vec![], con("Str"))], con("Unit")),
-            "#ensures" => func(vec![func(vec![a.clone()], con("Bool")), func(vec![a], con("Str"))], con("Unit")),
             "pow" => {
                 self.deferred.push((a.clone(), "Num".into(), sp));
                 func(vec![a.clone(), a.clone()], a)
@@ -1100,6 +1105,9 @@ impl Checker {
                             _ => return Err(terr(args[0].span, "`spawn` takes a lambda, `spawn(fn() => work(x))`, or the name of a function without parameters")),
                         }
                     }
+                    if n == crate::contracts::REQUIRES || n == crate::contracts::ENSURES {
+                        return self.contract(n == crate::contracts::ENSURES, &args[0], &args[1]);
+                    }
                     if n == "#yield" {
                         let t = self.expr(&args[0])?;
                         return match self.yield_stack.last().cloned().flatten() {
@@ -1240,6 +1248,7 @@ impl Checker {
                         Some(a) => self.type_from_ann(a, &mut tvars, sp)?,
                         None => self.fresh(),
                     };
+                    let t = self.result_type.take().unwrap_or(t);
                     self.rec_lam.push(((addr(e), i), t.clone()));
                     self.bind(&p.name, t.clone(), false);
                     pts.push(t);
@@ -1281,6 +1290,9 @@ impl Checker {
                 Ok(tr)
             }
             ExprKind::CallNamed(..) => Err(terr(sp, "internal: named arguments were not resolved")),
+            ExprKind::Try(_) if self.contract_floor == Some(self.lambda_floor.len()) => {
+                Err(terr(sp, "`?` has nothing to return from in a contract: take the value apart with `match` in a function, and use that"))
+            }
             ExprKind::Try(x) => {
                 let tx = self.expr(x)?;
                 let ret = self.ret_stack.last().cloned().ok_or_else(|| terr(sp, "`?` can only be used inside a function"))?;
@@ -1729,6 +1741,37 @@ impl Checker {
         }
     }
 
+    /// A contract's hidden call (contracts.rs): `fn() => COND` and `fn() => MESSAGE`, taking the
+    /// returned value in an `ensures`.
+    fn contract(&mut self, ensures: bool, cond: &Expr, message: &Expr) -> TResult<Type> {
+        let ret = self.ret_stack.last().cloned().expect("contracts are in a function's body");
+        for (lam, want, what) in [(cond, "Bool", "condition"), (message, "Str", "message")] {
+            let ExprKind::Lambda(params, body) = &lam.kind else { unreachable!("made by the parser") };
+            for v in crate::graph::lambda_free_names(params, body) {
+                if let Some((_, l)) = self.lookup_local(&v) {
+                    self.contract_vals.push((lam.span, v.clone(), l.ty.clone()));
+                }
+            }
+            if ensures {
+                let result = &params[0].name;
+                let names = crate::graph::free_names_expr(body);
+                if names.contains(result) {
+                    self.contract_vals.push((lam.span, result.clone(), ret.clone()));
+                }
+            }
+            self.result_type = ensures.then(|| ret.clone());
+            self.contract_floor = Some(self.lambda_floor.len() + 1);
+            let t = self.expr(lam)?;
+            self.contract_floor = None;
+            let got = match self.resolve(&t) {
+                Type::Con(_, parts) => parts.last().cloned().expect("a function type has a result"),
+                Type::Var(_) => unreachable!("a lambda has a function type"),
+            };
+            self.unify(&got, &con(want), body.span).map_err(|_| terr(body.span, format!("a contract's {}: expected {}, found {}", what, want, self.show(&got))))?;
+        }
+        Ok(con("Unit"))
+    }
+
     fn infer_fn(&mut self, f: &FnDef, self_ty: &Type) -> TResult<()> {
         let mut tvars = HashMap::new();
         let mut pts = Vec::new();
@@ -1824,6 +1867,28 @@ enum Reach {
 }
 
 impl Checker {
+    /// Something in a value of type `t` that a contract can't use: calling or reading it could have
+    /// an effect.
+    fn unknown_effect(&self, t: &Type, seen: &mut Vec<String>) -> Option<&'static str> {
+        let Type::Con(n, args) = self.resolve(t) else { return None };
+        match n.as_str() {
+            "Fn" => return Some("a function"),
+            "Task" => return Some("a task"),
+            "Gen" => return Some("a generator"),
+            "Sys" | "Dir" | "Net" | "Py" | "Conn" | "Lines" => return Some("access to the outside world"),
+            _ => {}
+        }
+        if let Some(w) = args.iter().find_map(|x| self.unknown_effect(x, seen)) {
+            return Some(w);
+        }
+        let ctors = self.adts.get(&n)?;
+        if seen.contains(&n) {
+            return None;
+        }
+        seen.push(n.clone());
+        ctors.iter().flat_map(|c| &self.ctors[c].fields).find_map(|f| self.unknown_effect(f, seen))
+    }
+
     fn task_reach(&self, t: &Type, seen: &mut Vec<String>) -> Reach {
         let Type::Con(n, args) = self.resolve(t) else { return Reach::Free };
         let mut r = match n.as_str() {
@@ -1928,6 +1993,9 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
         task_exprs: vec![],
         lam_caps: vec![],
         spawn_caps: vec![],
+        contract_vals: vec![],
+        result_type: None,
+        contract_floor: None,
         rec_binds: vec![],
         float_recs: vec![],
         local_tys: vec![],
@@ -2275,6 +2343,15 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
             return Err(terr(m.span, "`main` takes at most one parameter: `fn main(sys)` receives the system capability"));
         }
     }
+    // contracts (K1): checking one changes nothing. What a value holding a function or a
+    // capability would do is unknown, so a contract can't use one; the rest is found by following
+    // the functions it mentions
+    for (sp, v, t) in &c.contract_vals {
+        if let Some(what) = c.unknown_effect(t, &mut vec![]) {
+            return Err(terr(*sp, format!("a contract can't use `{}`, which holds {}: checking a contract must not change anything", crate::hygiene::shown(v), what)));
+        }
+    }
+    crate::contracts::check_effects(prog)?;
     // scoped tasks (28b): a task never outlives the function that spawned it, and can't reach
     // the outside world
     if c.uses_spawn {
@@ -2324,6 +2401,7 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
     }
     let ctors = c.ctors.iter().map(|(k, v)| (k.clone(), (v.adt.clone(), v.fields.len()))).collect();
     let mut info = TypeInfo::default();
+    info.contracts = prog.items.iter().any(|i| matches!(i, Item::Fn(f) if !f.contracts.is_empty()));
     info.float_recs = c.float_recs.iter().map(|(_, k, n)| (k.clone(), *n)).collect();
     for (a, t) in &c.rec_exprs {
         info.exprs.insert(*a, c.repr(t));

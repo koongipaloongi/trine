@@ -13,7 +13,9 @@
 //! computed when it is shown. The text for messages and tools is in `FnDef::contracts`.
 
 use crate::ast::*;
+use crate::error::Error;
 use crate::lexer::{Tok, Token};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const REQUIRES: &str = "#requires";
 pub const ENSURES: &str = "#ensures";
@@ -72,4 +74,140 @@ pub fn marker(ensures: bool, cond: Expr, message: Option<Expr>, span: Span) -> S
     let lambda = |body: Expr| ex(ExprKind::Lambda(params.clone(), Box::new(body)));
     let name = if ensures { ENSURES } else { REQUIRES };
     Stmt::Expr(ex(ExprKind::Call(Box::new(ex(ExprKind::Var(name.into()))), vec![lambda(cond), lambda(message)])))
+}
+
+/// A contract's hidden call: (is it an `ensures`, the call)
+fn as_marker(s: &Stmt) -> Option<(bool, &Expr)> {
+    let Stmt::Expr(e) = s else { return None };
+    let ExprKind::Call(f, _) = &e.kind else { return None };
+    match &f.kind {
+        ExprKind::Var(n) if n == REQUIRES => Some((false, e)),
+        ExprKind::Var(n) if n == ENSURES => Some((true, e)),
+        _ => None,
+    }
+}
+
+/// The block that starts with a function's contracts: its body, or inside the `match`es that take
+/// its tuple parameters apart. Adds the names bound on the way.
+fn head<'a>(body: &'a Block, bound: &mut HashSet<String>) -> Option<&'a Block> {
+    for s in body {
+        match s {
+            // (nothing but contracts comes before a contract)
+            _ if as_marker(s).is_some() => return Some(body),
+            Stmt::Let { name, .. } => {
+                bound.insert(name.clone());
+            }
+            Stmt::Expr(Expr { kind: ExprKind::Match(_, arms), .. }) if arms.len() == 1 => return head(&arms[0].body, bound),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// What calling a builtin does that a contract can't: (`a contract can't ...`, "`f` ...")
+fn builtin_effect(n: &str) -> Option<(&'static str, &'static str)> {
+    match n {
+        "print" | "eprint" => Some(("print", "prints")),
+        "exit" => Some(("exit the program", "exits the program")),
+        "spawn" => Some(("start a task", "starts a task")),
+        "wait" => Some(("wait for a task", "waits for a task")),
+        _ => None,
+    }
+}
+
+/// Checking a contract changes nothing (K1): follow every function its conditions and messages
+/// mention, through the functions those mention (a trait method's dispatcher mentions every impl).
+/// Values that hold functions or capabilities are the type checker's part.
+pub fn check_effects(prog: &Program) -> Result<(), Error> {
+    let fns: HashMap<&str, &FnDef> = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some((f.name.as_str(), f)) } else { None }).collect();
+    // functions found to have no effect
+    let mut pure: HashSet<String> = HashSet::new();
+    for item in &prog.items {
+        let Item::Fn(f) = item else { continue };
+        if f.contracts.is_empty() {
+            continue;
+        }
+        let mut bound: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        let Some(block) = head(&f.body, &mut bound) else { continue };
+        for (_, call) in block.iter().map_while(as_marker) {
+            for name in crate::graph::free_names_expr(call) {
+                if bound.contains(&name) {
+                    continue;
+                }
+                if let Some(path) = effect(&name, &fns, &mut pure) {
+                    let mut at = call.span;
+                    crate::isolation::visit_expr(call, &mut |e| {
+                        if matches!(&e.kind, ExprKind::Var(n) if *n == name) {
+                            at = e.span;
+                        }
+                    });
+                    return Err(Error::new(at, describe(&path, &fns)).kind("type error"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The shortest way from the function `name` to an effect, if there is one: the names of the
+/// functions called, ending with the builtin or C function that has it.
+fn effect(name: &str, fns: &HashMap<&str, &FnDef>, pure: &mut HashSet<String>) -> Option<Vec<String>> {
+    let mut from: HashMap<String, Option<String>> = HashMap::from([(name.to_string(), None)]);
+    let mut queue = VecDeque::from([name.to_string()]);
+    while let Some(n) = queue.pop_front() {
+        if pure.contains(&n) {
+            continue;
+        }
+        let has_effect = match fns.get(n.as_str()) {
+            Some(f) => match &f.origin {
+                FnOrigin::Extern { symbol } => !crate::ffi::is_pure(symbol),
+                _ => {
+                    for m in crate::graph::free_names(f) {
+                        if !from.contains_key(&m) {
+                            from.insert(m.clone(), Some(n.clone()));
+                            queue.push_back(m);
+                        }
+                    }
+                    false
+                }
+            },
+            None => builtin_effect(&n).is_some(),
+        };
+        if has_effect {
+            let mut path = vec![n];
+            while let Some(Some(m)) = from.get(path.last().unwrap()) {
+                path.push(m.clone());
+            }
+            path.reverse();
+            return Some(path);
+        }
+    }
+    pure.extend(from.into_keys());
+    None
+}
+
+fn describe(path: &[String], fns: &HashMap<&str, &FnDef>) -> String {
+    let (first, last) = (&path[0], path.last().unwrap());
+    let c_function = fns.contains_key(last.as_str());
+    if path.len() == 1 {
+        return match builtin_effect(first) {
+            Some((verb, _)) if !c_function => format!("a contract can't {}: checking a contract must not change anything", verb),
+            _ => format!("`{}` is a C function that may do anything, so it can't be used in a contract", first),
+        };
+    }
+    let does = match builtin_effect(last) {
+        Some((_, does)) if !c_function => does.to_string(),
+        _ => format!("calls the C function `{}`", last),
+    };
+    // a trait method's dispatcher, then the impl it calls: only the impl is something to look at
+    let steps: Vec<&String> = path.iter().enumerate().filter(|(i, n)| !path.get(i + 1).map_or(false, |m| m.starts_with(&format!("{}@", n)))).map(|(_, n)| n).collect();
+    let shown = |n: &str| match n.split_once('@') {
+        Some((method, ty)) => format!("`{}` for {}", method, ty),
+        None => format!("`{}`", crate::hygiene::shown(n)),
+    };
+    let mut how = format!("{} calls {}", shown(steps[0]), shown(steps[1]));
+    for n in &steps[2..] {
+        how += &format!(", which calls {}", shown(n));
+    }
+    format!("`{}` {}, so it can't be used in a contract ({})", crate::hygiene::shown(first), does, how)
 }

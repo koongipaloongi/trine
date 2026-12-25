@@ -3243,3 +3243,56 @@ fn formatter_spaces_contracts_like_keywords() {
     let (ok, out, err) = on_source("fmtown", own, &["fmt", "--stdout"]);
     assert!(ok && out.contains("  requires(x > 0)\n"), "{}{}", out, err);
 }
+
+#[test]
+fn contracts_are_typed() {
+    let cases = [
+        ("  requires x\n  x\n", "a contract's condition: expected Bool, found Int"),
+        ("  requires x > 0, x\n  x\n", "a contract's message: expected Str, found Int"),
+        ("  ensures result\n  x\n", "a contract's condition: expected Bool, found Int"),
+        ("  ensures len(result) > 0\n  x\n", "Int"),
+        ("  requires result > 0\n  x\n", "unknown name `result`"),
+        ("  requires y > 0\n  let y = x\n  y\n", "unknown name `y`"),
+        ("  requires Some(x)? > 0\n  x\n", "`?` has nothing to return from in a contract"),
+    ];
+    for (body, want) in cases {
+        let src = format!("fn f(x: Int) -> Int:\n{}\nfn main():\n  print(f(1))\n", body);
+        let (ok, _, err) = on_source("typed", &src, &["check"]);
+        assert!(!ok && err.contains(want), "{}\nwanted {:?}, got:\n{}", src, want, err);
+    }
+    // the result's type comes from the function, declared or not, and a record's fields are known
+    let good = "type P = P(x: Int, y: Int)\n\nfn mk(x: Int) -> P:\n  ensures result.x == x\n  P(x, 0)\n\nfn inferred(x):\n  ensures result > x\n  x + 1\n\nfn main():\n  print(mk(1).x, inferred(1))\n";
+    let (ok, _, err) = on_source("typedok", good, &["check"]);
+    assert!(ok, "{}", err);
+}
+
+#[test]
+fn contracts_have_no_effects() {
+    let rest = "\nfn main(sys):\n  print(1)\n";
+    let refused = [
+        ("fn f(x: Int) -> Int:\n  requires print(x) == ()\n  x\n", "a contract can't print"),
+        ("fn log(x: Int):\n  print(x)\n\nfn is_ok(x: Int) -> Bool:\n  log(x)\n  true\n\nfn f(x: Int) -> Int:\n  requires is_ok(x)\n  x\n", "`is_ok` prints, so it can't be used in a contract (`is_ok` calls `log`, which calls `print`)"),
+        ("trait Good:\n  fn good(self) -> Bool\n\nimpl Good for Int:\n  fn good(self) -> Bool: true\n\nimpl Good for Str:\n  fn good(self) -> Bool:\n    print(self)\n    true\n\nfn f(x: Int) -> Int:\n  requires good(x)\n  x\n", "`good` prints, so it can't be used in a contract"),
+        ("fn why(x: Int) -> Str:\n  eprint(\"no\")\n  \"why\"\n\nfn f(x: Int) -> Int:\n  requires x > 0, why(x)\n  x\n", "`why` prints"),
+        ("fn stop(x: Int) -> Bool:\n  exit(3)\n  true\n\nfn f(x: Int) -> Int:\n  ensures stop(result)\n  x\n", "`stop` exits the program"),
+        ("async fn later(x: Int) -> Bool:\n  true\n\nfn f(x: Int) -> Int:\n  requires await later(x)\n  x\n", "a contract can't"),
+        ("extern fn getpid() -> Int\n\nfn f(x: Int) -> Int:\n  requires getpid() > 0\n  x\n", "`getpid` is a C function"),
+        ("fn f(x: Int, ok: (Int) -> Bool) -> Int:\n  requires ok(x)\n  x\n", "a contract can't use `ok`, which holds a function"),
+        ("type Rule = Rule(ok: (Int) -> Bool)\n\nfn f(r: Rule) -> Int:\n  requires r == r\n  1\n", "a contract can't use `r`, which holds a function"),
+        ("fn f(d: Dir) -> Int:\n  requires list_dir(d) == list_dir(d)\n  1\n", "a contract can't use `d`, which holds"),
+        ("fn f((d, n): (Dir, Int)) -> Int:\n  requires list_dir(d) == list_dir(d)\n  n\n", "a contract can't use `d`, which holds"),
+        ("fn f(x: Int) -> (Int) -> Int:\n  ensures result(1) > 0\n  fn(y) => x + y\n", "a contract can't use `result`, which holds a function"),
+    ];
+    for (src, want) in refused {
+        let (ok, _, err) = on_source("effect", &format!("{}{}", src, rest), &["check"]);
+        assert!(!ok && err.contains(want), "{}\nwanted {:?}, got:\n{}", src, want, err);
+    }
+    let (_, out, err) = on_source("effectjson", &format!("{}{}", refused[1].0, rest), &["check", "--json"]);
+    assert!(format!("{}{}", out, err).contains("contract-effect"), "{}{}", out, err);
+    let (_, out, err) = on_source("placejson", "fn f(x: Int) -> Int:\n  print(x)\n  requires x > 0\n  x\n", &["check", "--json"]);
+    assert!(format!("{}{}", out, err).contains("contract-place"), "{}{}", out, err);
+
+    let accepted = "extern fn hypot(x: Float, y: Float) -> Float\n\ntrait Good:\n  fn good(self) -> Bool\n\nimpl Good for Int:\n  fn good(self) -> Bool: self > 0\n\nfn every(xs: List[Int], ok: (Int) -> Bool) -> Bool:\n  for x in xs:\n    if not ok(x): return false\n  true\n\nfn even(n: Int) -> Bool:\n  if n == 0: true else: not even(n - 1)\n\nfn f(xs: List[Int], print: Int) -> Int:\n  requires every(xs, fn(x) => x > 0)\n  requires even(len(xs)), \"odd\"\n  requires good(print) and hypot(3.0, 4.0) == 5.0\n  ensures result == len(xs)\n  len(xs)\n\nfn main():\n  let n = f([1, 2], 1)\n";
+    let (ok, _, err) = on_source("pure", accepted, &["check"]);
+    assert!(ok, "{}", err);
+}

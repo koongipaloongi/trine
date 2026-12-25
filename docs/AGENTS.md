@@ -92,6 +92,9 @@ An error:
 | `task-authority` | a task (`spawn`, an `async fn` call) given a Sys, a Dir, Python or a function value | needs a decision (pass `net(sys)` or data) |
 | `task-moved` | a connection or line reader used after it moved into a task, or taken by tasks in a loop | needs a decision |
 | `async-as-value` | an `async fn` used as a value instead of called | needs a decision |
+| `contract-place` | a `requires` or `ensures` that isn't one of the first lines of a function's body, or on something that can't have one (`main`, a generator, a test) | needs a decision (move it up) |
+| `contract-effect` | a contract's condition or message that prints, exits, starts or waits for a task, calls a C function, or uses a value holding a function or a capability | needs a decision (use a function without effects) |
+| `contract-broken` | a `requires` or `ensures` was false (runtime): the message says whether the caller or the function is at fault | needs a decision |
 | `yield-outside-generator` | `yield` in a function that isn't a generator | needs a decision (declare `yields T`) |
 | `generator-returns` | `return` with a value in a generator | needs a decision |
 | `type-too-large` | a type would have over 100,000 parts written out (it doubles, as `let b = (a, a)` repeated does); checking stops instead of taking exponential time | needs a decision |

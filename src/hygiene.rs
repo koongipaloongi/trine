@@ -27,7 +27,21 @@ fn renamed(n: &str) -> String {
     format!("{}'", n)
 }
 
+/// Mark `b`'s references to `names` from outside it (`limit` -> `#b.limit`), so that it can be put
+/// anywhere in a function whose own bindings `protect` then renames.
+pub fn mark_free(b: &mut Block, names: &HashSet<String>) {
+    let none = HashSet::new();
+    Walker { mode: Mode::Mark, scopes: vec![HashSet::new()], globals: &none, reserved: names }.block(b);
+}
+
+/// Rename `b`'s own bindings of `names`, then turn the marked references into the plain names.
+pub fn protect(b: &mut Block, names: &HashSet<String>) {
+    let none = HashSet::new();
+    Walker { mode: Mode::Rename, scopes: vec![HashSet::new()], globals: &none, reserved: names }.block(b);
+}
+
 pub fn run(prog: &mut Program) {
+    let generated: HashSet<String> = GENERATED.iter().map(|n| n.to_string()).collect();
     let reserved = |n: &str| GENERATED.contains(&n);
     // the program's own functions with a reserved name
     let mut globals: HashSet<String> = HashSet::new();
@@ -46,7 +60,7 @@ pub fn run(prog: &mut Program) {
                 strip_markers(&mut f.body);
                 continue;
             }
-            let mut w = Walker { plain: false, scopes: vec![HashSet::new()], globals: &globals };
+            let mut w = Walker { mode: Mode::Rename, scopes: vec![HashSet::new()], globals: &globals, reserved: &generated };
             for p in f.params.iter_mut() {
                 w.bind(&mut p.name);
             }
@@ -58,32 +72,48 @@ pub fn run(prog: &mut Program) {
 /// `#b.x` -> `x` in code that needs no renaming
 fn strip_markers(b: &mut Block) {
     let none = HashSet::new();
-    let mut w = Walker { plain: true, scopes: vec![HashSet::new()], globals: &none };
+    let mut w = Walker { mode: Mode::Strip, scopes: vec![HashSet::new()], globals: &none, reserved: &none };
     w.block(b);
 }
 
-struct Walker<'a> {
+#[derive(PartialEq)]
+enum Mode {
+    /// rename bindings of the reserved names, and strip markers
+    Rename,
     /// only strip markers (library code)
-    plain: bool,
+    Strip,
+    /// mark the references to reserved names that nothing in the code binds
+    Mark,
+}
+
+struct Walker<'a> {
+    mode: Mode,
     scopes: Vec<HashSet<String>>,
     globals: &'a HashSet<String>,
+    reserved: &'a HashSet<String>,
 }
 
 impl Walker<'_> {
     /// A binding: renamed if reserved, and in scope from here
     fn bind(&mut self, n: &mut String) {
-        if !self.plain && GENERATED.contains(&n.as_str()) {
+        if self.mode != Mode::Strip && self.reserved.contains(n.as_str()) {
             self.scopes.last_mut().unwrap().insert(n.clone());
-            *n = renamed(n);
+            if self.mode == Mode::Rename {
+                *n = renamed(n);
+            }
         }
     }
 
     /// A reference: to a renamed binding (the innermost one with that name), the builtin
     /// (generated `#b.` references), or left alone
     fn refer(&self, n: &mut String) {
-        if let Some(b) = n.strip_prefix("#b.") {
+        if self.mode == Mode::Mark {
+            if self.reserved.contains(n.as_str()) && !self.scopes.iter().any(|s| s.contains(n.as_str())) {
+                *n = builtin_ref(n);
+            }
+        } else if let Some(b) = n.strip_prefix("#b.") {
             *n = b.to_string();
-        } else if GENERATED.contains(&n.as_str()) && (self.scopes.iter().any(|s| s.contains(n.as_str())) || self.globals.contains(n.as_str())) {
+        } else if self.reserved.contains(n.as_str()) && (self.scopes.iter().any(|s| s.contains(n.as_str())) || self.globals.contains(n.as_str())) {
             *n = renamed(n);
         }
     }

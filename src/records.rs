@@ -274,8 +274,11 @@ impl De<'_> {
             let (cond, message) = (self.expr(cond), self.expr(message));
             checks.add(c, cond, message);
         }
-        let (entry, exit) = checks.finish();
+        let (entry, mut exit) = checks.finish();
         out.extend(entry);
+        // the functions the `ensures` use: where they are checked, the body may have its own names
+        let outside = crate::contracts::outside_names(&exit, bound);
+        crate::hygiene::mark_free(&mut exit, &outside);
         self.exit = exit;
         if self.exit.is_empty() {
             for s in rest {
@@ -300,6 +303,7 @@ impl De<'_> {
             }
         }
         self.exit = vec![];
+        crate::hygiene::protect(&mut out, &outside);
         out
     }
 

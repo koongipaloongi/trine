@@ -165,6 +165,19 @@ impl<'a> Checks<'a> {
     }
 }
 
+/// The names a function's `ensures` checks use from outside it: functions, methods and builtins.
+/// `bound`: its parameters.
+pub fn outside_names(exit: &Block, bound: &[String]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for s in exit {
+        if let Stmt::Expr(e) = s {
+            names.extend(crate::graph::free_names_expr(e));
+        }
+    }
+    names.retain(|n| n != RESULT && !n.starts_with('#') && !bound.contains(n));
+    names
+}
+
 /// Does a statement of `b` bind or assign the name `n`, not looking inside expressions?
 fn block(b: &[Stmt], n: &str) -> bool {
     b.iter().any(|s| match s {

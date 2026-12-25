@@ -3492,6 +3492,15 @@ fn ensures_is_checked_at_every_exit() {
     }
 }
 
+/// A function an `ensures` calls is that function, whatever the body calls its own: a local with the
+/// same name used to be called instead, so a broken promise could pass.
+#[test]
+fn ensures_calls_what_it_names() {
+    let src = std::fs::read_to_string(root().join("tests/contracts/hidden_names.tr")).unwrap();
+    let before = "6 2 4 3 Some(4) Some(2) None\n4\n";
+    fails_everywhere("hidden", &src, before, "52:11", "`last` broke its contract: ensures result <= limit()", &["  in `"]);
+}
+
 /// `len(parameter)` in an `ensures` is read on entry, so the body still updates the list in place
 /// (kept to the end, it is copied on every call: 80 times slower when measured)
 #[test]

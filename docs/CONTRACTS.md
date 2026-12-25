@@ -25,7 +25,8 @@ bank.tr:2:12: runtime error: the caller of `withdraw` broke its contract: requir
   show the values). COND is a Bool.
 - They are the first lines of the function's body, in any order, and a body follows them.
 - In an `ensures` and its message, `result` is the value the function returns. Parameters mean the
-  values the function was called with, even if the body reuses their names. A function with an
+  values the function was called with, and functions the condition calls are the ones it names, even
+  if the body reuses those names. A function with an
   `ensures` can't have a parameter called `result`.
 - Functions, `async` functions and the methods of an `impl` can have them. `main` (nothing calls
   it), generators, C functions, lambdas, tests and a trait's declarations can't.

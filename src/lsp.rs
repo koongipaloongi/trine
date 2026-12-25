@@ -203,6 +203,8 @@ struct Analysis {
     defs: Vec<(String, String, u32, u32)>,
     /// every function header in this file: line and parameter names (definitions of parameters)
     headers: Vec<(u32, Vec<String>)>,
+    /// function name -> its contracts, a line each
+    contracts: HashMap<String, String>,
 }
 
 struct Doc {
@@ -428,10 +430,14 @@ fn analyze(path: &str, text: &str) -> (Vec<J>, Option<Analysis>) {
                 defs.push((name.to_string(), file, line, sp.col));
             };
             let mut headers = Vec::new();
+            let mut contracts = HashMap::new();
             for it in &prog.items {
                 match it {
                     Item::Fn(f) if matches!(f.origin, FnOrigin::User | FnOrigin::Extern { .. }) => {
                         add(&f.name, f.span);
+                        if !f.contracts.is_empty() {
+                            contracts.insert(f.name.clone(), f.contracts.iter().map(|c| format!("\n{} {}", c.word(), c.text)).collect::<String>());
+                        }
                         if f.span.line < base {
                             headers.push((f.span.line, f.params.iter().map(|p| p.name.clone()).collect()));
                         }
@@ -446,7 +452,7 @@ fn analyze(path: &str, text: &str) -> (Vec<J>, Option<Analysis>) {
                     _ => {}
                 }
             }
-            (diags, Some(Analysis { fn_types: c.fn_types.clone(), ctors: c.ctors.clone(), locals, fns, defs, headers }))
+            (diags, Some(Analysis { fn_types: c.fn_types.clone(), ctors: c.ctors.clone(), locals, fns, defs, headers, contracts }))
         }
     }
 }
@@ -474,7 +480,7 @@ fn hover(a: &Analysis, word: &str, line1: u32) -> Option<String> {
         return Some(format!("{} : {}", n, t));
     }
     if let Some((n, t)) = a.fn_types.iter().find(|(n, _)| n == word) {
-        return Some(format!("fn {} : {}", n, t));
+        return Some(format!("fn {} : {}{}", n, t, a.contracts.get(n).map_or("", |c| c)));
     }
     if let Some((ty, arity)) = a.ctors.get(word) {
         return Some(format!("{} : a constructor of {} ({} field(s))", word, ty, arity));

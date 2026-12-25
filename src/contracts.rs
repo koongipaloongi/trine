@@ -200,7 +200,7 @@ pub fn pattern_binds(p: &Pattern, n: &str) -> bool {
 
 /// The block that starts with a function's contracts: its body, or inside the `match`es that take
 /// its tuple parameters apart. Adds the names bound on the way.
-fn head<'a>(body: &'a Block, bound: &mut HashSet<String>) -> Option<&'a Block> {
+pub fn head<'a>(body: &'a Block, bound: &mut HashSet<String>) -> Option<&'a Block> {
     for s in body {
         match s {
             // (nothing but contracts comes before a contract)

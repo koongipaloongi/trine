@@ -77,6 +77,12 @@ pub struct Contract {
     pub span: Span,
 }
 
+impl Contract {
+    pub fn word(&self) -> &'static str {
+        if self.ensures { "ensures" } else { "requires" }
+    }
+}
+
 /// A method signature in a trait. The first parameter is `self`; `Self` names the implementing type.
 #[derive(Clone, Debug)]
 pub struct MethodSig {

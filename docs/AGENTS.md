@@ -104,6 +104,7 @@ An error:
 | `var-never-reassigned` (warning, `trine lint`) | a `var` nobody assigns | certain: `let` |
 | `unused-variable` (warning) | a `let`/`var` never read | likely: rename to `_name` |
 | `unused-function` (warning) | nothing calls it | needs a decision |
+| `contract-copies` (warning) | an `ensures` uses a list, map or string parameter that the body updates, so every call copies it | needs a decision (a condition on `len(...)` doesn't) |
 
 Codes are stable; messages may be reworded.
 

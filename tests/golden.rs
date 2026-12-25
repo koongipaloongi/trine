@@ -3434,3 +3434,80 @@ fn ensures_len_keeps_updates_in_place() {
     let (without, with) = (time(""), time("  ensures len(result) == len(xs) + 1\n"));
     assert!(with < without * 10, "{:?} with the contract, {:?} without", with, without);
 }
+
+#[test]
+fn contracts_are_part_of_a_definition() {
+    let dir = std::env::temp_dir().join(format!("trine-contract-hash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plain = "fn take(have: Int, n: Int) -> Int:\n  have - n\n\nfn main():\n  print(take(3, 1))\n";
+    let with = plain.replace("  have - n\n", "  requires n > 0, \"nothing to take\"\n  ensures result < have\n  have - n\n");
+    let take = |src: &str| hashes(src, &dir).into_iter().find(|(n, _)| n == "take").unwrap().1;
+    let base = take(&with);
+    for (what, from, to) in [
+        ("renamed parameters", "have", "stock"),
+        ("layout and comments", "  requires n > 0, ", "  # how many\n  requires   n>0 ,   "),
+    ] {
+        let other = with.replace(from, to);
+        assert!(other != with && take(&other) == base, "{}", what);
+    }
+    for (what, from, to) in [
+        ("a condition", "n > 0", "n > 1"),
+        ("a message", "nothing to take", "nothing"),
+        ("no message", ", \"nothing to take\"", ""),
+        ("one removed", "  ensures result < have\n", ""),
+        ("the other kind", "ensures result < have", "requires n < have"),
+    ] {
+        let other = with.replace(from, to);
+        assert!(other != with && take(&other) != base, "{}", what);
+    }
+    assert_ne!(take(plain), base);
+    std::fs::write(dir.join("a.tr"), plain).unwrap();
+    std::fs::write(dir.join("b.tr"), &with).unwrap();
+    let (ok, out, err) = trine(&["semdiff", dir.join("a.tr").to_str().unwrap(), dir.join("b.tr").to_str().unwrap()]);
+    assert!(ok && out.contains("take"), "{}{}", out, err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tools_show_contracts() {
+    let src = "# Takes some.\nfn take(have: Int, n: Int) -> Int:\n  requires n>0, \"nothing to take\"\n  ensures result < have\n  have - n\n\nfn main():\n  print(take(3, 1))\n";
+    let (ok, out, err) = on_source("doc", src, &["doc"]);
+    assert!(ok && out.contains("`take : (Int, Int) -> Int`\n\n- requires `n > 0`\n- ensures `result < have`\n"), "{}{}", out, err);
+
+    use std::io::Write;
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("lsp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut inp = p.stdin.take().unwrap();
+    let text = src.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    for m in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+        format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///tmp/t.tr","text":"{}"}}}}}}"#, text),
+        r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///tmp/t.tr"},"position":{"line":7,"character":9}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"exit"}"#.to_string(),
+    ] {
+        write!(inp, "Content-Length: {}\r\n\r\n{}", m.len(), m).unwrap();
+    }
+    drop(inp);
+    let out = String::from_utf8_lossy(&p.wait_with_output().unwrap().stdout).into_owned();
+    assert!(out.contains(r"fn take : (Int, Int) -> Int\nrequires n > 0\nensures result < have"), "{}", out);
+}
+
+/// An `ensures` that needs the whole of a list the body updates makes every call copy it
+#[test]
+fn lint_warns_when_a_contract_makes_an_update_copy() {
+    let f = |contract: &str, body: &str| format!("fn f(xs: List[Int], x: Int) -> List[Int]:\n  ensures {}\n{}\nfn main():\n  print(f([1], 2))\n", contract, body);
+    let want = "keeps `xs` until `f` returns, so updating it copies it";
+    let push = "  push(xs, x)\n";
+    let loops = "  var ys = xs\n  for i in range(len(ys)):\n    ys[i] = x\n  ys\n";
+    for (src, warns) in [
+        (f("result != xs", push), true),
+        (f("result != xs", loops), true),
+        (f("len(result) > len(xs)", push), false),
+        (f("result != xs", "  [x]\n"), false),
+    ] {
+        let (_, out, err) = on_source("lint", &src, &["lint"]);
+        assert_eq!(format!("{}{}", out, err).contains(want), warns, "{}\n{}{}", src, out, err);
+    }
+    let (_, out, err) = on_source("lintjson", &f("result != xs", push), &["lint", "--json"]);
+    assert!(format!("{}{}", out, err).contains("contract-copies"), "{}{}", out, err);
+}

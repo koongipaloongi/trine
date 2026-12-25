@@ -38,6 +38,7 @@ pub fn code(e: &Error) -> &'static str {
     let table: &[(&str, &str)] = &[
         // (first: a contract's own message can say anything)
         ("broke its contract", "contract-broken"),
+        ("this contract keeps", "contract-copies"),
         ("can't have a contract", "contract-place"),
         ("has a contract but no body", "contract-place"),
         ("a contract is part of what a function promises", "contract-place"),

@@ -650,7 +650,11 @@ fn doc_file(path: &std::path::Path, k: u32, src: &str, items: &[&ast::Item], che
             }
             ast::Item::Fn(f) if f.origin == ast::FnOrigin::User && shown(&f.name) && parser::test_name(&f.name).is_none() => {
                 let ty = types.get(f.name.as_str()).copied().unwrap_or("?");
-                (format!("fn `{}`", f.name), f.span.line - base, format!("`{} : {}`\n", f.name, ty))
+                let mut contracts: String = f.contracts.iter().map(|c| format!("- {} `{}`\n", c.word(), c.text)).collect();
+                if !contracts.is_empty() {
+                    contracts.insert(0, '\n');
+                }
+                (format!("fn `{}`", f.name), f.span.line - base, format!("`{} : {}`\n{}", f.name, ty, contracts))
             }
             _ => continue,
         };

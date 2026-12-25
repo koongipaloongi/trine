@@ -5,6 +5,8 @@
 //! - `var-never-reassigned`: a `var` nobody assigns to (fix: `let`, certain)
 //! - `unused-variable`: a `let`/`var` never read (fix: rename to `_name`, likely)
 //! - `unused-function`: a function nothing calls (no fix: delete it or call it)
+//! - `contract-copies`: an `ensures` that keeps a list alive which the body updates (no fix: a
+//!   cheaper condition, such as one about its length)
 
 use crate::ast::{Block, Expr, ExprKind, FnDef, Item, Pattern, Program, Span, Stmt};
 use crate::error::Error;
@@ -174,6 +176,72 @@ fn function(f: &FnDef, out: &mut Vec<Error>) {
     }
 }
 
+/// An `ensures` that uses a parameter other than through `len` keeps it until the function returns,
+/// so an update of it in the body has to copy it.
+fn contract_copies(f: &FnDef, out: &mut Vec<Error>) {
+    use crate::isolation::{visit_block, visit_expr};
+    const UPDATES: &[&str] = &["push", "pop", "truncate", "swap", "add", "remove", "set"];
+    if !f.contracts.iter().any(|c| c.ensures) {
+        return;
+    }
+    let is = |e: &Expr, names: &[String]| matches!(&e.kind, ExprKind::Var(n) if names.contains(n));
+    let mut mentioned: Vec<(Span, &Expr)> = Vec::new();
+    let mut names: Vec<String> = f.params.iter().map(|p| p.name.clone()).collect();
+    let mut bound = std::collections::HashSet::new();
+    let Some(block) = crate::contracts::head(&f.body, &mut bound) else { return };
+    names.extend(bound);
+    for (s, c) in block.iter().zip(&f.contracts).filter(|(_, c)| c.ensures) {
+        if let Some((_, cond, message)) = crate::contracts::as_marker(s) {
+            mentioned.extend([(c.span, cond), (c.span, message)]);
+        }
+    }
+    let body: Block = block[f.contracts.len()..].to_vec();
+    for p in &names {
+        let one = std::slice::from_ref(p);
+        let Some((span, _)) = mentioned.iter().find(|(_, e)| {
+            let (mut all, mut lens) = (0, 0);
+            visit_expr(e, &mut |e| {
+                all += is(e, one) as usize;
+                lens += matches!(&e.kind, ExprKind::Call(g, a) if matches!(&g.kind, ExprKind::Var(l) if l == "len") && a.len() == 1 && is(&a[0], one)) as usize;
+            });
+            all > lens
+        }) else { continue };
+        // p, and the variables that start as it (`var ys = xs`)
+        let mut same = vec![p.clone()];
+        let mut updated = false;
+        each_stmt(&body, &mut |s| match s {
+            Stmt::Let { name, value, .. } if is(value, &same) => same.push(name.clone()),
+            Stmt::Assign { target, index: Some(_), .. } => updated |= same.contains(target),
+            _ => {}
+        });
+        visit_block(&body, &mut |e| {
+            updated |= matches!(&e.kind, ExprKind::Call(g, a) if matches!(&g.kind, ExprKind::Var(u) if UPDATES.contains(&u.as_str())) && a.first().map_or(false, |x| is(x, &same)));
+        });
+        if updated {
+            let shown = crate::hygiene::shown;
+            out.push(Error::new(*span, format!("this contract keeps `{}` until `{}` returns, so updating it copies it (`len({})` alone doesn't)", shown(p), shown(&f.name), shown(p))).kind("warning"));
+        }
+    }
+}
+
+/// Every statement of a block and of the loops and branches in it, in order
+fn each_stmt(b: &Block, f: &mut dyn FnMut(&Stmt)) {
+    for s in b {
+        f(s);
+        match s {
+            Stmt::While { body, .. } | Stmt::For { body, .. } => each_stmt(body, f),
+            Stmt::Expr(Expr { kind: ExprKind::If(branches, els), .. }) => {
+                branches.iter().for_each(|(_, b)| each_stmt(b, f));
+                if let Some(b) = els {
+                    each_stmt(b, f);
+                }
+            }
+            Stmt::Expr(Expr { kind: ExprKind::Match(_, arms), .. }) => arms.iter().for_each(|a| each_stmt(&a.body, f)),
+            _ => {}
+        }
+    }
+}
+
 /// Warnings for a parsed program, in source order.
 /// Lint only the main file (the language server shows the open file's warnings)
 pub static ONLY_MAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -188,6 +256,7 @@ pub fn lint(prog: &Program) -> Vec<Error> {
             Item::Fn(f) if only_main && f.span.line >= crate::modules::LINE_BASE => {}
             Item::Fn(f) => {
                 function(f, &mut out);
+                contract_copies(f, &mut out);
                 // a recursive call doesn't make a function used
                 used.extend(crate::graph::free_names(f).into_iter().filter(|n| *n != f.name));
             }

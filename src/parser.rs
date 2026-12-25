@@ -624,7 +624,7 @@ impl Parser {
         };
         if contracts.iter().any(|c| c.ensures) {
             let result = crate::contracts::RESULT;
-            if params.iter().any(|p| p.name == result) || pats.iter().any(|(_, p, _)| binds(p, result)) {
+            if params.iter().any(|p| p.name == result) || pats.iter().any(|(_, p, _)| crate::contracts::pattern_binds(p, result)) {
                 return Err(Error::new(span, format!("`{}` has an `ensures`, where `result` is the value returned, so it can't have a parameter named `result`", name)).kind("syntax error"));
             }
         }
@@ -1869,15 +1869,6 @@ impl Parser {
             }
             other => Err(self.err(format!("expected a pattern, found {}", describe(&other)))),
         }
-    }
-}
-
-/// Does the pattern bind the name `n`?
-fn binds(p: &Pattern, n: &str) -> bool {
-    match p {
-        Pattern::Bind(b) => b == n,
-        Pattern::Ctor(_, ps, _) => ps.iter().any(|q| binds(q, n)),
-        _ => false,
     }
 }
 

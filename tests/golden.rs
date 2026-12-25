@@ -3296,3 +3296,141 @@ fn contracts_have_no_effects() {
     let (ok, _, err) = on_source("pure", accepted, &["check"]);
     assert!(ok, "{}", err);
 }
+
+const ENGINES: [&[&str]; 4] = [&["--interp"], &["--vm"], &["--native", "--debug"], &["--native"]];
+
+/// `src` run on each engine: every one must fail with `message` as its whole first line (after the
+/// position), after printing `out`; call stacks are the same, and left out of release native code
+fn fails_everywhere(tag: &str, src: &str, out: &str, at: &str, message: &str, stack: &[&str]) {
+    for engine in ENGINES {
+        let mut args = vec!["run"];
+        args.extend(engine);
+        let (ok, stdout, err) = on_source(tag, src, &args);
+        let first = err.lines().next().unwrap_or("");
+        assert!(!ok && first.ends_with(&format!("c.tr:{}: runtime error: {}", at, message)), "{:?}\n{}\nwanted {} {:?}, got:\n{}{}", engine, src, at, message, stdout, err);
+        assert_eq!(stdout, out, "{:?}\n{}", engine, src);
+        for s in stack {
+            assert_eq!(err.contains(s), engine != ["--native"], "{:?}: {:?} in\n{}", engine, s, err);
+        }
+    }
+}
+
+fn prints_everywhere(tag: &str, src: &str, out: &str) {
+    for engine in ENGINES {
+        let mut args = vec!["run"];
+        args.extend(engine);
+        let (ok, stdout, err) = on_source(tag, src, &args);
+        assert!(ok && stdout == out, "{:?}\n{}\n{}{}", engine, src, stdout, err);
+    }
+}
+
+#[test]
+fn requires_is_checked_everywhere() {
+    let withdraw = |call: &str| format!("fn withdraw(balance: Int, amount: Int) -> Int:\n  requires amount > 0, f\"{{amount}} is not positive\"\n  requires amount<=balance   # enough money\n  print(\"in\")\n  balance - amount\n\nfn main():\n  print(withdraw(10, 3))\n  print({})\n", call);
+    let caller = ["  in `withdraw`", "  called from `main` at "];
+    fails_everywhere("req1", &withdraw("withdraw(5, -1)"), "in\n7\n", "2:12", "the caller of `withdraw` broke its contract: requires amount > 0: -1 is not positive", &caller);
+    fails_everywhere("req2", &withdraw("withdraw(5, 6)"), "in\n7\n", "3:12", "the caller of `withdraw` broke its contract: requires amount <= balance", &caller);
+
+    // methods, tuple parameters, async functions, records, a condition over two lines
+    let all = "type Box = Box(n: Int)\n\ntrait Size:\n  fn size(self, k: Int) -> Int\n\nimpl Size for Box:\n  fn size(self, k: Int) -> Int:\n    requires self.n > k\n    self.n\n\nfn add((a, b): (Int, Int)) -> Int:\n  requires a > 0\n  a + b\n\nasync fn later(n: Int) -> Int:\n  requires (n > 0 and  # both\n    n < 9)\n  n\n\nfn main():\n  print(size(Box(3), 1), add((1, 2)), await later(1))\n";
+    prints_everywhere("reqall", all, "3 3 1\n");
+    for (from, to, at, message) in [
+        ("Box(3), 1", "Box(3), 5", "8:14", "the caller of `size` broke its contract: requires self.n > k"),
+        ("add((1, 2))", "add((0, 2))", "12:12", "the caller of `add` broke its contract: requires a > 0"),
+        ("later(1)", "later(9)", "16:12", "the caller of `later` broke its contract: requires (n > 0 and n < 9)"),
+    ] {
+        fails_everywhere("reqmore", &all.replace(from, to), "", at, message, &[]);
+    }
+
+    // the check is not a step
+    let steps = |contract: &str| {
+        let src = format!("fn f(x: Int) -> Int:\n{}  if x == 0: 0 else: f(x - 1)\n\nfn main():\n  print(f(5))\n", contract);
+        (1..40).find(|n| on_source("steps", &src, &["run", "--interp", &format!("--max-steps={}", n)]).0).expect("runs in 40 steps")
+    };
+    assert_eq!(steps("  requires x >= 0\n"), steps(""));
+}
+
+/// Contracts in an imported module, in a constant's computation and in the REPL
+#[test]
+fn requires_is_checked_in_modules_constants_and_the_repl() {
+    let dir = std::env::temp_dir().join(format!("trine-contract-mod-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("bank.tr"), "fn positive(x: Int) -> Bool: x > 0\n\npub fn take(amount: Int) -> Int:\n  requires positive(amount), \"nothing to take\"\n  amount\n").unwrap();
+    let main = dir.join("main.tr");
+    std::fs::write(&main, "import \"bank.tr\"\n\nfn main():\n  print(bank.take(2))\n  print(bank.take(0))\n").unwrap();
+    for engine in ENGINES {
+        let mut args = vec!["run", main.to_str().unwrap()];
+        args.extend(engine);
+        let (ok, out, err) = trine(&args);
+        assert!(!ok && out == "2\n" && err.contains("bank.tr:4:12: runtime error: the caller of `bank.take` broke its contract: requires positive(amount): nothing to take"), "{:?}: {}{}", engine, out, err);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let c = |n: &str| format!("fn half(n: Int) -> Int:\n  requires n % 2 == 0\n  n / 2\n\nconst H = half({})\n\nfn main():\n  print(H)\n", n);
+    prints_everywhere("const", &c("6"), "3\n");
+    let (ok, _, err) = on_source("constbad", &c("7"), &["check"]);
+    assert!(!ok && err.contains("while computing `H` at compile time: the caller of `half` broke its contract: requires n % 2 == 0"), "{}", err);
+
+    use std::io::Write;
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("repl").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    p.stdin.take().unwrap().write_all(b"fn half(n: Int) -> Int:\n  requires n % 2 == 0\n  n / 2\n\nhalf(8)\nhalf(7)\n").unwrap();
+    let o = p.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(text.contains('4') && text.contains("the caller of `half` broke its contract: requires n % 2 == 0"), "{}", text);
+}
+
+#[test]
+fn ensures_is_checked_at_every_exit() {
+    let passes = "type P = P(x: Int)\n\nfn last(x: Int) -> Int:\n  ensures result == x + 1\n  x + 1\n\nfn early(xs: List[Int], y: Int) -> Int:\n  ensures result >= 0, \"negative\"\n  for x in xs:\n    if x == y: return x\n  0\n\nfn opt(o: Option[Int]) -> Option[Int]:\n  ensures match_none(result) or o == Some(1)\n  let v = o?\n  Some(v)\n\nfn match_none(o: Option[Int]) -> Bool:\n  match o:\n    None => true\n    _ => false\n\nfn res(r: Result[Str, Int]) -> Result[Int, Int]:\n  ensures result != Err(9)\n  Ok(len(r?) + len(r?))\n\nfn unit(x: Int):\n  ensures result == () and x > 0\n  print(x)\n\nfn loop_end(x: Int):\n  ensures x > 0\n  for i in range(x):\n    print(i)\n\nfn field(p: P) -> P:\n  ensures result.x > p.x\n  p.with(x: p.x + 1)\n\nfn inferred(x):\n  ensures result > x\n  if x > 5: return x + 2\n  x + 1\n\nfn same(x: a) -> a:\n  ensures true\n  x\n\nfn fact(n: Int) -> Int:\n  requires n >= 0\n  ensures result >= n\n  if n < 2: return 1\n  n * fact(n - 1)\n\nfn lam(xs: List[Int]) -> List[Int]:\n  ensures len(result) == len(xs) and every(result, fn(x) => x > 0)\n  [x + 1 for x in xs]\n\nfn every(xs: List[Int], f: (Int) -> Bool) -> Bool:\n  for x in xs:\n    if not f(x): return false\n  true\n\nfn main():\n  print(last(1), early([1, 2], 2), early([], 1), opt(None), opt(Some(1)), res(Ok(\"ab\")), res(Err(3)))\n  unit(1)\n  loop_end(2)\n  print(field(P(1)).x, inferred(1), inferred(9), same(\"s\"), fact(5), lam([1, 2]))\n";
+    prints_everywhere("ensok", passes, "2 2 0 None Some(1) Ok(4) Err(3)\n1\n0\n1\n2 2 11 s 120 [2, 3]\n");
+
+    // each way out, with a value that breaks the promise; what was printed before stays
+    let broken = [
+        ("fn f(x: Int) -> Int:\n  ensures result > x, f\"{result} for {x}\"\n  print(\"in\")\n  x\n", "f(3)", "in\n", "2:11", "`f` broke its contract: ensures result > x: 3 for 3"),
+        ("fn f(x: Int) -> Int:\n  ensures result > 0\n  while true:\n    return x\n  5\n", "f(0)", "", "2:11", "`f` broke its contract: ensures result > 0"),
+        ("fn f(o: Option[Int]) -> Option[Str]:\n  ensures result != None\n  let v = o?\n  Some(str(v))\n", "f(None)", "", "2:11", "`f` broke its contract: ensures result != None"),
+        ("fn f(o: Result[Int, Str]) -> Result[Str, Str]:\n  ensures result != Err(\"e\")\n  Ok(str(o? + 1))\n", "f(Err(\"e\"))", "", "2:11", "`f` broke its contract: ensures result != Err(\"e\")"),
+        ("fn f(x: Int):\n  ensures x > 0\n  print(\"in\")\n", "f(0)", "in\n", "2:11", "`f` broke its contract: ensures x > 0"),
+        ("fn f(x: Int):\n  ensures x > 0\n  if x == 0: return\n  print(\"in\")\n", "f(0)", "", "2:11", "`f` broke its contract: ensures x > 0"),
+        ("fn f(x: Int) -> Int:\n  ensures result > 0\n  ensures result > 1\n  ensures result > 2\n  x\n", "f(1)", "", "3:11", "`f` broke its contract: ensures result > 1"),
+        // the condition means the values the function was called with
+        ("fn f(x: Int) -> Int:\n  ensures result == x\n  let x = x + 1\n  x\n", "f(1)", "", "2:11", "`f` broke its contract: ensures result == x"),
+        ("fn f(xs: List[Int]) -> Int:\n  ensures result == len(xs)\n  let xs = push(xs, 1)\n  len(xs)\n", "f([1])", "", "2:11", "`f` broke its contract: ensures result == len(xs)"),
+        ("fn f((a, b): (Int, Int)) -> Int:\n  ensures result == a\n  let a = a + b\n  a\n", "f((1, 2))", "", "2:11", "`f` broke its contract: ensures result == a"),
+        // a runtime error in the body is itself, not a broken promise; one in a condition too
+        ("fn f(x: Int) -> Int:\n  ensures false\n  1 / x\n", "f(0)", "", "3:5", "division by zero"),
+        ("fn f(xs: List[Int]) -> Int:\n  ensures xs[0] > 0\n  1\n", "f([])", "", "2:14", "index 0 is out of bounds for a list of length 0"),
+        // a condition's own calls are checked like any other
+        ("fn g(x: Int) -> Bool:\n  requires x > 0\n  true\n\nfn f(x: Int) -> Int:\n  ensures g(result)\n  x\n", "f(0)", "", "2:12", "the caller of `g` broke its contract: requires x > 0"),
+    ];
+    for (f, call, out, at, message) in broken {
+        fails_everywhere("ensbad", &format!("{}\nfn main():\n  print({})\n", f, call), out, at, message, &["  in `"]);
+    }
+    // not after `exit`
+    for engine in ENGINES {
+        let mut args = vec!["run"];
+        args.extend(engine);
+        let (_, out, err) = on_source("ensexit", "fn f(x: Int) -> Int:\n  ensures false\n  print(x)\n  exit(0)\n  x\n\nfn main():\n  print(f(1))\n", &args);
+        assert!(out == "1\n" && !err.contains("broke"), "{:?} {}{}", engine, out, err);
+    }
+}
+
+/// `len(parameter)` in an `ensures` is read on entry, so the body still updates the list in place
+/// (kept to the end, it is copied on every call: 80 times slower when measured)
+#[test]
+fn ensures_len_keeps_updates_in_place() {
+    let src = |contract: &str| format!("fn add(xs: List[Int], x: Int) -> List[Int]:\n{}  push(xs, x)\n\nfn main():\n  var xs = [0]\n  for i in range(20000):\n    xs = add(xs, i)\n  print(len(xs))\n", contract);
+    let time = |contract: &str| {
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let (ok, out, err) = on_source("inplace", &src(contract), &["run", "--vm"]);
+                assert!(ok && out == "20001\n", "{}", err);
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (without, with) = (time(""), time("  ensures len(result) == len(xs) + 1\n"));
+    assert!(with < without * 10, "{:?} with the contract, {:?} without", with, without);
+}

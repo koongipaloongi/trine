@@ -211,7 +211,7 @@ pub fn desugar(prog: &Program, ti: &TypeInfo) -> Program {
     if !ti.needs_lowering() {
         return prog.clone();
     }
-    let mut d = De { ti, variants: HashMap::new(), fields: fields_of(prog), fresh: 0, subs: vec![] };
+    let mut d = De { ti, variants: HashMap::new(), fields: fields_of(prog), fresh: 0, subs: vec![], exit: vec![] };
     for it in &prog.items {
         if let Item::Type(td) = it {
             d.variants.insert(td.name.clone(), td.variants.iter().map(|v| v.name.clone()).collect());
@@ -220,7 +220,12 @@ pub fn desugar(prog: &Program, ti: &TypeInfo) -> Program {
     let mut out = prog.clone();
     for (it, orig) in out.items.iter_mut().zip(&prog.items) {
         if let (Item::Fn(f), Item::Fn(o)) = (it, orig) {
-            f.body = d.block(&o.body);
+            if o.contracts.is_empty() {
+                f.body = d.block(&o.body);
+            } else {
+                f.body = d.with_contracts(&o.body, o, &mut o.params.iter().map(|p| p.name.clone()).collect());
+                f.contracts.clear();
+            }
         }
     }
     out
@@ -234,12 +239,108 @@ struct De<'a> {
     /// inside `p.with(..)` taken apart first: (p, its record type, binder prefix) — `p.f` reads
     /// the binder `<prefix>_f`
     subs: Vec<(String, String, String)>,
+    /// in a function with an `ensures`: what to check before leaving it (contracts.rs)
+    exit: Block,
 }
 
 impl De<'_> {
+    /// The body of a function with contracts (K1): the checks in place of the hidden calls, and
+    /// each way out through the `ensures`. `bound`: the parameters, and the names their tuples are
+    /// taken apart into on the way to the contracts.
+    fn with_contracts(&mut self, b: &Block, f: &FnDef, bound: &mut Vec<String>) -> Block {
+        use crate::contracts::{as_marker, Checks};
+        let Some(at) = b.iter().position(|s| as_marker(s).is_some()) else {
+            // `let`s, then the `match` that takes the next tuple apart
+            let (last, before) = b.split_last().expect("the contracts are further in");
+            let mut out = self.block(&before.to_vec());
+            bound.extend(before.iter().filter_map(|s| if let Stmt::Let { name, .. } = s { Some(name.clone()) } else { None }));
+            let Stmt::Expr(Expr { kind: ExprKind::Match(x, arms), span }) = last else { unreachable!("the contracts are further in") };
+            crate::contracts::pattern_names(&arms[0].pattern, &mut |n| bound.push(n.to_string()));
+            let arm = Arm { pattern: arms[0].pattern.clone(), body: self.with_contracts(&arms[0].body, f, bound), span: arms[0].span };
+            out.push(Stmt::Expr(Expr { kind: ExprKind::Match(Box::new(self.expr(x)), vec![arm]), span: *span }));
+            return out;
+        };
+        let mut out: Block = Vec::new();
+        for s in &b[..at] {
+            if let Stmt::Let { name, .. } = s {
+                bound.push(name.clone());
+            }
+            self.stmt(s, &mut out);
+        }
+        let mut checks = Checks::new(&f.name, bound);
+        for (s, c) in b[at..].iter().zip(&f.contracts) {
+            let (_, cond, message) = as_marker(s).expect("one hidden call for each contract");
+            let (cond, message) = (self.expr(cond), self.expr(message));
+            checks.add(c, cond, message);
+        }
+        let (entry, exit) = checks.finish();
+        out.extend(entry);
+        self.exit = exit;
+        let rest = &b[at + f.contracts.len()..];
+        if self.exit.is_empty() {
+            for s in rest {
+                self.stmt(s, &mut out);
+            }
+            return out;
+        }
+        let (last, before) = rest.split_last().expect("the parser wants a body after the contracts");
+        for s in before {
+            self.stmt(s, &mut out);
+        }
+        let unit = |span| Expr { kind: ExprKind::Unit, span };
+        match last {
+            Stmt::Expr(e) => {
+                let v = self.expr(e);
+                out.extend(self.leave(v));
+            }
+            Stmt::Return { .. } => self.stmt(last, &mut out),
+            _ => {
+                self.stmt(last, &mut out);
+                out.extend(self.leave(unit(f.span)));
+            }
+        }
+        self.exit = vec![];
+        out
+    }
+
+    /// `v` checked by the `ensures`, then given as a block's value.
+    fn leave(&mut self, v: Expr) -> Block {
+        let span = v.span;
+        let r = self.name("r");
+        let var = |n: &str| Expr { kind: ExprKind::Var(n.to_string()), span };
+        let mut check = vec![Stmt::Let { name: crate::contracts::RESULT.into(), mutable: false, ty: None, value: var(&r), span }];
+        check.extend(self.exit.iter().cloned());
+        let arm = Arm { pattern: Pattern::Wildcard, body: check, span };
+        vec![
+            Stmt::Let { name: r.clone(), mutable: false, ty: None, value: v, span },
+            Stmt::Expr(Expr { kind: ExprKind::Match(Box::new(Expr { kind: ExprKind::Unit, span }), vec![arm]), span }),
+            Stmt::Expr(var(&r)),
+        ]
+    }
+
+    /// `return v`, through the `ensures` if there are any
+    fn leave_early(&mut self, v: Expr, span: Span) -> Block {
+        let mut out = self.leave(v);
+        let Some(Stmt::Expr(r)) = out.pop() else { unreachable!("the value") };
+        out.push(Stmt::Return { value: Some(r), span });
+        out
+    }
+
     fn block(&mut self, b: &Block) -> Block {
-        b.iter()
-            .map(|s| match s {
+        let mut out = Vec::with_capacity(b.len());
+        for s in b {
+            self.stmt(s, &mut out);
+        }
+        out
+    }
+
+    fn stmt(&mut self, s: &Stmt, out: &mut Block) {
+        if let (Stmt::Return { value, span }, false) = (s, self.exit.is_empty()) {
+            let v = value.as_ref().map_or(Expr { kind: ExprKind::Unit, span: *span }, |v| self.expr(v));
+            out.extend(self.leave_early(v, *span));
+            return;
+        }
+        let new = match s {
                 Stmt::Let { name, mutable, ty, value, span } => Stmt::Let { name: name.clone(), mutable: *mutable, ty: ty.clone(), value: self.expr(value), span: *span },
                 Stmt::Assign { target, index, value, span } => Stmt::Assign { target: target.clone(), index: index.as_ref().map(|i| self.expr(i)), value: self.expr(value), span: *span },
                 Stmt::While { cond, body, span } => Stmt::While { cond: self.expr(cond), body: self.block(body), span: *span },
@@ -256,8 +357,8 @@ impl De<'_> {
                 Stmt::Break { span } => Stmt::Break { span: *span },
                 Stmt::Continue { span } => Stmt::Continue { span: *span },
                 Stmt::Expr(e) => Stmt::Expr(self.expr(e)),
-            })
-            .collect()
+        };
+        out.push(new);
     }
 
     fn name(&mut self, base: &str) -> String {
@@ -277,6 +378,26 @@ impl De<'_> {
             ExprKind::Binary(BinOp::Mul, x, y) if self.ti.repeats.contains_key(&crate::types::addr(e)) => return self.repeat(e, x, y),
             ExprKind::Binary(op, x, y) => ExprKind::Binary(*op, b(self.expr(x)), b(self.expr(y))),
             ExprKind::Unary(op, x) => ExprKind::Unary(*op, b(self.expr(x))),
+            ExprKind::Try(x) if !self.exit.is_empty() => {
+                // `e?` leaves the function too: `match e: Some(v) => v; None => return None`
+                let some = self.ti.tries.get(&crate::types::addr(e)).map_or("Some", |c| *c);
+                let var = |n: &str| Expr { kind: ExprKind::Var(n.to_string()), span: sp };
+                let x = self.expr(x);
+                let (v, w) = (self.name("v"), self.name("e"));
+                let (fail, value) = if some == "Ok" {
+                    (Pattern::Ctor("Err".into(), vec![Pattern::Bind(w.clone())], sp), Expr { kind: ExprKind::Call(b(var("Err")), vec![var(&w)]), span: sp })
+                } else {
+                    (Pattern::Ctor("None".into(), vec![], sp), var("None"))
+                };
+                let out = self.leave_early(value, sp);
+                ExprKind::Match(
+                    b(x),
+                    vec![
+                        Arm { pattern: Pattern::Ctor(some.into(), vec![Pattern::Bind(v.clone())], sp), body: vec![Stmt::Expr(var(&v))], span: sp },
+                        Arm { pattern: fail, body: out, span: sp },
+                    ],
+                )
+            }
             ExprKind::Try(x) => ExprKind::Try(b(self.expr(x))),
             ExprKind::Index(x, y) => ExprKind::Index(b(self.expr(x)), b(self.expr(y))),
             ExprKind::Call(c, args) => ExprKind::Call(b(self.expr(c)), args.iter().map(|a| self.expr(a)).collect()),
@@ -286,7 +407,13 @@ impl De<'_> {
                 b(self.expr(s)),
                 arms.iter().map(|a| Arm { pattern: a.pattern.clone(), body: self.block(&a.body), span: a.span }).collect(),
             ),
-            ExprKind::Lambda(ps, body) => ExprKind::Lambda(ps.clone(), b(self.expr(body))),
+            ExprKind::Lambda(ps, body) => {
+                // (`?` in a lambda leaves the lambda, not the function)
+                let exit = std::mem::take(&mut self.exit);
+                let body = self.expr(body);
+                self.exit = exit;
+                ExprKind::Lambda(ps.clone(), b(body))
+            }
         };
         Expr { kind, span: sp }
     }

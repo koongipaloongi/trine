@@ -15,7 +15,7 @@
 use crate::ast::*;
 use crate::error::Error;
 use crate::lexer::{Tok, Token};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 pub const REQUIRES: &str = "#requires";
 pub const ENSURES: &str = "#ensures";
@@ -76,15 +76,126 @@ pub fn marker(ensures: bool, cond: Expr, message: Option<Expr>, span: Span) -> S
     Stmt::Expr(ex(ExprKind::Call(Box::new(ex(ExprKind::Var(name.into()))), vec![lambda(cond), lambda(message)])))
 }
 
-/// A contract's hidden call: (is it an `ensures`, the call)
-fn as_marker(s: &Stmt) -> Option<(bool, &Expr)> {
+/// A contract's hidden call: (the call, its condition, its message)
+pub fn as_marker(s: &Stmt) -> Option<(&Expr, &Expr, &Expr)> {
     let Stmt::Expr(e) = s else { return None };
-    let ExprKind::Call(f, _) = &e.kind else { return None };
-    match &f.kind {
-        ExprKind::Var(n) if n == REQUIRES => Some((false, e)),
-        ExprKind::Var(n) if n == ENSURES => Some((true, e)),
-        _ => None,
+    let ExprKind::Call(f, args) = &e.kind else { return None };
+    let ExprKind::Var(n) = &f.kind else { return None };
+    if n != REQUIRES && n != ENSURES {
+        return None;
     }
+    let [Expr { kind: ExprKind::Lambda(_, cond), .. }, Expr { kind: ExprKind::Lambda(_, message), .. }] = &args[..] else { unreachable!("made by `marker`") };
+    Some((e, cond, message))
+}
+
+/// The checks of one function, as ordinary statements (`records::desugar` puts them in its body).
+pub struct Checks<'a> {
+    name: String,
+    params: &'a [String],
+    requires: Block,
+    ensures: Block,
+    /// hidden name -> the value on entry that an `ensures` needs: a parameter, or its length
+    kept: BTreeMap<String, Expr>,
+}
+
+impl<'a> Checks<'a> {
+    /// `params`: the names a condition can mention that the body could bind again
+    pub fn new(name: &str, params: &'a [String]) -> Checks<'a> {
+        let name = crate::hygiene::shown(name.split('@').next().unwrap()).to_string();
+        Checks { name, params, requires: vec![], ensures: vec![], kept: BTreeMap::new() }
+    }
+
+    pub fn add(&mut self, c: &Contract, mut cond: Expr, mut message: Expr) {
+        let span = c.span;
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let call = |f: &str, a: Expr| ex(ExprKind::Call(Box::new(var(f)), vec![a]));
+        if c.ensures {
+            for p in self.params {
+                let (len, value) = (format!("#len_{}", p), format!("#in_{}", p));
+                for e in [&mut cond, &mut message] {
+                    // `len(p)` on entry instead of `p` until the end: the body can then still
+                    // update p in place
+                    if !binds(e, p) {
+                        crate::consts::walk(e, &mut |e| {
+                            if matches!(&e.kind, ExprKind::Call(f, a) if matches!(&f.kind, ExprKind::Var(l) if l == "len") && matches!(&a[..], [Expr { kind: ExprKind::Var(v), .. }] if v == p)) {
+                                *e = var(&len);
+                                self.kept.insert(len.clone(), call("len", var(p)));
+                            }
+                        });
+                    }
+                    if crate::graph::free_names_expr(e).contains(p) {
+                        self.kept.insert(value.clone(), var(p));
+                    }
+                }
+            }
+        }
+        let text = match c.ensures {
+            false => format!("the caller of `{}` broke its contract: requires {}", self.name, c.text),
+            true => format!("`{}` broke its contract: ensures {}", self.name, c.text),
+        };
+        let text = if matches!(&message.kind, ExprKind::Str(m) if m.is_empty()) {
+            ex(ExprKind::Str(text))
+        } else {
+            ex(ExprKind::Binary(BinOp::Add, Box::new(ex(ExprKind::Str(text + ": "))), Box::new(message)))
+        };
+        let broken = ex(ExprKind::Unary(UnOp::Not, Box::new(cond)));
+        let check = Stmt::Expr(ex(ExprKind::If(vec![(broken, vec![Stmt::Expr(call("#fail", text))])], None)));
+        if c.ensures { self.ensures.push(check) } else { self.requires.push(check) }
+    }
+
+    /// (What to do before the body: every `requires`, then keep the values the `ensures` need;
+    /// what to do before leaving, where `result` is bound, empty without an `ensures`.)
+    pub fn finish(self) -> (Block, Block) {
+        let bind = |name: &str, value: Expr| Stmt::Let { name: name.to_string(), mutable: false, ty: None, span: value.span, value };
+        let mut entry = self.requires;
+        let mut exit = Vec::new();
+        for (hidden, value) in self.kept {
+            if let Some(p) = hidden.strip_prefix("#in_") {
+                exit.push(bind(p, Expr { kind: ExprKind::Var(hidden.clone()), span: value.span }));
+            }
+            entry.push(bind(&hidden, value));
+        }
+        exit.extend(self.ensures);
+        (entry, exit)
+    }
+}
+
+/// Does anything inside `e` bind the name `n`?
+fn binds(e: &Expr, n: &str) -> bool {
+    fn block(b: &Block, n: &str) -> bool {
+        b.iter().any(|s| match s {
+            Stmt::Let { name, .. } => name == n,
+            Stmt::For { var, body, .. } => var == n || block(body, n),
+            Stmt::While { body, .. } => block(body, n),
+            _ => false,
+        })
+    }
+    let mut found = false;
+    crate::isolation::visit_expr(e, &mut |e| {
+        found |= match &e.kind {
+            ExprKind::Lambda(ps, _) => ps.iter().any(|p| p.name == n),
+            ExprKind::Match(_, arms) => arms.iter().any(|a| pattern_binds(&a.pattern, n) || block(&a.body, n)),
+            ExprKind::If(branches, els) => branches.iter().any(|(_, b)| block(b, n)) || els.as_ref().map_or(false, |b| block(b, n)),
+            _ => false,
+        }
+    });
+    found
+}
+
+/// Every name a pattern binds
+pub fn pattern_names(p: &Pattern, f: &mut dyn FnMut(&str)) {
+    match p {
+        Pattern::Bind(n) => f(n),
+        Pattern::Ctor(_, ps, _) => ps.iter().for_each(|q| pattern_names(q, f)),
+        _ => {}
+    }
+}
+
+pub fn pattern_binds(p: &Pattern, n: &str) -> bool {
+    let mut found = false;
+    pattern_names(p, &mut |b| found |= b == n);
+    found
 }
 
 /// The block that starts with a function's contracts: its body, or inside the `match`es that take
@@ -97,7 +208,12 @@ fn head<'a>(body: &'a Block, bound: &mut HashSet<String>) -> Option<&'a Block> {
             Stmt::Let { name, .. } => {
                 bound.insert(name.clone());
             }
-            Stmt::Expr(Expr { kind: ExprKind::Match(_, arms), .. }) if arms.len() == 1 => return head(&arms[0].body, bound),
+            Stmt::Expr(Expr { kind: ExprKind::Match(_, arms), .. }) if arms.len() == 1 => {
+                pattern_names(&arms[0].pattern, &mut |n| {
+                    bound.insert(n.to_string());
+                });
+                return head(&arms[0].body, bound);
+            }
             _ => return None,
         }
     }
@@ -129,7 +245,7 @@ pub fn check_effects(prog: &Program) -> Result<(), Error> {
         }
         let mut bound: HashSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         let Some(block) = head(&f.body, &mut bound) else { continue };
-        for (_, call) in block.iter().map_while(as_marker) {
+        for (call, _, _) in block.iter().map_while(as_marker) {
             for name in crate::graph::free_names_expr(call) {
                 if bound.contains(&name) {
                     continue;

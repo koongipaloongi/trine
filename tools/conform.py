@@ -13,7 +13,7 @@ stdout, the same exit status, and (for programs that fail) the same first error 
   wasi            `trine build --target wasm32-wasi`, run by wasmtime (with --wasi; needs the
                   ziglang and wasmtime Python packages)
 
-Programs: examples/*.tr, tests/errors/*.tr, and N generated programs (`trine fuzz --show`).
+Programs: examples/*.tr, tests/errors/*.tr, tests/contracts/*.tr, and N generated programs (`trine fuzz --show`).
 
 Usage: python3 tools/conform.py [--fuzz N] [--quick] [--wasi]   (exit status 1 on any mismatch)
 """
@@ -71,7 +71,7 @@ def main():
     if "--quick" in sys.argv:
         n_fuzz = 10
     tmp = tempfile.mkdtemp()
-    programs = sorted(glob.glob(os.path.join(ROOT, "examples", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "errors", "*.tr")))
+    programs = sorted(glob.glob(os.path.join(ROOT, "examples", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "errors", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "contracts", "*.tr")))
     for seed in range(1, n_fuzz + 1):
         p = os.path.join(tmp, f"fuzz{seed}.tr")
         with open(p, "w") as f:

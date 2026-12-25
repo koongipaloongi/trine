@@ -1,0 +1,7 @@
+fn next(r: Result[Int, Str]) -> Result[Int, Str]:
+  ensures result != Err("lost")
+  Ok(r? + 1)
+
+fn main():
+  print(next(Ok(1)), next(Err("late")))
+  print(next(Err("lost")))

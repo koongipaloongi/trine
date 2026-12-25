@@ -1,0 +1,7 @@
+fn withdraw(balance: Int, amount: Int) -> Int:
+  requires amount > 0, f"{amount} is not positive"
+  balance - amount
+
+fn main():
+  print(withdraw(10, 3))
+  print(withdraw(10, -1))

@@ -1,0 +1,54 @@
+# Every kind of function and every way out of one, with contracts that hold.
+type Account = Account(owner: Str, balance: Int)
+
+trait Priced:
+  fn price(self, count: Int) -> Int
+
+impl Priced for Account:
+  fn price(self, count: Int) -> Int:
+    requires count > 0, "count must be positive"
+    ensures result >= count
+    count * 2
+
+fn withdraw(a: Account, amount: Int) -> Account:
+  requires amount > 0, "amount must be positive"
+  requires amount <= a.balance
+  ensures result.balance == a.balance - amount
+  a.with(balance: a.balance - amount)
+
+fn grow(xs: List[Int], x: Int) -> List[Int]:
+  ensures len(result) == len(xs) + 1
+  push(xs, x)
+
+fn find_first(xs: List[Int], y: Int) -> Int:
+  ensures result >= -1 and result < len(xs)
+  for i in range(len(xs)):
+    if xs[i] == y: return i
+  -1
+
+fn next(o: Option[Int]) -> Option[Int]:
+  ensures o != None or result == None
+  Some(o? + 1)
+
+fn add((a, b): (Int, Int)) -> Int:
+  requires a >= 0 and b >= 0
+  ensures result >= a
+  a + b
+
+fn show(n: Int):
+  ensures n > 0
+  print("n is", n)
+
+async fn later(n: Int) -> Int:
+  requires n < 10
+  ensures result == n * n
+  n * n
+
+fn main():
+  print(withdraw(Account("ann", 10), 4), price(Account("ann", 10), 3))
+  var xs = []
+  for i in range(5):
+    xs = grow(xs, i)
+  print(xs, find_first(xs, 3), find_first(xs, 9), next(Some(1)), next(None), add((1, 2)))
+  show(3)
+  print(await later(4))

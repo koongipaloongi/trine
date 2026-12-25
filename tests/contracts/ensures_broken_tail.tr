@@ -1,0 +1,7 @@
+fn half(n: Int) -> Int:
+  ensures result * 2 == n, f"{n} is odd"
+  n / 2
+
+fn main():
+  print(half(4))
+  print(half(5))

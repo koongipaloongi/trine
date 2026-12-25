@@ -91,8 +91,11 @@ winget need the new files too.
 
 ## Claude plugin
 
-To have Claude write Trine well, install the Trine plugin in Claude Code. It adds one skill: the
-language card, how to check and test with `trine`, and the reference pages.
+To have Claude write Trine well, add the Trine plugin. It has one skill: the language card, how
+to check and test with `trine`, and the reference pages.
+
+In Claude (claude.ai and the apps), add it from [its page in Anthropic's directory](https://claude.ai/customize/plugins/id/44b0759a-57c9-45c9-a83d-d25b638b2a60%40anthropic-plugin-directory).
+In Claude Code, install it from this repository:
 
 ```sh
 claude plugin marketplace add koongipaloongi/trine

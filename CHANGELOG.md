@@ -3,6 +3,12 @@
 
 ## Unreleased
 
+## 1.1.0 (not yet published)
+
+Fixes from the first stress test, new ways to work with lists, and a security fix: **update if
+you run native Trine programs on input you don't control** (the heap overflow below). One
+behavior change: Int `/` and `%` with a negative divisor now follow the spec (#7).
+
 - **Docs for deciding about Trine:** an "In plain words" summary at the top of the README, a
   FAQ for skeptics (docs/FAQ.md: why not Python, is it safe for untrusted code, who would use
   it) and a maturity page (docs/MATURITY.md: what has been shown and how, what hasn't, and what
@@ -85,6 +91,7 @@
   run into `--untrusted`'s time limit). Output, step counts and errors are unchanged.
 - Fixes from the first CI run on every platform: the browser playground builds again; native
   builds on Windows are reproducible (the linker no longer stamps the build time in).
+
 ## 1.0.0 (2026-12-05)
 
 The first stable release. The language is frozen as [SPEC.md 1.0](docs/SPEC.md); what is promised

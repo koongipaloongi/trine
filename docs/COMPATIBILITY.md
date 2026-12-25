@@ -24,6 +24,9 @@ thing.** This page says exactly what that covers.
   a program relied on the bug (the fix is called out in the release notes).
 - **Experimental features** named as such in their docs.
 
+New syntax only takes forms that were errors before. Contracts (1.2) are an example: `requires`,
+`ensures` and `result` stay ordinary names, and a function without a contract keeps its hash.
+
 ## Editions
 
 A breaking change to how source is read can only come with a new **edition** (SPEC.md §6):

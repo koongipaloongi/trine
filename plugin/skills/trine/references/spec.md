@@ -64,6 +64,10 @@ a syntax error ("`test` is a keyword in edition 1.0"). They stay allowed after `
 a function of a module, which may be of another edition) and as a field name before `:` in a
 constructor call, a type's fields or `.with(...)`, since field names show when a value prints.
 
+`requires` and `ensures` start a contract (§3.13) only at the top of a function's body, and only
+where the line can't mean anything else; before `(`, `[` or `-`, only if the file doesn't define or
+bind that name. They, and `result`, are ordinary names everywhere else, in every edition.
+
 ## 2. Grammar
 
 ### 2.1 Programs and items
@@ -74,7 +78,9 @@ item      = 'pub'? (fndef | typedef | traitdef | constdef | externdef)
           | impldef | import | testdef
 testdef   = 'test' string ':' block      -- run by `trine test`, never called
 import    = 'import' string ('as' ident)? NEWLINE
-fndef     = 'fn' ident params ('->' type)? ('yields' type)? where? ':' block
+fndef     = 'fn' ident params ('->' type)? ('yields' type)? where? ':' fnbody
+fnbody    = block | NEWLINE INDENT contract+ stmt+ DEDENT
+contract  = ('requires' | 'ensures') expr (',' expr)? NEWLINE     -- §3.13
 params    = '(' (param (',' param)*)? ')'
 param     = ident (':' type)?
 where     = 'where' ident ':' name (',' ident ':' name)*
@@ -318,6 +324,20 @@ runtime error. Calling any C function but the pure math ones needs `--allow-c` (
 program; `trine test` runs each one on its own (testing.md). Two tests in a file can't share a
 name.
 
+### 3.13 Contracts
+
+A function's body may start with contracts: `requires` conditions, about its parameters, and
+`ensures` conditions, where `result` is also in scope, with the function's result type. A condition
+is a Bool; the optional second expression, a message, is a Str. Functions, `async` functions and
+methods of an `impl` can have them; `main`, generators, externs, tests and trait signatures can't.
+
+A condition or message must have no effect: nothing it mentions, directly or through the functions
+it calls (for a trait's method, every `impl`), may print, exit, start or await a task, use Python,
+call an extern other than the pure math ones, or use a capability, and it can't mention a variable
+whose type holds a function, a capability, a generator or a task.
+
+A contract is part of the definition's hash (the Trine documentation's contracts page).
+
 ## 4. Dynamic semantics
 
 - Evaluation is strict, left to right (arguments, operands, list/map literals, fields).
@@ -354,6 +374,12 @@ name.
   stack out (recording it costs optimizations).
 - `assert(c)`, `assert(c, why)` and `assert_eq(a, b)` check at the call: a failure is a runtime
   error there (`assertion failed: 3 != 4`). A program may define its own `assert`.
+- Contracts are checked in every build, in the order written: each `requires` after the arguments
+  are evaluated and before the body, each `ensures` whenever the function returns (its last value,
+  `return`, or `?` leaving early), with the parameters' values from the call. A false one is a
+  runtime error at the condition: ``the caller of `f` broke its contract: requires x > 0`` or
+  `` `f` broke its contract: ensures result > 0 ``, then `: ` and the message if there is one. The
+  check itself is not a step.
 - Resource limits (`--max-steps`, `--max-mem`, `--max-time`, `--max-output`) stop a run with
   an error; a step is a call or a loop test, counted identically by every engine.
 

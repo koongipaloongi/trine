@@ -3,6 +3,13 @@
 
 ## Unreleased
 
+- **Contracts:** a function can start with `requires` and `ensures` conditions, saying what it needs
+  and what it promises (docs/CONTRACTS.md). They are always checked, the same on every engine, and a
+  broken one says whether the caller or the function is at fault. Conditions can't have side
+  effects. `trine doc` and the editor show them, they are part of a definition's hash, and
+  `trine lint` warns when one makes the function copy a list it would have updated in place.
+  Programs that use `requires`, `ensures` or `result` as names work as before.
+
 ## 1.1.0 (2026-12-25)
 
 Fixes from the first stress test, new ways to work with lists, and a security fix: **update if

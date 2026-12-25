@@ -185,7 +185,7 @@ reading its body. Full formal verification (as in Anthropic's Rattle) is not the
 
 | step | done when | status |
 |---|---|---|
-| K1 run-time contracts | conditions can't have effects; a broken one is a runtime error saying whether the caller (`requires`) or the function (`ensures`) is at fault, the same on every engine; programs that use the two words as names keep working; conformance and the fuzzer cover them; SPEC.md says how they affect a definition's hash | [ ] |
+| K1 run-time contracts | conditions can't have effects; a broken one is a runtime error saying whether the caller (`requires`) or the function (`ensures`) is at fault, the same on every engine; programs that use the two words as names keep working; conformance and the fuzzer cover them; SPEC.md says how they affect a definition's hash. Built for 1.2 (docs/CONTRACTS.md) | [x] |
 | K2 proved contracts | `requires` facts feed the bounds verifier, proved checks are removed, and `trine check` reports a call that is certain to break one; every proof passes the Z3 cross-check. Limits: the prover knows linear integer facts, so other conditions stay run-time checks. Starts only if K1 gets used | [ ] |
 | K3 contracts from tool schemas | limits in a JSON Schema (a minimum, a length) become contracts on the tool's function. Part of C3, so only if code mode goes ahead | [ ] |
 

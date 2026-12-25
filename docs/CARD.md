@@ -106,6 +106,26 @@ None
 None
 ```
 
+## Contracts (what a function needs and promises)
+
+```trine
+fn withdraw(balance: Int, amount: Int) -> Int:
+  requires amount > 0, f"{amount} is not positive"   # a false `requires` blames the caller
+  requires amount <= balance
+  ensures result >= 0                                # `result` is what the function returns
+  balance - amount
+
+fn main():
+  print(withdraw(10, 3))
+```
+
+```output
+7
+```
+
+Optional, always checked at run time, and the first lines of the body. Conditions can't have side
+effects. Not on `main`, generators, lambdas, tests or a trait's declarations.
+
 ## Traits (shared behaviour)
 
 ```trine

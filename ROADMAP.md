@@ -175,6 +175,20 @@ it starts unless Trine code mode measurably beats JavaScript code mode.
 | C7 adapters: Pydantic AI, Mastra, TanStack AI, MCP SDKs | [ ] |
 | C8 launch, with the independent security review | [ ] |
 
+## After 1.1: contracts (proposed 2026-12-25)
+
+Optional `requires` and `ensures` conditions on a function: what it needs from its caller and
+what it promises back. They are checked at run time, with no proofs to write; the verifier
+removes the checks it can prove, as it does for bounds. They supply what BET2.md says inference
+can't know ("non-empty", "rectangular"), and tell a reviewer what a function promises without
+reading its body. Full formal verification (as in Anthropic's Rattle) is not the goal.
+
+| step | done when | status |
+|---|---|---|
+| K1 run-time contracts | conditions can't have effects; a broken one is a runtime error saying whether the caller (`requires`) or the function (`ensures`) is at fault, the same on every engine; programs that use the two words as names keep working; conformance and the fuzzer cover them; SPEC.md says how they affect a definition's hash | [ ] |
+| K2 proved contracts | `requires` facts feed the bounds verifier, proved checks are removed, and `trine check` reports a call that is certain to break one; every proof passes the Z3 cross-check. Limits: the prover knows linear integer facts, so other conditions stay run-time checks. Starts only if K1 gets used | [ ] |
+| K3 contracts from tool schemas | limits in a JSON Schema (a minimum, a length) become contracts on the tool's function. Part of C3, so only if code mode goes ahead | [ ] |
+
 ---
 
 ## Cross-cutting: security and performance (always on)

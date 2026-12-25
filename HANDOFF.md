@@ -121,6 +121,9 @@ per version, or `wingetcreate update koongipaloongi.Trine --version X --urls <zi
 **Proposed next area: code mode** (docs/CODEMODE.md, ROADMAP.md C1–C8). Start with C1, the
 benchmark; it needs the owner's model API access and decides whether C2–C8 happen.
 
+**Also proposed, for after 1.1: contracts** (ROADMAP.md K1–K3): optional `requires`/`ensures`,
+checked at run time first. K1 doesn't depend on code mode.
+
 Not started or partial, none promised for 1.0: 22b/c compile-time reflection and code
 generation, 25b/c an LLVM backend, 26b JIT tiering, 27b narrower integers in lists, 38 the
 self-hosting compiler past its lexer, 42 small enums in registers, P2 the VM as the default

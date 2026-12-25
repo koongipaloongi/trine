@@ -54,7 +54,7 @@ of changes is checked once, at its end. A module edited on disk is picked up at 
 
 `python3 tools/lsp_bench.py` types into a generated 5,000-line project (a main file and four
 modules) and reports the time from each keystroke to its diagnostics and inlay hints; a test holds
-the 95th percentile under 100 ms (on the development machine: ~3 ms typical, ~20 ms at worst, against
+the 95th percentile under 100 ms, in the best of three tries (on the development machine: ~3 ms typical, ~20 ms at worst, against
 ~50 ms for a full check). `TRINE_LSP_TIMING=1` prints the phases to stderr.
 
 ## Ownership, copy and check hints (33b)

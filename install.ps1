@@ -1,6 +1,6 @@
 # Install Trine on Windows from a GitHub release.
 #
-#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex"
+#   irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex
 #
 # Settings (environment variables):
 #   TRINE_VERSION        a release tag such as v1.0.0 (default: the latest release)

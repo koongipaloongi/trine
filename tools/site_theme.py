@@ -374,11 +374,14 @@ def landing():
             ("brew", "Homebrew", "$ brew install koongipaloongi/trine/trine")]
     tabs = "".join('<button role="tab" id="tab-%s" aria-controls="panel-%s" aria-selected="%s">%s</button>' % (k, k, "true" if i == 0 else "false", l) for i, (k, l, _) in enumerate(cmds))
     panels = "".join('<pre role="tabpanel" id="panel-%s" aria-labelledby="tab-%s"%s>%s</pre>' % (k, k, "" if i == 0 else " hidden", html.escape(c)) for i, (k, _, c) in enumerate(cmds))
+    # the released version, without the patch number: 1.1.0 -> 1.1
+    with open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8") as cargo:
+        version = re.search(r'^version = "(\d+\.\d+)', cargo.read(), re.M).group(1)
     body = """
 <main id="content">
 <div class="wrap"><section class="hero">
 <div class="copy-side">
-<p class="pill">Trine 1.0 is out · MIT or Apache-2.0</p>
+<p class="pill">Trine %(version)s is out · MIT or Apache-2.0</p>
 <h1>Python-like syntax.<br>Native speed with the safety checks left on.</h1>
 <p class="lede">A statically typed language where every list, map and record is its own value. No annotations, no tracing garbage collector, no borrow checker.</p>
 <div class="actions"><a class="btn primary" href="playground/">Try it in your browser</a><a class="btn" href="tutorial.html">Read the tutorial</a></div>
@@ -429,7 +432,7 @@ def landing():
 <div class="tabs"><div role="tablist" aria-label="Your system">%(tabs)s</div>%(panels)s</div>
 <p class="then">Then <code>trine new hello</code> and <code>trine run hello/main.tr</code>. Native builds need a C compiler; running programs doesn't.</p>
 </section></div>
-</main>""" % {"code": hero_code, "rust": f["rust"], "n": f["n"], "py": f["py"], "bet2": f["bet2"], "cards": cards, "rows": "".join(rows),
+</main>""" % {"version": version, "code": hero_code, "rust": f["rust"], "n": f["n"], "py": f["py"], "bet2": f["bet2"], "cards": cards, "rows": "".join(rows),
               "lo": f["rust_lo"], "hi": f["rust_hi"], "machine": f["machine"], "tabs": tabs, "panels": panels}
     title = "Trine: a fast, safe programming language"
     return head(title, TAGLINE, SITE_URL) + "<body>" + top_bar(None, install_button=True) + body + foot() + "<script>%s</script></body></html>\n" % JS

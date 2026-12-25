@@ -1,13 +1,89 @@
-# Trine 1.0
+# Trine
 
-**Python-like syntax. Native speed with the safety checks left on. No annotations, no tracing
-garbage collector, no borrow checker.**
+**A Python-like language that compiles to native code. Programs can only reach the files, hosts
+and tools you grant them.**
 
-Trine is a statically typed language with **mutable value semantics**: every list, map and record
-behaves as its own value, so there is no shared mutable state to reason about, yet updates happen
-in place whenever a value has one owner. Types are inferred everywhere, `match` must be exhaustive,
-integers never silently wrap, and programs touch only what they are explicitly granted. Compiled
-natively, Trine runs in <!-- n:speed -->**1.04× C's time and 0.97× Rust's** (geometric mean over 7 benchmarks, from 0.35× to 2.24× of Rust's) and **22× faster than CPython**<!-- /n -->, with overflow and bounds checks kept wherever they can't be proved away.
+**[Try it in your browser](https://trine-lang.org/playground/)** · [Website](https://trine-lang.org) · [Install](#quickstart) · [Tutorial](docs/TUTORIAL.md) · [Language card](docs/CARD.md)
+
+![Trine at a glance. The old choice: code that is easy to write runs slowly, and fast code is hard to write; you can't have both. The Trine compiler checks every index. The result: close to C and Rust's speed, and no memory corruption.](assets/trine-at-a-glance.jpg)
+
+A script usually runs with everything you can do: every file you can open, every site you can
+reach. That is a lot of trust to give code you didn't write, whether it came from a colleague, a
+package or an AI. A Trine program starts with no access to your files, the network or other
+programs, and you grant what it needs when you run it.
+
+This one adds up a sales file, then tries to open a folder it has no business in:
+
+```
+fn total(sales):
+  var sum = 0
+  for line in split(trim(sales), "\n"):
+    match parse_int(split(line, ",")[1]):
+      Some(n) => sum += n
+      None => print("skipped " + line)
+  sum
+
+fn report(folder):
+  let sales = read_file(folder, "sales.csv")?
+  Ok(total(sales))
+
+fn main(sys):
+  match dir(sys, "data"):
+    Ok(folder) => print(report(folder))
+    Err(why) => print(why)
+  match dir(sys, "private"):         # a sales report has no business here
+    Ok(_) => print("got in")
+    Err(why) => print(why)
+```
+
+Before running it, ask what each function can reach. While it runs, it gets what you granted and
+nothing else:
+
+```
+$ trine caps report.tr
+total  : (Str) -> Int
+         none: computes and prints only
+report : (Dir) -> Result[Int, Str]
+         files in directories it is given  [uses read_file]
+main   : (Sys) -> Unit
+         system (arguments, environment, input, granted directories, programs and hosts)  [uses dir]
+1 of 3 function(s) can't reach the outside world (no Sys, Dir or function parameters)
+
+$ trine run report.tr --allow-read=data
+Ok(200)
+no permission for 'private' (run with --allow-read=private or --allow-write=private)
+```
+
+## What you get
+
+- **You decide what a program can touch.** Folders, hosts, other programs, C libraries and Python
+  each need their own grant, and `--untrusted` adds limits on time, memory and output
+  ([capabilities](docs/CAPABILITIES.md)).
+- **It reads like Python and runs at native speed.** Compiled, Trine takes <!-- n:speed -->**1.04× C's time and 0.97× Rust's** (geometric mean over 7 benchmarks, from 0.35× to 2.24× of Rust's) and **22× faster than CPython**<!-- /n -->, with overflow and bounds
+  checks kept wherever they can't be proved away ([benchmarks](docs/BENCHMARKS.md)).
+- **Mistakes show up before it runs.** Types are checked everywhere without you writing them.
+  Leave out the `None` line above, and `trine check` stops with
+  `match on Option is not exhaustive: missing None`.
+- **No surprises from shared data.** Every list, map and record is its own value: change a copy
+  and the original stays as it was. Memory is managed for you, with no garbage collector pauses.
+- **AI assistants can write it well.** The whole language fits on
+  [one page](docs/CARD.md), errors come as JSON with suggested fixes, and there is a
+  [Claude plugin](docs/INSTALL.md#claude-plugin).
+
+## Before you rely on it
+
+- **It's young.** Trine has one author, a small standard library and no package registry.
+- **Nobody outside the project has audited its security.** It has been fuzzed heavily, but don't
+  make it your only protection against hostile code ([security model](docs/SECURITY.md)).
+- **It protects Trine programs only.** It doesn't restrict an AI agent's own tools or shell.
+  Granting C, Python or all programs (`--allow-run` with no names) gives that code everything
+  you can do.
+- **Native speed needs Clang or GCC.** Without one, programs still run, but slower.
+
+[How mature is Trine?](docs/MATURITY.md) separates what has been shown from what hasn't, and the
+[FAQ](docs/FAQ.md) answers the skeptical questions.
+
+## A first look at the language
 
 ```trine
 type Shape =
@@ -28,27 +104,12 @@ fn main():
   print(area(Rect(w: 2.0, h: 3.0)))  # 6.0
 ```
 
-**[Try it in your browser](https://trine-lang.org/playground/)** · [Website](https://trine-lang.org) · [Install](#quickstart) · [Tutorial](docs/TUTORIAL.md) · [Language card](docs/CARD.md)
-
 > **New here?** The [tutorial](docs/TUTORIAL.md) builds a program from nothing to a native binary
 > in half an hour. The [tour](docs/TOUR.md) shows one feature per program, the
 > [gallery](docs/GALLERY.md) lists every example, and the [language card](docs/CARD.md) is the
 > whole language on one page (<!-- n:card -->~2.6k tokens<!-- /n -->, every example in it run by the tests).
 
-## In plain words
-
-![Trine at a glance. The old choice: code that is easy to write runs slowly, and fast code is hard to write; you can't have both. The Trine compiler checks every index. The result: close to C and Rust's speed, and no memory corruption.](assets/trine-at-a-glance.jpg)
-
-Trine is a programming language: a way of writing instructions for a computer. Code in it
-reads much like Python, one of the easiest languages to learn, but runs about as fast as C and
-Rust, which usually ask far more care of the programmer. It catches whole kinds of mistakes
-before a program runs, and a program can only touch the files, network or other programs you
-explicitly allow, which matters when running code you didn't write, such as code an AI
-produced. It is young: one author, no outside users or audit yet. The
-[FAQ](docs/FAQ.md) answers the skeptical questions, and [how mature is Trine?](docs/MATURITY.md)
-separates what has been shown from what hasn't.
-
-## Why Trine?
+## How it works
 
 | | Result | How |
 |---|---|---|

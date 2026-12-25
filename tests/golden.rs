@@ -3012,6 +3012,42 @@ fn readme_code_sample_prints_what_it_says() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The README's permissions example does what the README shows: each `$ trine ...` in the
+/// transcript under it prints exactly the lines that follow, and leaving out the `None` case
+/// gives the error quoted below it.
+#[test]
+fn readme_permissions_example_prints_what_it_says() {
+    let text = std::fs::read_to_string(root().join("README.md")).unwrap().replace("\r\n", "\n");
+    let blocks: Vec<&str> = text.split("```").skip(1).step_by(2).collect();
+    let code = blocks.iter().find(|b| b.contains("fn report(folder):")).expect("the README has the permissions example").trim_start_matches('\n');
+    let shown = blocks.iter().find(|b| b.contains("$ trine caps report.tr")).expect("the README shows the example running");
+    let dir = std::env::temp_dir().join(format!("trine-readme-caps-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::create_dir_all(dir.join("private")).unwrap();
+    std::fs::write(dir.join("data/sales.csv"), "north,120\nsouth,80\n").unwrap();
+    std::fs::write(dir.join("report.tr"), code).unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(args).env("TRINE_NO_CACHE", "1").current_dir(&dir).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let mut commands = 0;
+    for part in shown.split("$ trine ").skip(1) {
+        let (command, want) = part.split_once('\n').unwrap();
+        let (ok, out, err) = run(&command.split_whitespace().collect::<Vec<_>>());
+        assert!(ok, "trine {}: {}", command, err);
+        assert_eq!(out.trim(), want.trim(), "trine {}", command);
+        commands += 1;
+    }
+    assert_eq!(commands, 2);
+    let without: String = code.lines().filter(|l| !l.trim_start().starts_with("None =>")).map(|l| format!("{}\n", l)).collect();
+    std::fs::write(dir.join("report.tr"), without).unwrap();
+    let (ok, _, err) = run(&["check", "report.tr"]);
+    let quoted = "match on Option is not exhaustive: missing None";
+    assert!(!ok && err.contains(quoted), "{}", err);
+    assert!(text.contains(quoted));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The gaps SECURITY.md used to list, closed (after 1.0). Each part is an attack that worked, or
 /// would have, before:
 /// - `seed(sys)` is the OS's cryptographic source on every engine (no clock fallback);

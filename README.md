@@ -78,6 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/koongipaloongi/trine/main/install.s
 irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex           # Windows (PowerShell)
 ```
 
+If Windows antivirus blocks that command, [download Trine by hand](docs/INSTALL.md#download-it).
 Manual downloads, Homebrew, winget, verifying a build's origin, and building from source:
 [docs/INSTALL.md](docs/INSTALL.md). Using Claude? The Trine plugin teaches it the language:
 `claude plugin marketplace add koongipaloongi/trine`, then

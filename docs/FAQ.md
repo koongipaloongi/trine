@@ -62,6 +62,25 @@ For untrusted code today: run it with `trine run --interp --untrusted`, grant as
 possible, and keep using the usual outer walls (a container or a separate account) as well.
 SECURITY.md ends with a checklist.
 
+## Why does Windows antivirus warn about it?
+
+It can happen in two places, and Trine's programs aren't signed yet, so Windows has little else to
+go by.
+
+- **Installing.** Commands that download a script and run it are how a lot of malware starts, so
+  antivirus may block the one-line installer. Download Trine by hand instead, which also lets you
+  check it against the release's checksums (INSTALL.md).
+- **Programs you build.** A program you have just compiled is a file no antivirus has seen before,
+  and some guess that new means bad. Microsoft Defender has blocked a few of Trine's own example
+  programs this way: names that end in `!ml` are such guesses by machine learning, not a known
+  virus. Other compiled languages, Go for one, have the same problem.
+
+Don't turn your antivirus off for Trine. If it blocks a program you built yourself from code you
+trust, report it to the antivirus maker as a false alarm (for Defender, at
+https://www.microsoft.com/en-us/wdsi/filesubmission), and use `trine run --vm` meanwhile, which
+makes no new program. If it blocks a file you downloaded, check it first: each release's archive has
+a checksum and a signed build attestation (INSTALL.md).
+
 ## Who would actually use this?
 
 Nobody depends on Trine in production today. The people it is built for:

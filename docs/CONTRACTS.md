@@ -1,6 +1,6 @@
 # Contracts (K1: design, not built yet)
 
-> Status: waiting for approval, 2026-12-25. Nothing here works in Trine 1.1. Planned for 1.2.
+> Status: approved 2026-12-25, not built yet. Nothing here works in Trine 1.1. Planned for 1.2.
 
 ## What it is for
 
@@ -132,8 +132,8 @@ without contracts hashes as it does now, which COMPATIBILITY.md promises.
 
 | part | change |
 |---|---|
-| parser, `ast.rs` | contracts as their own part of `FnDef`, not hidden statements, so tools can read them |
-| every pass over a function (modules, consts, asyncs, records, isolation, mono, hygiene, lint) | visit the conditions too |
+| parser, `ast.rs` | conditions as hidden marker calls at the head of the body (as `async` does), so every pass sees them; their text and position kept on `FnDef` for tools |
+| passes over a function (modules, consts, hygiene, hash, ...) | little or nothing: they already visit the body |
 | types | COND is Bool, MESSAGE is Str, `result` has the return type |
 | new effect check | the rule above |
 | lowering | one step before the engines, so the interpreter, VM and native code run the same thing |

@@ -267,7 +267,8 @@ impl De<'_> {
             }
             self.stmt(s, &mut out);
         }
-        let mut checks = Checks::new(&f.name, bound);
+        let rest = &b[at + f.contracts.len()..];
+        let mut checks = Checks::new(&f.name, bound, rest);
         for (s, c) in b[at..].iter().zip(&f.contracts) {
             let (_, cond, message) = as_marker(s).expect("one hidden call for each contract");
             let (cond, message) = (self.expr(cond), self.expr(message));
@@ -276,7 +277,6 @@ impl De<'_> {
         let (entry, exit) = checks.finish();
         out.extend(entry);
         self.exit = exit;
-        let rest = &b[at + f.contracts.len()..];
         if self.exit.is_empty() {
             for s in rest {
                 self.stmt(s, &mut out);
@@ -308,8 +308,12 @@ impl De<'_> {
         let span = v.span;
         let r = self.name("r");
         let var = |n: &str| Expr { kind: ExprKind::Var(n.to_string()), span };
-        let mut check = vec![Stmt::Let { name: crate::contracts::RESULT.into(), mutable: false, ty: None, value: var(&r), span }];
-        check.extend(self.exit.iter().cloned());
+        // `result` is `r` itself: another name for it would be another reference to count
+        let check = crate::contracts::result_from(&self.exit, &r).unwrap_or_else(|| {
+            let mut check = vec![Stmt::Let { name: crate::contracts::RESULT.into(), mutable: false, ty: None, value: var(&r), span }];
+            check.extend(self.exit.iter().cloned());
+            check
+        });
         let arm = Arm { pattern: Pattern::Wildcard, body: check, span };
         vec![
             Stmt::Let { name: r.clone(), mutable: false, ty: None, value: v, span },

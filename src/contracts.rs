@@ -94,15 +94,17 @@ pub struct Checks<'a> {
     params: &'a [String],
     requires: Block,
     ensures: Block,
+    /// the function's code, after its contracts
+    body: &'a [Stmt],
     /// hidden name -> the value on entry that an `ensures` needs: a parameter, or its length
     kept: BTreeMap<String, Expr>,
 }
 
 impl<'a> Checks<'a> {
     /// `params`: the names a condition can mention that the body could bind again
-    pub fn new(name: &str, params: &'a [String]) -> Checks<'a> {
+    pub fn new(name: &str, params: &'a [String], body: &'a [Stmt]) -> Checks<'a> {
         let name = crate::hygiene::shown(name.split('@').next().unwrap()).to_string();
-        Checks { name, params, requires: vec![], ensures: vec![], kept: BTreeMap::new() }
+        Checks { name, params, body, requires: vec![], ensures: vec![], kept: BTreeMap::new() }
     }
 
     pub fn add(&mut self, c: &Contract, mut cond: Expr, mut message: Expr) {
@@ -124,7 +126,9 @@ impl<'a> Checks<'a> {
                             }
                         });
                     }
-                    if crate::graph::free_names_expr(e).contains(p) {
+                    // where the body never binds the name again, it still means the parameter at the
+                    // end: a second reference to it would only add counting
+                    if crate::graph::free_names_expr(e).contains(p) && block_binds(self.body, p) {
                         self.kept.insert(value.clone(), var(p));
                     }
                 }
@@ -161,16 +165,41 @@ impl<'a> Checks<'a> {
     }
 }
 
+/// Does a statement of `b` bind or assign the name `n`, not looking inside expressions?
+fn block(b: &[Stmt], n: &str) -> bool {
+    b.iter().any(|s| match s {
+        Stmt::Let { name, .. } => name == n,
+        Stmt::Assign { target, .. } => target == n,
+        Stmt::For { var, body, .. } => var == n || block(body, n),
+        Stmt::While { body, .. } => block(body, n),
+        _ => false,
+    })
+}
+
+/// Does anything in `b` bind or assign the name `n`?
+fn block_binds(b: &[Stmt], n: &str) -> bool {
+    let mut b = b.to_vec();
+    let mut found = block(&b, n);
+    crate::consts::walk_block(&mut b, &mut |e| found |= binds(e, n));
+    found
+}
+
+/// `check` with `result` read from the variable `to`; None if something in it binds `result` itself.
+pub fn result_from(check: &Block, to: &str) -> Option<Block> {
+    if block_binds(check, RESULT) {
+        return None;
+    }
+    let mut out = check.clone();
+    crate::consts::walk_block(&mut out, &mut |e| {
+        if matches!(&e.kind, ExprKind::Var(v) if v == RESULT) {
+            e.kind = ExprKind::Var(to.to_string());
+        }
+    });
+    Some(out)
+}
+
 /// Does anything inside `e` bind the name `n`?
 fn binds(e: &Expr, n: &str) -> bool {
-    fn block(b: &Block, n: &str) -> bool {
-        b.iter().any(|s| match s {
-            Stmt::Let { name, .. } => name == n,
-            Stmt::For { var, body, .. } => var == n || block(body, n),
-            Stmt::While { body, .. } => block(body, n),
-            _ => false,
-        })
-    }
     let mut found = false;
     crate::isolation::visit_expr(e, &mut |e| {
         found |= match &e.kind {

@@ -199,6 +199,31 @@ fn ownership_vm_matches_golden_output_under_every_strategy() {
     }
 }
 
+/// Checking a contract counts no references a check written by hand wouldn't: `result` and the
+/// parameters are read where they are, not through references of their own.
+#[test]
+fn contracts_add_no_reference_counting() {
+    let dir = std::env::temp_dir().join(format!("trine-contract-rc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    let main = "\nfn main():\n  let a = A(\"x\", [1, 2])\n  print(g(a, 1))\n  print(a)\n";
+    let program = |body: &str| format!("type A = A(owner: Str, xs: List[Int])\n\nfn g(a: A, n: Int) -> A:\n{}{}", body, main);
+    let dups = |body: &str| -> (String, String) {
+        std::fs::write(&f, program(body)).unwrap();
+        let (ok, out, err) = trine(&["rc", f.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        let row: Vec<&str> = out.lines().find(|l| l.starts_with("perceus+reuse")).unwrap().split_whitespace().collect();
+        (row[1].to_string(), out)
+    };
+    let new = "A(a.owner + \"!\", [n])\n";
+    for (what, cond) in [("the result", "len(result.xs) > 0"), ("a parameter", "result.owner != a.owner")] {
+        let (with, out) = dups(&format!("  ensures {}\n  {}", cond, new));
+        let (by_hand, _) = dups(&format!("  let r = {}  if not ({}): print(\"broken\")\n  r\n", new, cond.replace("result", "r")));
+        assert_eq!(with, by_hand, "{}\n{}", what, out);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Bet 1 regression guard: Perceus + borrow inference removes >= 90% of refcount *overhead*
 /// (rc ops that are not the final free of an object) on every golden program.
 #[test]

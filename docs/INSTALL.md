@@ -31,22 +31,50 @@ Updating is running it again. Uninstalling is `rm -rf ~/.trine` (and the PATH li
 
 ## Windows
 
-In PowerShell:
+### Download it
+
+1. From the [latest release](https://github.com/koongipaloongi/trine/releases/latest), download
+   `trine-x86_64-pc-windows-msvc.zip` and `SHA256SUMS`.
+2. In PowerShell, in the folder they are in, check the download. This must say `True`:
+
+   ```powershell
+   (Get-FileHash trine-x86_64-pc-windows-msvc.zip).Hash -in ((Get-Content SHA256SUMS) -split '\s+')
+   ```
+
+3. Unpack it and put `trine.exe` in its own folder:
+
+   ```powershell
+   Expand-Archive trine-x86_64-pc-windows-msvc.zip .
+   New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\trine\bin" | Out-Null
+   Copy-Item trine-x86_64-pc-windows-msvc\trine.exe "$env:LOCALAPPDATA\trine\bin"
+   ```
+
+4. Add `%LOCALAPPDATA%\trine\bin` to your user PATH (Settings > System > About > Advanced system
+   settings > Environment Variables) and open a new terminal.
+
+### Or with one command
+
+In a PowerShell window:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex"
+irm https://raw.githubusercontent.com/koongipaloongi/trine/main/install.ps1 | iex
 ```
 
-This downloads the Windows build from the latest release, checks it against `SHA256SUMS`,
-installs it to `%LOCALAPPDATA%\trine\bin\trine.exe` and adds that folder to your user PATH (open
-a new terminal afterwards). The same settings work: `$env:TRINE_VERSION`, `$env:TRINE_INSTALL`,
-and `$env:TRINE_NO_PATH = "1"` to leave the PATH alone.
+[install.ps1](../install.ps1) does the steps above: it downloads the latest release, checks it
+against `SHA256SUMS`, installs it to `%LOCALAPPDATA%\trine\bin\trine.exe` and adds that folder to
+your user PATH. The same settings work: `$env:TRINE_VERSION`, `$env:TRINE_INSTALL`, and
+`$env:TRINE_NO_PATH = "1"` to leave the PATH alone.
+
+Antivirus programs distrust any command that downloads a script and runs it, because malware does
+that too. If yours blocks this one, leave it on and download Trine by hand instead. More in
+[the FAQ](FAQ.md#why-does-windows-antivirus-warn-about-it).
+
+### Native builds, and uninstalling
 
 Native builds on Windows need Clang: `winget install LLVM.LLVM`, or "C++ Clang tools for
 Windows" in the Visual Studio Installer.
 
-Uninstall: delete `%LOCALAPPDATA%\trine` and remove its `bin` from your user PATH (Settings >
-System > About > Advanced system settings > Environment Variables).
+Uninstall: delete `%LOCALAPPDATA%\trine` and remove its `bin` from your user PATH.
 
 ## By hand
 

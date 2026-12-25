@@ -3,7 +3,7 @@
 
 ## Unreleased
 
-## 1.1.0 (not yet published)
+## 1.1.0 (2026-12-25)
 
 Fixes from the first stress test, new ways to work with lists, and a security fix: **update if
 you run native Trine programs on input you don't control** (the heap overflow below). One

@@ -61,7 +61,7 @@ unchanged. Left, in order:
 
 1. Before merging: CI green on the branch's pull request, and `tools/release_check.sh` on a
    Linux machine with a C compiler (CI doesn't run the benchmark step).
-2. Put the date in CHANGELOG.md's 1.1.0 heading, merge, tag `v1.1.0`, and publish the GitHub
+2. Merge (CHANGELOG.md is dated 2026-12-25: change it if that slips), tag `v1.1.0`, and publish the GitHub
    release (RELEASE.md items 14-15); then the Homebrew tap and winget.
 
 ## The Claude plugin directory (published)

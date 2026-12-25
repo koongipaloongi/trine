@@ -62,6 +62,19 @@ pub struct FnDef {
     pub origin: FnOrigin,
     /// `yields T` (20a): a generator; its type is `(params) -> Gen[T]`
     pub yields: Option<TypeExpr>,
+    /// `requires` / `ensures` (K1), as written: the conditions themselves are at the head of the
+    /// body (contracts.rs)
+    pub contracts: Vec<Contract>,
+}
+
+/// A contract as the source has it, for messages and tools: in source order, not hashed.
+#[derive(Clone, Debug)]
+pub struct Contract {
+    pub ensures: bool,
+    /// the condition, on one line
+    pub text: String,
+    /// where the condition starts
+    pub span: Span,
 }
 
 /// A method signature in a trait. The first parameter is `self`; `Self` names the implementing type.

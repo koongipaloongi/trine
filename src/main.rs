@@ -43,6 +43,7 @@ mod externs;
 mod editions;
 mod migrate;
 mod consts;
+mod contracts;
 mod lexer;
 mod mono;
 mod parser;
@@ -673,7 +674,7 @@ fn first_error(src: &str) -> Option<error::Error> {
         Ok(t) => t,
         Err(e) => return Some(e),
     };
-    let prog = match parser::parse(toks) {
+    let prog = match parser::parse(toks, src) {
         Ok(p) => p,
         Err(e) => return Some(e),
     };
@@ -694,7 +695,7 @@ fn fix_command(path: &str, apply: bool) -> Result<(), String> {
         let e = match first_error(&src) {
             Some(e) => e,
             None => {
-                let prog = parser::parse(lexer::lex(&src).map_err(|e| e.render(path, &src))?).map_err(|e| e.render(path, &src))?;
+                let prog = parser::parse(lexer::lex(&src).map_err(|e| e.render(path, &src))?, &src).map_err(|e| e.render(path, &src))?;
                 match lint::lint(&prog).into_iter().find(|w| !fixes::suggest(w, &src).is_empty()) {
                     Some(w) => w,
                     None => {

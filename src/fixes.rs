@@ -216,7 +216,7 @@ fn enclosing_fn(lines: &[&str], at: usize) -> Option<usize> {
 }
 
 fn parse(src: &str) -> Option<Program> {
-    crate::parser::parse(crate::lexer::lex(src).ok()?).ok()
+    crate::parser::parse(crate::lexer::lex(src).ok()?, src).ok()
 }
 
 fn wildcards(n: usize) -> String {

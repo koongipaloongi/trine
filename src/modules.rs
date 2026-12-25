@@ -96,9 +96,9 @@ fn parse_file(src: &str, k: u32, edition: &str) -> Result<RawFile, Error> {
     // M9: the file's edition decides how it is read
     crate::editions::check(&toks, edition)?;
     if !inc {
-        return crate::parser::parse_raw(toks);
+        return crate::parser::parse_raw(toks, src);
     }
-    let (raw, sizes) = crate::parser::with_tuple_sizes(|| crate::parser::parse_raw(toks));
+    let (raw, sizes) = crate::parser::with_tuple_sizes(|| crate::parser::parse_raw(toks, src));
     let raw = raw?;
     PARSED.with(|p| {
         let mut p = p.borrow_mut();

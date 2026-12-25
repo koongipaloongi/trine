@@ -1075,7 +1075,7 @@ fn parse_check(src: &str) -> Result<ast::Program, String> {
 /// The program the engines run (records lowered) and its type-check result.
 fn parse_check2(src: &str) -> Result<(ast::Program, types::Checked), String> {
     let toks = lexer::lex(src).map_err(|e| e.render("case.tr", src))?;
-    let prog = parser::parse(toks).map_err(|e| e.render("case.tr", src))?;
+    let prog = parser::parse(toks, src).map_err(|e| e.render("case.tr", src))?;
     let c = types::check(&prog).map_err(|e| e.render("case.tr", src))?;
     if !c.info.needs_lowering() {
         return Ok((prog, c));

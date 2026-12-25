@@ -55,7 +55,7 @@ impl Session {
     }
 
     fn check(src: &str) -> Result<(crate::ast::Program, crate::types::Checked), crate::error::Error> {
-        let prog = crate::parser::parse(crate::lexer::lex(src)?)?;
+        let prog = crate::parser::parse(crate::lexer::lex(src)?, src)?;
         let checked = crate::types::check(&prog)?;
         Ok((prog, checked))
     }

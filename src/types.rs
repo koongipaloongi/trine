@@ -225,7 +225,7 @@ const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "flo
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
     // no source program can name it.
-    BUILTINS.contains(&n) || matches!(n, "#head" | "#elements" | "#extern" | "#yield" | "#slice" | "#slice_from" | "#pad" | "#fail")
+    BUILTINS.contains(&n) || matches!(n, "#head" | "#elements" | "#extern" | "#yield" | "#slice" | "#slice_from" | "#pad" | "#fail" | "#requires" | "#ensures")
 }
 
 struct Local {
@@ -663,6 +663,9 @@ impl Checker {
             // f-string widths: `{x:>6}` (any value, a width, an alignment code)
             "#pad" => func(vec![a, con("Int"), con("Int")], con("Str")),
             "#fail" => func(vec![con("Str")], a),
+            // contracts (contracts.rs): a condition and its message
+            "#requires" => func(vec![func(vec![], con("Bool")), func(vec![], con("Str"))], con("Unit")),
+            "#ensures" => func(vec![func(vec![a.clone()], con("Bool")), func(vec![a], con("Str"))], con("Unit")),
             "pow" => {
                 self.deferred.push((a.clone(), "Num".into(), sp));
                 func(vec![a.clone(), a.clone()], a)

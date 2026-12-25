@@ -3153,3 +3153,93 @@ fn known_security_gaps_stay_closed() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// ---------------------------------------------------------------- contracts (K1, docs/CONTRACTS.md)
+
+/// `src` written to its own file, then `trine ARGS... FILE` with `args[0]` the command
+fn on_source(tag: &str, src: &str, args: &[&str]) -> (bool, String, String) {
+    let dir = std::env::temp_dir().join(format!("trine-contract-{}-{}", tag, std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("c.tr");
+    std::fs::write(&f, src).unwrap();
+    let mut a = vec![args[0], f.to_str().unwrap()];
+    a.extend(&args[1..]);
+    let r = trine(&a);
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+#[test]
+fn contracts_parse_only_where_they_can() {
+    let accepted = [
+        "  requires x > 0\n  x\n",
+        "  requires (x > 0)\n  x\n",
+        "  requires (x > 0) and x < 9\n  x\n",
+        "  requires -x < 0\n  x\n",
+        "  requires [1, 2] != [x]\n  x\n",
+        "  requires not b\n  x\n",
+        "  requires x > 0, \"x must be positive\"\n  x\n",
+        "  requires x > 0, f\"x is {x}\"\n  ensures result > 0, f\"got {result}\"\n  requires x < 100\n  x\n",
+        "  requires (x > 0 and  # a comment\n    x < 9)\n  x\n",
+        "  # a comment first\n  ensures result == x\n\n  let y = x\n  y\n",
+    ];
+    for body in accepted {
+        let src = format!("fn f(x: Int, b: Bool) -> Int:\n{}\nfn main():\n  print(f(1, false))\n", body);
+        let (ok, _, err) = on_source("accept", &src, &["check"]);
+        assert!(ok, "{}\n{}", src, err);
+    }
+    // parameters taken apart, methods and async functions
+    let more = "trait Size:\n  fn size(self) -> Int\n\ntype Box = Box(n: Int)\n\nimpl Size for Box:\n  fn size(self) -> Int:\n    ensures result >= 0\n    self.n\n\nfn add((a, b): (Int, Int)) -> Int:\n  requires a > 0\n  a + b\n\nasync fn later(n: Int) -> Int:\n  requires n > 0\n  n\n\nfn main():\n  print(add((1, 2)), size(Box(3)), await later(1))\n";
+    let (ok, _, err) = on_source("more", more, &["check"]);
+    assert!(ok, "{}", err);
+
+    let main = "\nfn main():\n  print(1)\n";
+    let rejected = [
+        ("fn f(x: Int) -> Int:\n  let y = x\n  requires x > 0\n  y\n", "move this `requires` to the top"),
+        ("fn f(x: Int) -> Int:\n  if x > 0:\n    ensures result > 0\n    x\n  else: 0\n", "move this `ensures` to the top"),
+        ("fn f(x: Int) -> Int:\n  requires x > 0\n", "`f` has a contract but no body"),
+        ("fn f(x: Int) -> Int: requires x > 0\n", "on a line of its own"),
+        ("fn g(n: Int) yields Int:\n  requires n > 0\n  yield n\n", "a generator can't have a contract"),
+        ("test \"t\":\n  requires 1 > 0\n  assert(true)\n", "a test can't have a contract"),
+        ("fn f(result: Int) -> Int:\n  ensures result > 0\n  result\n", "can't have a parameter named `result`"),
+        ("fn f((a, result): (Int, Int)) -> Int:\n  ensures result > 0\n  a\n", "can't have a parameter named `result`"),
+        ("fn f(x: Int) -> Int:\n  requires match x:\n    _ => true\n  x\n", "must fit on one line"),
+    ];
+    for (src, want) in rejected {
+        let (ok, _, err) = on_source("reject", &format!("{}{}", src, main), &["check"]);
+        assert!(!ok && err.contains(want), "{}\nwanted {:?}, got:\n{}", src, want, err);
+    }
+    let (ok, _, err) = on_source("main", "fn main():\n  requires 1 > 0\n  print(1)\n", &["check"]);
+    assert!(!ok && err.contains("`main` can't have a contract"), "{}", err);
+}
+
+/// `requires`, `ensures` and `result` are still names wherever they were before (1.1.0's output)
+#[test]
+fn contract_words_stay_ordinary_names() {
+    let programs = [
+        ("fn requires(b: Bool) -> Int:\n  if b: 1 else: 0\n\nfn f(x: Int) -> Int:\n  requires (x > 0)\n\nfn main():\n  print(f(3))\n", "1\n"),
+        ("fn f(requires: Int) -> Int:\n  requires - 1\n\nfn main():\n  print(f(3))\n", "2\n"),
+        ("fn f(ensures: List[Int]) -> Int:\n  ensures [0]\n\nfn main():\n  print(f([7]))\n", "7\n"),
+        ("fn f(x: Int) -> Int:\n  let result = x + 1\n  result\n\nfn main():\n  let requires = 5\n  print(f(3), requires)\n", "4 5\n"),
+        ("fn f(xs: List[Int]) -> Int:\n  var ensures = 0\n  for requires in xs:\n    ensures += requires\n  ensures\n\nfn main():\n  print(f([1, 2]))\n", "3\n"),
+        ("fn f(x: Int) -> Int:\n  match x:\n    0 => 0\n    requires =>\n      requires - 1\n\nfn main():\n  print(f(3))\n", "2\n"),
+    ];
+    for (src, want) in programs {
+        for edition in ["0.9", "1.0"] {
+            let (ok, out, err) = on_source("names", src, &["run", "--interp", "--edition", edition]);
+            assert!(ok && out == want, "{}\n{}{}", src, out, err);
+        }
+    }
+}
+
+#[test]
+fn formatter_spaces_contracts_like_keywords() {
+    let src = "fn f(a: Bool, b: Int) -> Int:\n  requires   (a or b>0) , \"no\"\n  requires [b]!=[]\n  ensures -result<9\n  b\n";
+    let (ok, out, err) = on_source("fmt", src, &["fmt", "--stdout"]);
+    assert!(ok, "{}", err);
+    assert_eq!(out, "fn f(a: Bool, b: Int) -> Int:\n  requires (a or b > 0), \"no\"\n  requires [b] != []\n  ensures -result < 9\n  b\n");
+    // a function of the program's own keeps the layout of a call
+    let own = "fn requires(b: Bool) -> Int:\n  1\n\nfn f(x: Int) -> Int:\n  requires (x > 0)\n";
+    let (ok, out, err) = on_source("fmtown", own, &["fmt", "--stdout"]);
+    assert!(ok && out.contains("  requires(x > 0)\n"), "{}{}", out, err);
+}

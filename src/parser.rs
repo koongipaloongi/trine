@@ -22,6 +22,12 @@ pub struct Parser {
     /// tuple parameters of the function being parsed: `fn((a, b)) => ...` takes `#d` and takes it
     /// apart at the top of the body
     param_pats: Vec<(String, Pattern, Span)>,
+    /// the file's text, for the wording of its contracts
+    src: String,
+    /// `requires` / `ensures` used as ordinary names in this file
+    bound: crate::contracts::Bound,
+    /// parsing an `impl`'s methods (one may be called `main`)
+    in_impl: bool,
 }
 
 // Tuples (M1). `(a, b)` is the constructor `#T2(a, b)` of a hidden data type
@@ -90,7 +96,8 @@ pub struct RawFile {
 }
 
 fn parser(toks: Vec<Token>, depth: usize) -> Parser {
-    Parser { toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0, in_arm: false, param_pats: vec![] }
+    let bound = crate::contracts::Bound::of(&toks);
+    Parser { src: String::new(), bound, in_impl: false, toks, pos: 0, depth, imports: vec![], public: vec![], consts: vec![], pending: None, hidden: 0, in_arm: false, param_pats: vec![] }
 }
 
 /// a test's function name: `#test:` and the test's name (M7)
@@ -101,8 +108,10 @@ pub fn test_name(fname: &str) -> Option<&str> {
     fname.find(TEST_PREFIX).map(|i| &fname[i + TEST_PREFIX.len()..])
 }
 
-pub fn parse_raw(toks: Vec<Token>) -> PResult<RawFile> {
+/// `src`: the text `toks` came from.
+pub fn parse_raw(toks: Vec<Token>, src: &str) -> PResult<RawFile> {
     let mut p = parser(toks, 0);
+    p.src = src.to_string();
     let prog = p.program()?;
     Ok(RawFile { prog, imports: p.imports, public: p.public, consts: p.consts })
 }
@@ -135,8 +144,8 @@ pub const MAX_CHAIN: usize = 10_000;
 
 type PResult<T> = Result<T, Error>;
 
-pub fn parse(toks: Vec<Token>) -> PResult<Program> {
-    finish(parse_raw(toks)?.prog)
+pub fn parse(toks: Vec<Token>, src: &str) -> PResult<Program> {
+    finish(parse_raw(toks, src)?.prog)
 }
 
 /// The run-time "head" of a value as `#head` reports it: `#Int`, `#List`, ... for built-in types and
@@ -193,6 +202,7 @@ fn add_dispatchers(prog: &mut Program) {
                 where_: vec![],
                 origin: FnOrigin::Dispatch { trait_name: t.name.clone() },
                 yields: None,
+                contracts: vec![],
             }));
         }
     }
@@ -372,8 +382,11 @@ impl Parser {
                         return Err(Error::new(span, format!("two tests are named \"{}\"", name)).kind("syntax error"));
                     }
                     self.expect(Tok::Colon, "':' after the test's name")?;
+                    if self.contract_at(2) {
+                        return Err(self.err("a test can't have a contract, since nothing calls it: use `assert`"));
+                    }
                     let body = self.block()?;
-                    items.push(Item::Fn(FnDef { name: fname, params: vec![], ret: None, body, span, where_: vec![], origin: FnOrigin::User, yields: None }));
+                    items.push(Item::Fn(FnDef { name: fname, params: vec![], ret: None, body, span, where_: vec![], origin: FnOrigin::User, yields: None, contracts: vec![] }));
                 }
                 Tok::Ident(w) if w == "pub" => {
                     self.advance();
@@ -597,11 +610,81 @@ impl Parser {
         let where_ = self.where_clause()?;
         self.expect(Tok::Colon, "':' before function body")?;
         let pats = std::mem::take(&mut self.param_pats);
-        let mut body = self.block()?;
+        let mut contracts = Vec::new();
+        let mut body = if self.contract_at(2) {
+            if name == "main" && !self.in_impl {
+                return Err(self.err("`main` can't have a contract: nothing calls it, so nobody could break or rely on it"));
+            }
+            if yields.is_some() {
+                return Err(self.err(format!("a generator can't have a contract (`{}` gives its values one at a time)", name)));
+            }
+            self.block_with_contracts(&name, &mut contracts)?
+        } else {
+            self.block()?
+        };
+        if contracts.iter().any(|c| c.ensures) {
+            let result = crate::contracts::RESULT;
+            if params.iter().any(|p| p.name == result) || pats.iter().any(|(_, p, _)| binds(p, result)) {
+                return Err(Error::new(span, format!("`{}` has an `ensures`, where `result` is the value returned, so it can't have a parameter named `result`", name)).kind("syntax error"));
+            }
+        }
         for (d, pat, sp) in pats.into_iter().rev() {
             body = vec![destructure(&pat, &d, false, sp, body)?];
         }
-        Ok(FnDef { name, params, ret, body, span, where_, origin: FnOrigin::User, yields })
+        Ok(FnDef { name, params, ret, body, span, where_, origin: FnOrigin::User, yields, contracts })
+    }
+
+    /// Does the token `n` ahead start a contract? (Only asked where a statement starts.)
+    fn contract_at(&self, n: usize) -> bool {
+        self.bound.starts(self.peek_at(n), self.peek_at(n + 1))
+    }
+
+    /// The indented block of a function whose first lines are contracts (K1).
+    fn block_with_contracts(&mut self, name: &str, contracts: &mut Vec<Contract>) -> PResult<Block> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(self.err(format!("blocks nested more than {} levels deep", MAX_NESTING)));
+        }
+        self.expect(Tok::Newline, "a new line")?;
+        self.expect(Tok::Indent, "an indented block")?;
+        let mut body = Vec::new();
+        while self.contract_at(0) {
+            let ensures = matches!(self.advance().tok, Tok::Ident(w) if w == "ensures");
+            let span = self.span();
+            let cond = self.expr()?;
+            if self.prev_tok() == Some(&Tok::Dedent) {
+                return Err(Error::new(span, "a contract must fit on one line, or continue inside brackets: put the longer check in a function").kind("syntax error"));
+            }
+            contracts.push(Contract { ensures, text: self.text(span, self.span()), span });
+            let message = if self.at(&Tok::Comma) {
+                self.advance();
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.end_stmt()?;
+            body.push(crate::contracts::marker(ensures, cond, message, span));
+        }
+        if matches!(self.peek(), Tok::Dedent | Tok::Eof) {
+            return Err(self.err(format!("`{}` has a contract but no body: say what it does after its contracts", name)));
+        }
+        body.extend(self.stmts()?);
+        self.advance();
+        self.depth -= 1;
+        Ok(body)
+    }
+
+    /// The source from `a` up to `b`, on one line and without comments
+    fn text(&self, a: Span, b: Span) -> String {
+        let line = |s: Span| (s.line % crate::modules::LINE_BASE) as usize;
+        let mut out = String::new();
+        for (i, l) in self.src.lines().enumerate().take(line(b)).skip(line(a) - 1) {
+            let from = if i + 1 == line(a) { a.col as usize - 1 } else { 0 };
+            let to = if i + 1 == line(b) { b.col as usize - 1 } else { usize::MAX };
+            out.extend(l.chars().take(to).skip(from));
+            out.push('\n');
+        }
+        crate::fmt::one_line(&out)
     }
 
     /// `extern fn name(p: T, ...) -> R` (36a): a C function on numbers (see ffi.rs). Becomes a
@@ -700,7 +783,7 @@ impl Parser {
             all.extend(var_tys);
             TypeExpr::Named(tuple_name(all.len()), all)
         };
-        Ok(FnDef { name: name.clone(), params, ret: Some(ret), body, span, where_: WhereClause::default(), origin: FnOrigin::Extern { symbol: name }, yields: None })
+        Ok(FnDef { name: name.clone(), params, ret: Some(ret), body, span, where_: WhereClause::default(), origin: FnOrigin::Extern { symbol: name }, yields: None, contracts: vec![] })
     }
 
     /// `where a: Show, b: Ord` (optional).
@@ -725,7 +808,7 @@ impl Parser {
             self.expect(Tok::Newline, "end of line after the constant")?;
         }
         self.consts.push(name.clone());
-        Ok(FnDef { name, params: vec![], ret: ty, body: vec![Stmt::Expr(value)], span, where_: vec![], origin: FnOrigin::User, yields: None })
+        Ok(FnDef { name, params: vec![], ret: ty, body: vec![Stmt::Expr(value)], span, where_: vec![], origin: FnOrigin::User, yields: None, contracts: vec![] })
     }
 
     /// A name, possibly qualified by a module: `Shape` or `geo.Shape`.
@@ -807,7 +890,10 @@ impl Parser {
         let mut fns = Vec::new();
         let mut methods = Vec::new();
         while !self.at(&Tok::Dedent) && !self.at(&Tok::Eof) {
-            let mut f = self.fndef()?;
+            self.in_impl = true;
+            let f = self.fndef();
+            self.in_impl = false;
+            let mut f = f?;
             if !f.where_.is_empty() {
                 return Err(Error::new(f.span, "put `where` on the impl, not on its methods"));
             }
@@ -866,6 +952,9 @@ impl Parser {
                     let sp = e.span;
                     let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var("#yield".into()), span }), vec![e]), span: sp };
                     return Ok(vec![Stmt::Expr(call)]);
+                }
+                Tok::Ident(w) if self.contract_at(0) => {
+                    return Err(self.err(format!("`{}` goes on a line of its own, at the top of the function's body", w)));
                 }
                 _ => {}
             }
@@ -1089,6 +1178,9 @@ impl Parser {
                 let sp = e.span;
                 let call = Expr { kind: ExprKind::Call(Box::new(Expr { kind: ExprKind::Var("#yield".into()), span }), vec![e]), span: sp };
                 Ok(Stmt::Expr(call))
+            }
+            Tok::Ident(w) if self.contract_at(0) => {
+                Err(self.err(format!("a contract is part of what a function promises, so it comes before its code: move this `{}` to the top of the function's body", w)))
             }
             Tok::Break | Tok::Continue => {
                 let brk = matches!(self.peek(), Tok::Break);
@@ -1780,6 +1872,15 @@ impl Parser {
     }
 }
 
+/// Does the pattern bind the name `n`?
+fn binds(p: &Pattern, n: &str) -> bool {
+    match p {
+        Pattern::Bind(b) => b == n,
+        Pattern::Ctor(_, ps, _) => ps.iter().any(|q| binds(q, n)),
+        _ => false,
+    }
+}
+
 /// `let (a, (b, _)) = #d` followed by the rest of the block, as one `match` that takes the
 /// tuple apart and holds the rest: `match #d: (#a, (#b, _)) => let a = #a; let b = #b; rest`.
 /// A tuple always matches; taking it apart once lets its parts move into the names (no counts
@@ -2037,7 +2138,7 @@ fn library_group(g: usize, k: u32) -> PResult<Vec<Item>> {
     for t in &mut toks {
         t.span.line += k * crate::modules::LINE_BASE;
     }
-    let (raw, sizes) = with_tuple_sizes(|| parse_raw(toks));
+    let (raw, sizes) = with_tuple_sizes(|| parse_raw(toks, LIBRARY[g].1));
     let raw = raw?;
     c.names[g] = Some(group_names(&raw.prog));
     c.items.insert((g, k), (raw.prog.items.clone(), sizes));
@@ -2071,7 +2172,7 @@ fn library_names(g: usize) -> PResult<Vec<String>> {
     #[cfg(debug_assertions)]
     {
         let toks = crate::lexer::lex(LIBRARY[g].1)?;
-        let (raw, _) = with_tuple_sizes(|| parse_raw(toks));
+        let (raw, _) = with_tuple_sizes(|| parse_raw(toks, LIBRARY[g].1));
         let mut a = group_names(&raw?.prog);
         let mut b = names.clone();
         a.sort();

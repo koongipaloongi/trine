@@ -1,6 +1,6 @@
 # Plan: does Trine help AI models use tools? (code mode, step C1)
 
-Status: **being built** (2026-12-26). No model has been run yet. This is the go / no-go test from
+Status: **being built** (2026-12-26). The [pilot](PILOT.md) is done: the tasks must get harder. This is the go / no-go test from
 [docs/CODEMODE.md](../../docs/CODEMODE.md).
 
 ## The question

@@ -45,7 +45,7 @@ TR_NOTES = """Trine is a small language that looks like Python. Its language car
 
 Programs can use the language and its library, and import the shop's tools from "tools.tr"; there are no files or other sites. Each program is checked first, and doesn't run if the check finds an error. A tool that fails gives `Err` with its message.
 
-The tools (`n` is `net(sys)`):
+The tools (`n` is `net(sys)`; outside tools.tr their types are written `tools.Order` and so on):
 
 ```trine
 {api}```

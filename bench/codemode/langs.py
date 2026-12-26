@@ -152,8 +152,9 @@ def run(lang, code, shop):
             _write(d, main, code)
             if lang == "typescript":
                 _write(d, "tools.d.ts", dts())
-                status, text = _sh([NODE, TSC, "--noEmit", "--strict", "--target", "es2024", "--module", "nodenext", "--lib", "es2024,dom", "--erasableSyntaxOnly", "--pretty", "false", main], d)
+                status, text = _sh([NODE, TSC, "--noEmitOnError", "--strict", "--target", "es2024", "--module", "nodenext", "--lib", "es2024,dom", "--pretty", "false", main], d)
                 if status:
                     return Outcome("check", text)
+                main = "main.js"        # what tsc made of it, as in an ordinary project
             status, text = _sh([NODE, "--max-old-space-size=512", "--permission", "--allow-net", f"--allow-fs-read={d}", "--no-warnings", main], d)
         return Outcome("run" if status else "ok", text)

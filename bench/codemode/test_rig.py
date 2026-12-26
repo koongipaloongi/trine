@@ -71,6 +71,11 @@ class Rig(unittest.TestCase):
             out = langs.run(way, code, Shop())
             self.assertEqual((out.stage, answer_in(out.text)), ("ok", want), (way, out.text))
 
+    def test_naming_a_record_type_works_in_typescript(self):
+        code = 'import { list_orders, Order } from "./tools.js";\nconst first: Order = (await list_orders("", 1)).items[0];\nconsole.log("ANSWER: " + first.id);\n'
+        out = langs.run("typescript", code, Shop())
+        self.assertEqual((out.stage, answer_in(out.text)), ("ok", 1001), out.text)
+
     def test_a_mistake_then_a_fix(self):
         for way, checked in (("javascript", 0), ("typescript", 1), ("trine", 1)):
             self.setUp()

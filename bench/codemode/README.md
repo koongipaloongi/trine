@@ -1,7 +1,7 @@
 # Code mode benchmark
 
 Do AI models use tools better by writing Trine than by writing JavaScript or TypeScript?
-[PLAN.md](PLAN.md) has the design and the pass mark. **No model has been run yet.**
+[PLAN.md](PLAN.md) has the design and the pass mark. [PILOT.md](PILOT.md) has the first small trial; nothing has been scored yet.
 
 | file | what it does |
 |---|---|

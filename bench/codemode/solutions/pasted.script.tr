@@ -1,0 +1,13 @@
+import "tools.tr"
+
+var skipped = []
+for id in [1004, 1019, 1033, 1061, 1077, 1090, 1250]:
+  match try tools.get_order(id):
+    Ok(o) =>
+      if o.status == "cancelled" or o.status == "refunded":
+        skipped += [id]
+      else:
+        let _ = tools.refund_order(id, o.total_cents - o.refunded_cents)
+    Err(e) =>
+      skipped += [id]
+print(f"ANSWER: {skipped}")

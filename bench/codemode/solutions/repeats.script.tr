@@ -1,0 +1,26 @@
+import "tools.tr"
+
+fn open_tickets() -> List[tools.Ticket]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets("open", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> Int:
+  var seen = set([])
+  var closed = 0
+  for t in reverse(sort_by(open_tickets(), fn(t) => t.id)):
+    match t.order_id:
+      Some(order) =>
+        let key = (t.customer_id, order)
+        if key in seen:
+          tools.close_ticket(t.id)
+          closed += 1
+        seen = add(seen, key)
+      None => ()
+  closed
+
+print(f"ANSWER: {go()}")

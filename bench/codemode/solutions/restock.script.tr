@@ -1,0 +1,20 @@
+import "tools.tr"
+
+fn all_stock() -> List[tools.StockItem]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_stock(next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> Int:
+  var added = 0
+  for i in all_stock():
+    if i.quantity <= i.reorder_at:
+      tools.set_stock(i.sku, 3 * i.reorder_at)
+      added += 3 * i.reorder_at - i.quantity
+  added
+
+print(f"ANSWER: {go()}")

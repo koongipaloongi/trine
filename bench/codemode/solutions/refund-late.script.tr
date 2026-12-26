@@ -1,0 +1,18 @@
+import "tools.tr"
+
+fn late_orders() -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders("late", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> Int:
+  let old = [o for o in late_orders() if o.placed < "2026-11-01"]
+  for o in old:
+    tools.refund_order(o.id, o.total_cents - o.refunded_cents)
+  len(old)
+
+print(f"ANSWER: {go()}")

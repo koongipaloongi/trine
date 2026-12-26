@@ -1,0 +1,25 @@
+import "tools.tr"
+
+fn all_customers() -> List[tools.Customer]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_customers(next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn delivered() -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders("delivered", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> Int:
+  let gold = set([c.id for c in all_customers() if c.tier == "gold"])
+  sum([o.total_cents for o in delivered() if o.customer_id in gold], 0)
+
+print(f"ANSWER: {go()}")

@@ -1,0 +1,20 @@
+import "tools.tr"
+
+fn late_orders() -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders("late", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+let old = [o for o in late_orders() if o.placed < "2026-11-01"]
+for o in old:
+  var done = false
+  while not done:
+    match try tools.refund_order(o.id, o.total_cents - o.refunded_cents):
+      Ok(_) =>
+        done = true
+      Err(e) => print(e)
+print(f"ANSWER: {len(old)}")

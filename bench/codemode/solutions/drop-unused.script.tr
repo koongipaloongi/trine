@@ -1,0 +1,37 @@
+import "tools.tr"
+
+fn all_customers() -> List[tools.Customer]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_customers(next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn all_orders() -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders("", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn all_tickets() -> List[tools.Ticket]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets("", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> List[Int]:
+  let used = set([o.customer_id for o in all_orders()] + [t.customer_id for t in all_tickets()])
+  let gone = [c.id for c in all_customers() if c.tier == "basic" and not (c.id in used)]
+  for id in gone:
+    tools.delete_customer(id)
+  gone
+
+print(f"ANSWER: {go()}")

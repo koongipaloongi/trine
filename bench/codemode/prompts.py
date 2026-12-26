@@ -15,7 +15,8 @@ When the job is done, have the program print one last line, `ANSWER: ` followed 
 
 DIRECT = """When the job is done, end your reply with one last line, `ANSWER: ` followed by the answer as JSON."""
 
-NAMES = {"javascript": "JavaScript", "typescript": "TypeScript", "trine": "Trine"}
+NAMES = {"javascript": "JavaScript", "typescript": "TypeScript", "trine": "Trine", "script": "Trine"}
+GUIDE = os.path.join(langs.HERE, "script_guide.md")
 
 JS_NOTES = """Programs are {what}, run by Node 26 with top-level await. They can use the language and its built-ins, and import the shop's tools from "./tools.js"; there are no packages, files or other sites.{check} A tool that fails throws an Error with its message.
 
@@ -71,12 +72,44 @@ fn main(sys):
 ```"""
 
 
+SCRIPT_NOTES = """{guide}
+Programs are scripts: statements at the top level, with no `main`. They can use the shop's tools from "tools.tr"; there are no files or other sites. Each is checked first, and doesn't run if the check finds an error. A tool that fails stops the script with its message, unless it's called with `try`, which gives `Ok(answer)` or `Err(message)`:
+
+```trine
+match try tools.close_ticket(7):
+  Ok(_) => print("closed")
+  Err(e) => print("not closed: " + e)
+```
+
+The tools:
+
+```trine
+{api}```
+
+An example, which counts the silver customers on every page:
+
+```trine
+import "tools.tr"
+
+var count = 0
+var page = Some(1)
+while page != None:
+  let p = tools.list_customers(page ?? 1)
+  count += len([c for c in p.items if c.tier == "silver"])
+  page = p.next_page
+print(f"ANSWER: {{count}}")
+```"""
+
+
 def system(way):
     if way == "tools":
         return f"{COMMON}\n\n{DIRECT}\n\n{NOTES}"
     if way == "trine":
         with open(CARD, encoding="utf-8") as f:
             notes = TR_NOTES.format(card=f.read(), api=langs.tr_api())
+    elif way == "script":
+        with open(GUIDE, encoding="utf-8") as f:
+            notes = SCRIPT_NOTES.format(guide=f.read(), api=langs.script_api())
     else:
         ts = way == "typescript"
         notes = JS_NOTES.format(what="TypeScript modules" if ts else "JavaScript modules", api=langs.dts(), tag="ts" if ts else "js",

@@ -16,6 +16,8 @@ CODE_WAYS = ["javascript", "typescript", "trine"]
 STAGES = {   # model, ways, tries, which tasks, most tasks, batches?
     "pilot": ("claude-haiku-5-5", ["tools", *CODE_WAYS], 2, "pilot", 10, False),
     "harder": ("claude-haiku-5-5", CODE_WAYS, 3, "harder", 10, False),
+    # CHEAPER.md: the script prototype against TypeScript, on all 20 tuning tasks
+    "script": ("claude-haiku-5-5", ["typescript", "script"], 3, ("pilot", "harder"), 20, False),
     "haiku": ("claude-haiku-5-5", CODE_WAYS, 3, "scored", 60, True),
     "sonnet": ("claude-sonnet-5-6", CODE_WAYS, 3, "scored", 60, True),
     "opus": ("claude-opus-5-6", CODE_WAYS, 2, "scored", 20, True),
@@ -91,7 +93,7 @@ class Run:
 
 def plan(stage, tasks=TASKS):
     name, ways, tries, group, most, batch = STAGES[stage]
-    chosen = [t for t in tasks if t.group == group][:most]
+    chosen = [t for t in tasks if t.group in (group if isinstance(group, tuple) else (group,))][:most]
     runs = [Run(t, w, name, a) for t in chosen for w in ways for a in range(1, tries + 1)]
     random.Random(2026).shuffle(runs)
     return runs, batch, most

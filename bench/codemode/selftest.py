@@ -11,7 +11,7 @@ from grade import grade
 from tasks import TASKS
 
 HERE = Path(__file__).parent / "solutions"
-CASES = [("javascript", ".js", True), ("typescript", ".js", True), ("trine", ".tr", True), ("javascript", ".wrong.js", False), ("nothing", "", False)]
+CASES = [("javascript", ".js", True), ("typescript", ".js", True), ("trine", ".tr", True), ("script", ".script.tr", True), ("javascript", ".wrong.js", False), ("nothing", "", False)]
 
 
 def case(job):

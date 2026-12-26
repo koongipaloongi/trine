@@ -5,6 +5,7 @@ key), 60 seconds, and only the shop's local server to talk to: Trine through `--
 `--allow-net`, Node through its permission model (which can't narrow the network to one host).
 """
 import os, re, shutil, subprocess, sys, tempfile
+import script
 from shop import NOTES, RECORDS, TOOLS, Server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,36 @@ def dts():
         out.append(f"/** {doc} " + " ".join(f"{p}: {d}." for p, (_, d) in params.items()) + " */")
         out.append(f"export function {name}(" + ", ".join(f"{p}: {js_type(t)}" for p, (t, _) in params.items()) + f"): Promise<{result}>;")
     return "\n".join(out) + "\n"
+
+
+def script_api():
+    """The tools as a script sees them: no network to pass, and an answer rather than a Result."""
+    out = [f"# {NOTES}"]
+    for name, fields in RECORDS.items():
+        out.append(f"type {name}: " + ", ".join(f"{f}: {tr_type(t)}" for f, t in fields.items()))
+    for page, item in PAGES.items():
+        out.append(f"type {page}: items: List[{item}], next_page: Option[Int]")
+    for name, (doc, params, result) in TOOLS.items():
+        out.append(f"# {doc} " + " ".join(f"{p}: {d}." for p, (_, d) in params.items()))
+        out.append(f"tools.{name}(" + ", ".join(f"{p}: {tr_type(t)}" for p, (t, _) in params.items()) + f") -> {result}")
+    return "\n".join(out) + "\n"
+
+
+def script_tools(port):
+    """tools.tr for a script: each tool as `try_NAME`, and as NAME, which stops the program if it fails."""
+    text = tr(port)
+    for name, (_, params, result) in TOOLS.items():
+        text = text.replace(f"pub fn {name}(", f"pub fn try_{name}(")
+        ps = "".join(f", {p}: {tr_type(t)}" for p, (t, _) in params.items())
+        text += f"\npub fn {name}(n: Net{ps}) -> {result}:\n  must(\"{name}\", try_{name}(n" + "".join(f", {p}" for p in params) + "))\n"
+    return text + """
+fn must(tool: Str, r: Result[a, Str]) -> a:
+  match r:
+    Ok(v) => v
+    Err(e) =>
+      eprint("stopped: " + tool + " failed: " + e)
+      exit(1)
+"""
 
 
 def js(port):
@@ -138,7 +169,19 @@ def run(lang, code, shop):
     """Check (TypeScript and Trine) and run one program. `shop` keeps whatever it changed."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d, Server(shop) as s:
         d = os.path.realpath(d)
-        if lang == "trine":
+        if lang == "script":
+            try:
+                whole, lines = script.translate(code, TOOLS, {**RECORDS, **PAGES})
+            except script.Script as e:
+                return Outcome("check", str(e))
+            _write(d, "tools.tr", script_tools(s.port))
+            _write(d, "main.tr", whole)
+            status, text = _sh([TRINE, "check", "main.tr", "--json"], d)
+            if status:
+                return Outcome("check", script.errors(text, lines, code))
+            status, text = _sh([TRINE, "run", "main.tr", "--vm", "--untrusted", f"--allow-net=127.0.0.1:{s.port}"], d)
+            text = script.runtime(text, lines, code)
+        elif lang == "trine":
             _write(d, "tools.tr", tr(s.port))
             _write(d, "main.tr", code)
             status, text = _sh([TRINE, "check", "main.tr", "--json"], d)

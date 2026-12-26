@@ -1,6 +1,7 @@
 # What would make Trine cheaper than JavaScript and TypeScript?
 
-Status: **an idea to test** (2026-12-26). Nothing here is built. The numbers are from the 150 pilot runs
+Status: **tested and stopped** (2026-12-26): much cheaper than before, still 1.57 times TypeScript. See
+"What happened". Nothing here is in the compiler. The numbers are from the 150 pilot runs
 of JavaScript, TypeScript and Trine in [PILOT.md](PILOT.md), on Claude Haiku 5.5.
 
 ## Where the money goes
@@ -57,3 +58,27 @@ card, and leave the compiler alone.
 - **Go on** if Trine costs no more than TypeScript and gets as much right. Then design the script form
   properly and test it on tasks neither the card nor the form was tuned on.
 - **Stop** if it still costs over 1.5 times as much. In between, one more round of tuning, then decide.
+
+## What happened
+
+The prototype is `script.py` (the rewriting), `script_guide.md` (a 1,600-character guide in place of the
+card) and `test_script.py`. 120 runs on Haiku, 7 cents:
+
+| | right | damage | $ per 1,000 runs | first program worked | thinking, tokens (first-try runs) |
+|---|---|---|---|---|---|
+| TypeScript | 60 of 60 | 0 | 0.44 | 57 of 60 | 430 |
+| Trine script | 57 of 60 | 0 | 0.70 | 48 of 60 | 800 |
+
+Trine cost 1.57 times as much as TypeScript (95% interval over tasks: 1.34 to 1.89) and got less right, so by
+the rule above this stops. It isn't only the second tries: runs that worked first time still cost 1.34 times as
+much, because the model thinks almost twice as long, and a program 40% shorter doesn't make up for that.
+
+It did cut the cost by about half (today's Trine: $1.50 on the same tasks, in earlier rounds) and raised
+"worked first time" from 52% to 80%.
+
+**The failures.** One was Trine's fault, and it was silent: `sort(pairs)` on a line of its own does nothing,
+because `sort` returns the sorted list, and neither `check` nor `lint` says so. The other two were the model's:
+it printed its answer during a dry run, and it dropped an order while copying a list.
+
+**What scripts stumbled on:** `p[1]` on a tuple (5 of 10 errors, with the misleading message "expected List[a],
+found (Int, Int)"), `//` for whole division, `type Row: ...`, and `:` for `=>` in a `match`.

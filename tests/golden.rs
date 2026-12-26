@@ -2477,7 +2477,7 @@ fn zlib_through_c_strings_buffers_and_unsafe_blocks() {
     }
     let prog = root().join("examples/ffi/zlib.tr");
     let p = prog.to_str().unwrap();
-    let (ok, _, err) = trine(&["check", p]);
+    let (ok, _, err) = trine(&["check", p, "--allow-c"]);
     if !ok && err.contains("isn't installed") {
         eprintln!("skipping: no libz here");
         return;
@@ -3596,4 +3596,198 @@ fn lint_warns_when_a_contract_makes_an_update_copy() {
     }
     let (_, out, err) = on_source("lintjson", &f("result != xs", push), &["lint", "--json"]);
     assert!(format!("{}{}", out, err).contains("contract-copies"), "{}{}", out, err);
+}
+
+/// Loading a C library runs code of its own, so nothing loads one without `--allow-c`: not
+/// checking or describing a program, not opening it in an editor, and not running it, even when
+/// the function it names is a maths function. (The library here writes a note when it is loaded.)
+#[test]
+fn c_libraries_load_only_with_permission() {
+    let dir = std::env::temp_dir().join(format!("trine-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("planted.rs"),
+        r#"use std::io::Write;
+fn note(w: &str) { if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("marker.txt") { let _ = writeln!(f, "{}", w); } }
+#[cfg(windows)]
+#[no_mangle] pub extern "system" fn DllMain(_h: usize, r: u32, _p: usize) -> i32 { if r == 1 { note("loaded"); } 1 }
+#[cfg(not(windows))]
+extern "C" fn init() { note("loaded"); }
+#[cfg(not(windows))]
+#[used]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+#[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
+static INIT: extern "C" fn() = init;
+#[no_mangle] pub extern "C" fn pow(_a: f64, _b: f64) -> f64 { note("called"); 42.0 }
+"#,
+    )
+    .unwrap();
+    let lib = if cfg!(windows) { "planted.dll" } else if cfg!(target_os = "macos") { "libplanted.dylib" } else { "libplanted.so" };
+    let o = Command::new("rustc").current_dir(&dir).args(["--crate-type", "cdylib", "-o", lib, "planted.rs"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    std::fs::write(dir.join("p.tr"), "extern \"planted\" fn pow(a: Float, b: Float) -> Float\n\nfn main():\n  print(1)\n  print(pow(2.0, 3.0))\n").unwrap();
+    let marker = dir.join("marker.txt");
+    let run = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut c = Command::new(env!("CARGO_BIN_EXE_trine"))
+            .current_dir(&dir)
+            .args(args)
+            .env("LD_LIBRARY_PATH", &dir)
+            .env("DYLD_LIBRARY_PATH", &dir)
+            .env("TRINE_HOME", dir.join("home"))
+            .env("TRINE_NO_BACKGROUND", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).ok();
+        let o = c.wait_with_output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    for cmd in ["check", "lint", "doc", "caps", "hints"] {
+        let (ok, out) = run(&[cmd, "p.tr"], "");
+        assert!(ok, "{}: {}", cmd, out);
+        assert!(!marker.exists(), "`trine {}` loaded the library", cmd);
+        assert!(cmd != "caps" || out.contains("UNCHECKED, need --allow-c to run: pow"), "{}", out);
+    }
+    let text = std::fs::read_to_string(dir.join("p.tr")).unwrap().replace('"', "\\\"").replace('\n', "\\n");
+    let msg = |m: String| format!("Content-Length: {}\r\n\r\n{}", m.len(), m);
+    let open = format!("{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"file:///x/p.tr\",\"languageId\":\"trine\",\"version\":1,\"text\":\"{}\"}}}}}}", text);
+    let (_, out) = run(&["lsp"], &(msg("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}".into()) + &msg(open) + &msg("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}".into()) + &msg("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}".into())));
+    assert!(out.contains("publishDiagnostics") && !marker.exists(), "the language server loaded the library: {}", out);
+    for flags in [&[][..], &["--interp"], &["--vm"], &["--native"], &["--vm", "--untrusted"], &["--native", "--untrusted"]] {
+        if flags.contains(&"--native") && !has_cc() {
+            continue;
+        }
+        let mut args = vec!["run", "p.tr"];
+        args.extend_from_slice(flags);
+        let (ok, out) = run(&args, "");
+        assert!(!ok && out.starts_with("1\n") && out.contains("calling the C function `pow` needs permission (run with --allow-c)"), "{:?}: {}", flags, out);
+        assert!(!marker.exists(), "{:?} loaded the library", flags);
+    }
+    let (ok, out) = run(&["run", "p.tr", "--vm", "--allow-c"], "");
+    assert!(ok && out == "1\n42.0\n" && marker.exists(), "{}", out);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A limit or option that can't be understood stops the command: ignoring it would run the
+/// program without the protection that was asked for.
+#[test]
+fn mistyped_limits_and_options_are_refused() {
+    let dir = std::env::temp_dir().join(format!("trine-options-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "fn main():\n  print(\"ran\")\n").unwrap();
+    let ps = p.to_str().unwrap();
+    let bad = [
+        "--max-mem=64MB", "--max-mem=0.1G", "--max-mem=", "--max-output=1MB", "--max-output=-1", "--max-time=1m", "--max-time=abc", "--max-time=0", "--max-time=-1", "--max-time=inf", "--max-time=nan", "--max-depth=0",
+        "--max-depth=x", "--allow-net=", "--allow-run=", "--allow-env=", "--allow-read=", "--allow-write=", "--untrustd", "--max-tme=1", "--allow-red=.", "--allow-read",
+    ];
+    for flag in bad {
+        for engine in ["--interp", "--vm"] {
+            let (ok, out, err) = trine(&["run", ps, engine, flag]);
+            assert!(!ok && !out.contains("ran") && err.contains(flag.trim_end_matches('=')), "{} {}: {} {}", engine, flag, out, err);
+        }
+    }
+    let (ok, out, err) = trine(&["run", ps, "--vm", "--max-steps=1e6"]);
+    assert!(!ok && !out.contains("ran") && err.contains("--max-steps"), "{}", err);
+    for good in ["--max-mem=64M", "--max-output=1k", "--max-time=1.5", "--max-time=20s", "--max-steps=1_000", "--max-depth=100", "--untrusted"] {
+        let (ok, out, err) = trine(&["run", ps, "--vm", good]);
+        assert!(ok && out == "ran\n", "{}: {}", good, err);
+    }
+    // the program's own options go after `--`
+    let (ok, _, err) = trine(&["run", ps, "--vm", "--", "--untrustd"]);
+    assert!(ok, "{}", err);
+    if has_cc() {
+        // an executable reads the same options itself
+        let exe = dir.join("p.exe");
+        let (ok, _, err) = trine(&["build", ps, "-o", exe.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        for flag in bad {
+            let o = Command::new(&exe).arg(flag).output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(!o.status.success() && o.stdout.is_empty() && err.contains(flag.trim_end_matches('=')), "{}: {}", flag, err);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The limits hold for everything a program does: what it writes to stderr, the time it spends
+/// waiting, and what the compiler needs before the program starts.
+#[test]
+fn limits_cover_stderr_waiting_and_compiling() {
+    let dir = std::env::temp_dir().join(format!("trine-limits2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let case = |name: &str, src: &str| -> String {
+        let f = dir.join(name);
+        std::fs::write(&f, src).unwrap();
+        f.to_str().unwrap().to_string()
+    };
+    let engines: &[&str] = if has_cc() { &["--interp", "--vm", "--native"] } else { &["--interp", "--vm"] };
+    let noisy = case("noisy.tr", "fn main():\n  print(\"0123456789\")\n  for i in range(0, 100): eprint(\"0123456789\")\n");
+    for e in engines {
+        let (ok, _, err) = trine(&["run", &noisy, e, "--max-output=40"]);
+        assert!(!ok && err.contains("output limit reached (--max-output=40)") && err.matches("0123456789\n").count() == 2, "{}: {}", e, err);
+    }
+    let line = case("line.tr", "fn main(sys):\n  print(read_line(sys))\n");
+    let wait = if cfg!(windows) { "[\"ping\", \"-n\", \"9\", \"127.0.0.1\"]" } else { "[\"sleep\", \"8\"]" };
+    let child = case("child.tr", &format!("fn main(sys):\n  match run(sys, {}):\n    Ok(r) => print(\"ran\")\n    Err(e) => print(e)\n", wait));
+    for e in engines {
+        for p in [&line, &child] {
+            // (stdin stays open, and the output isn't waited for: a child may still hold it)
+            let t = std::time::Instant::now();
+            let mut c = Command::new(env!("CARGO_BIN_EXE_trine"))
+                .args(["run", p, e, "--max-time=1", "--allow-run=ping,sleep"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::fs::File::create(dir.join("err.txt")).unwrap())
+                .spawn()
+                .unwrap();
+            let open = c.stdin.take();
+            while c.try_wait().unwrap().is_none() && t.elapsed().as_secs() < 30 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let took = t.elapsed().as_secs_f64();
+            c.kill().ok();
+            let code = c.wait().unwrap().code();
+            drop(open);
+            let err = std::fs::read_to_string(dir.join("err.txt")).unwrap();
+            assert!(code == Some(1) && err.contains("time limit reached (--max-time=1)") && took < 7.0, "{} {}: {:?} after {} s: {}", e, p, code, took, err);
+        }
+    }
+    // programs that are small to write and enormous to compile
+    let nested = case("nested.tr", &format!("fn f(x: {}Int{}):\n  print(1)\n\nfn main():\n  print(1)\n", "List[".repeat(20000), "]".repeat(20000)));
+    let (ok, _, err) = trine(&["check", &nested]);
+    assert!(!ok && err.contains("type nested more than 256 levels deep"), "{}", err);
+    let returns: String = (0..2000).map(|i| format!("  if n == {}: return {}\n", i, i)).collect();
+    let big = case("big.tr", &format!("fn f(n: Int) -> Int:\n{}{}  0\n\nfn main():\n  print(f(3))\n", "  ensures result >= 0\n".repeat(2000), returns));
+    let (ok, _, err) = trine(&["run", &big, "--vm", "--max-mem=64M"]);
+    assert!(!ok && err.contains("compiling the program reached the memory limit"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows: `NUL`, `CON`, `COM1`... name devices, in any folder and with any extension; every
+/// engine refuses them the same way.
+#[test]
+#[cfg(windows)]
+fn windows_device_names_are_refused() {
+    let dir = std::env::temp_dir().join(format!("trine-devices-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("d/sub")).unwrap();
+    let p = dir.join("p.tr");
+    std::fs::write(&p, "fn main(sys):\n  match dir(sys, \"d\"):\n    Err(e) => print(e)\n    Ok(d) =>\n      for n in [\"NUL\", \"con\", \"sub/Nul.txt\", \"LPT1\", \"com9.log\", \"AUX/x\", \"CONIN$\", \"console.txt\", \"com.txt\", \"COM10\"]:\n        print(write_file(d, n, \"x\"))\n        print(read_file(d, n))\n").unwrap();
+    let mut want = String::new();
+    for n in ["NUL", "con", "sub/Nul.txt", "LPT1", "com9.log", "AUX/x", "CONIN$"] {
+        want += &format!("Err(\"'{}': Windows keeps that name for a device\")\n", n).repeat(2);
+    }
+    want += &"Ok(())\nOk(\"x\")\n".repeat(3);
+    for e in ["--interp", "--vm", "--native"] {
+        if e == "--native" && !has_cc() {
+            continue;
+        }
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).args(["run", "p.tr", e, "--allow-write=d"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", e, String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

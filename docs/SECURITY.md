@@ -212,6 +212,18 @@ unless named otherwise.
 The test `known_security_gaps_stay_closed` holds every row. The Windows-only parts were
 type-checked here and run in CI.
 
+### A second look (1.2.1)
+
+| found | now |
+|---|---|
+| **a C library named by a program was loaded, which runs its code, as soon as the program was checked, linted, described or opened in an editor, and by `trine run` without `--allow-c`**, `--untrusted` included. On Windows the current directory is searched, so a downloaded project could bring its own. Every version up to 1.2.0 | a library is loaded only with `--allow-c`; without it a native build isn't linked to it either |
+| a library's function named like a maths function (`pow`) counted as pure maths: no permission needed, and `trine caps` called it safe | only the C library's own maths is pure |
+| a limit that couldn't be read (`--max-mem=64MB`) or a mistyped option (`--untrustd`) was ignored, so the program ran without it; an empty list (`--allow-net=`) allowed every host | each is an error, and nothing runs |
+| `eprint` didn't count towards `--max-output` | it does |
+| `--max-time` didn't stop the interpreter or the VM while the program waited for input or another program, and native code left that program running | it stops both, on every engine |
+| a small program could need any amount of memory or time to compile, before its limits began | with `--max-mem` or `--untrusted`, compiling is capped too (at the limit, but at least 512M), and with `--max-time` at 30 s or more |
+| a file named like a Windows device (`NUL`) was created by the interpreter and the VM, inside the granted folder, and refused by native code | refused by every engine |
+
 Not yet done: a reading of this model and its code by someone other than its authors. Until
 that happens, the claims above are tested, not independently audited.
 

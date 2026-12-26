@@ -16,7 +16,8 @@
 //!
 //! An extern function takes at most 6 parameters, on every platform.
 //!
-//! The symbol must exist at compile time. C code is outside Trine's safety guarantees, so
+//! The symbol must exist at compile time; a function of a named library (`extern "z" fn`) is looked
+//! up only with `--allow-c`, because loading a library runs its code. C code is outside Trine's safety guarantees, so
 //! `trine caps` lists every extern function.
 
 #[cfg(any(unix, windows))]
@@ -34,6 +35,7 @@ unsafe extern "C" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryA(file: *const c_char) -> *mut c_void;
+    fn LoadLibraryExA(file: *const c_char, reserved: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
@@ -63,8 +65,9 @@ pub const PURE: &[&str] = &[
     "jn", "y0", "y1", "yn",
 ];
 
-pub fn is_pure(symbol: &str) -> bool {
-    PURE.contains(&symbol)
+/// Only as the C library's or libm's own: another library's `pow` is that library's code.
+pub fn is_pure(symbol: &str, lib: Option<&str>) -> bool {
+    lib.is_none() && PURE.contains(&symbol)
 }
 
 /// The most parameters an extern function may take (the same on every platform).
@@ -79,7 +82,8 @@ fn crt_dlls() -> &'static [usize] {
             .iter()
             .filter_map(|n| {
                 let c = CString::new(*n).unwrap();
-                let h = unsafe { LoadLibraryA(c.as_ptr()) };
+                // (from the system's folder only, never the current one)
+                let h = unsafe { LoadLibraryExA(c.as_ptr(), std::ptr::null_mut(), 0x800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */) };
                 (!h.is_null()).then_some(h as usize)
             })
             .collect()
@@ -121,7 +125,7 @@ pub fn c_name(symbol: &str) -> String {
 /// (`ffi_wasm.rs`); an address is never used there.
 #[cfg(not(any(unix, windows)))]
 pub fn lookup(symbol: &str) -> Option<usize> {
-    is_pure(symbol).then_some(1)
+    is_pure(symbol, None).then_some(1)
 }
 
 /// A library's handle (`z` -> libz), opened once per process
@@ -176,10 +180,12 @@ pub fn lookup_in(symbol: &str, lib: Option<&str>) -> Option<usize> {
     lookup(symbol)
 }
 
-/// `available`, for a function of a named library
+/// `available`, for a function of a named library. Loading a library runs its code, so without
+/// `--allow-c` it isn't looked at: true here, and a call says it needs the permission.
 pub fn available_in(symbol: &str, params: &str, ret: u8, lib: Option<&str>) -> bool {
     match lib {
         None => available(symbol, params, ret),
+        Some(_) if !crate::sysio::grants().allow_c => true,
         Some(_) => lookup_in(symbol, lib).is_some(),
     }
 }

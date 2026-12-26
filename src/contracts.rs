@@ -318,7 +318,7 @@ fn effect(name: &str, fns: &HashMap<&str, &FnDef>, pure: &mut HashSet<String>) -
         }
         let has_effect = match fns.get(n.as_str()) {
             Some(f) => match &f.origin {
-                FnOrigin::Extern { symbol } => !crate::ffi::is_pure(symbol),
+                FnOrigin::Extern { symbol, lib } => !crate::ffi::is_pure(symbol, lib.as_deref()),
                 _ => {
                     for m in crate::graph::free_names(f) {
                         if !from.contains_key(&m) {

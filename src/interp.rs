@@ -95,6 +95,8 @@ pub fn stats() -> Stats {
 
 thread_local! {
     static EMITTED: Cell<u64> = const { Cell::new(0) };
+    /// bytes `eprint` wrote: they count towards `--max-output` too
+    static EMITTED_ERR: Cell<u64> = const { Cell::new(0) };
     static TIER: RefCell<Option<Box<dyn FnMut() -> bool>>> = const { RefCell::new(None) };
     static TICKS: Cell<u32> = const { Cell::new(0) };
 }
@@ -188,10 +190,36 @@ pub fn start_clock() {
     STARTED.with(|c| c.set(Some(std::time::Instant::now())));
 }
 
+/// What a deadline set by `deadline` is for; a newer one (or `no_deadline`) replaces it.
+static DEADLINE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// End the process with `message` if it is still at the same work `secs` after the clock started.
+/// `tick` stops a program that is computing; this also stops one that waits (for input, a
+/// connection, another program), and a compiler that a program keeps busy.
+pub fn deadline(secs: f64, message: String) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mine = DEADLINE.fetch_add(1, SeqCst) + 1;
+    let spent = STARTED.with(|c| c.get()).map_or(0.0, |s| s.elapsed().as_secs_f64());
+    let left = std::time::Duration::from_secs_f64((secs - spent).max(0.0));
+    std::thread::spawn(move || {
+        std::thread::sleep(left);
+        if DEADLINE.load(SeqCst) == mine {
+            eprintln!("{}", message);
+            crate::sysio::kill_children();
+            std::process::exit(1);
+        }
+    });
+}
+
+/// The work a deadline was set for is over (or a native program now keeps its own time).
+pub fn no_deadline() {
+    DEADLINE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// `--max-output`: would printing `n` more bytes exceed the limit?
 pub fn output_over(n: usize) -> Option<u64> {
     let max = crate::sysio::grants().max_output?;
-    (emitted() + n as u64 > max).then_some(max)
+    (emitted() + EMITTED_ERR.with(|e| e.get()) + n as u64 > max).then_some(max)
 }
 
 fn emit(line: &str) {
@@ -1170,13 +1198,13 @@ fn call_extern(b: &str, args: &[Value], sp: Span) -> Result<Value, Error> {
             _ => return Err(rt(sp, "bad extern call")),
         };
         let symbol = sig.split(':').next().unwrap_or("").to_string();
-        if !crate::ffi::is_pure(&symbol) {
+        let parsed = crate::ffi::parse_sig(&sig).ok_or_else(|| rt(sp, "bad extern signature"))?;
+        if !crate::ffi::is_pure(&symbol, parsed.lib) {
             if !crate::sysio::grants().allow_c {
                 return Err(rt(sp, format!("calling the C function `{}` needs permission (run with --allow-c)", symbol)));
             }
             crate::sysio::c_effect();
         }
-        let parsed = crate::ffi::parse_sig(&sig).ok_or_else(|| rt(sp, "bad extern signature"))?;
         let (letters, ret) = (parsed.params.to_vec(), parsed.ret);
         if !crate::ffi::takes_pointers(&letters, ret) {
             let mut ns = Vec::new();
@@ -1268,8 +1296,13 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
             ("eprint", [v]) => {
                 crate::sysio::c_effect(); // stderr isn't replayed: no tier-up after it
                 use std::io::Write;
+                let text = v.to_string();
+                if let Some(max) = output_over(text.len() + 1) {
+                    return Err(rt(sp, format!("output limit reached (--max-output={})", max)));
+                }
+                EMITTED_ERR.with(|e| e.set(e.get() + text.len() as u64 + 1));
                 std::io::stdout().flush().ok();
-                eprintln!("{}", v);
+                eprintln!("{}", text);
                 Value::Unit
             }
             ("exit", [Value::Int(code)]) => {

@@ -47,8 +47,9 @@ pub enum FnOrigin {
     /// Generated: dispatches a trait method on the run-time type of `self` (`#head(self)`).
     /// Not type-checked (each arm calls a different impl); its type is the trait method's.
     Dispatch { trait_name: String },
-    /// `extern fn` (36a): a C function; the body is a generated `#extern(...)` call.
-    Extern { symbol: String },
+    /// `extern fn` (36a): a C function; the body is a generated `#extern(...)` call. `lib`: the
+    /// library of `extern "z" fn` (None: the C library or libm).
+    Extern { symbol: String, lib: Option<String> },
 }
 
 #[derive(Clone, Debug)]

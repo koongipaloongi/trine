@@ -164,12 +164,40 @@ fn fuzz_main(args: &[String]) -> Result<(), String> {
     Err(format!("{} failing case(s)", s.failures.len()))
 }
 
+/// Every option a command takes (the grants and limits are read before: sysio.rs)
+const OPTIONS: &[&str] = &[
+    "--apply", "--check", "--debug", "--emit-c", "--filter", "--interp", "--naive", "--native", "--native-cpu", "--no-borrow", "--no-reuse", "--no-schedule", "--overflow", "--pgo", "--prove", "--release", "--reuse", "--schedule",
+    "--smt", "--stats", "--stdin", "--stdout", "--strict", "--target", "--to", "--vm", "-o",
+];
+
+/// An option no command has is a mistake, not ignored: a mistyped `--untrusted` would run the
+/// program with no limits.
+fn unknown_option(args: &[String]) -> Result<(), String> {
+    if matches!(args.first().map(|a| a.as_str()), None | Some("lsp" | "new" | "update" | "toolchain" | "version")) {
+        return Ok(());
+    }
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        if a.len() > 1 && a.starts_with('-') && !OPTIONS.contains(&a.as_str()) {
+            let hint = if sysio::NEEDS_VALUE.contains(&a.as_str()) { format!(" (it needs a value: `{}=...`)", a) } else { " (the program's own options go after `--`)".to_string() };
+            return Err(format!("unknown option `{}`{}", a, hint));
+        }
+        if matches!(a.as_str(), "--filter" | "--emit-c" | "--smt" | "--target" | "--to" | "-o") {
+            it.next();
+        }
+    }
+    Ok(())
+}
+
 fn real_main(args: Vec<String>) -> Result<(), String> {
     if args.first().map(|a| a.as_str()) == Some("fuzz") {
         return fuzz_main(&args[1..]);
     }
     // capability grants and program arguments (everything after `--`); see sysio.rs
     let (grants, mut args) = sysio::parse_cli(&args);
+    if let Some(why) = &grants.bad {
+        return Err(why.clone());
+    }
     if let Some(flag) = sysio::untrusted_conflict(&grants) {
         return Err(format!("--untrusted refuses {}: it would give the program everything (drop one of the two)", flag));
     }
@@ -196,6 +224,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         editions::set_override(&e)?;
         args.drain(i..i + 2);
     }
+    unknown_option(&args)?;
     match args.first().map(|a| a.as_str()) {
         Some("migrate") => return migrate::run(&args[1..]),
         Some("version") | Some("--version") => {
@@ -234,6 +263,15 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
     }
     let cmd = args[0].as_str();
     let path = args[1].as_str();
+    // the limits hold from the start: compiling the program is capped as well, with room for any
+    // real one (`prepare_run` sets the program's own limits)
+    if let Some(m) = sysio::grants().max_mem {
+        memcap::compiling(m, path);
+    }
+    if let Some(t) = sysio::grants().max_time {
+        let t = t.max(sysio::UNTRUSTED_TIME);
+        interp::deadline(t, format!("{}: error: compiling the program took more than {} s", path, t));
+    }
     let root = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf();
     // fast path: a cached native build of exactly this program runs before anything is parsed
     let cached_run = cmd == "run" && !args[2..].iter().any(|a| runcache::ENGINE_FLAGS.contains(&a.as_str())) && std::env::var_os("TRINE_NO_CACHE").is_none();
@@ -414,6 +452,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 }
                 *cgen::PGO.lock().unwrap() = Some((false, pdir.clone()));
             }
+            cgen::LINK_C.store(true, std::sync::atomic::Ordering::Relaxed);
             let built = cgen::build_checked(prog, exec, path, Some(out.as_deref().unwrap_or(&default_out)), debug, emit.as_deref(), sched.as_ref(), native_cpu);
             if let Some((_, pdir)) = cgen::PGO.lock().unwrap().take() {
                 let _ = std::fs::remove_dir_all(pdir);
@@ -751,7 +790,7 @@ fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
     let width = checked.authority.iter().filter(|(n, _)| !library.contains(n.as_str())).map(|(n, _)| n.len()).max().unwrap_or(0);
     // C functions each function reaches, directly or through others (36): outside every check
     let unchecked_c: HashSet<String> = prog.items.iter().filter_map(|it| match it {
-        ast::Item::Fn(f) => match &f.origin { ast::FnOrigin::Extern { symbol } if !ffi::is_pure(symbol) => Some(f.name.clone()), _ => None },
+        ast::Item::Fn(f) => match &f.origin { ast::FnOrigin::Extern { symbol, lib } if !ffi::is_pure(symbol, lib.as_deref()) => Some(f.name.clone()), _ => None },
         _ => None,
     }).collect();
     let calls: HashMap<String, Vec<String>> = prog.items.iter().filter_map(|it| match it {
@@ -836,12 +875,13 @@ fn caps_report(prog: &ast::Program, checked: &types::Checked) -> String {
     }
     out += &format!("{} of {} function(s) can't reach the outside world (no Sys, Dir or function parameters)\n", pure, total);
     // `extern fn` (36a): C code is outside Trine's checks
-    let externs: Vec<&str> = prog.items.iter().filter_map(|it| match it {
-        ast::Item::Fn(f) => match &f.origin { ast::FnOrigin::Extern { symbol } => Some(symbol.as_str()), _ => None },
+    let externs: Vec<(&str, bool)> = prog.items.iter().filter_map(|it| match it {
+        ast::Item::Fn(f) => match &f.origin { ast::FnOrigin::Extern { symbol, lib } => Some((symbol.as_str(), ffi::is_pure(symbol, lib.as_deref()))), _ => None },
         _ => None,
     }).collect();
     if !externs.is_empty() {
-        let (math, other): (Vec<&str>, Vec<&str>) = externs.iter().partition(|s| ffi::is_pure(s));
+        let of = |pure: bool| externs.iter().filter(|(_, p)| *p == pure).map(|(s, _)| *s).collect::<Vec<&str>>();
+        let (math, other) = (of(true), of(false));
         out += "\nC functions (extern fn):\n";
         if !math.is_empty() {
             out += &format!("  pure math, always allowed: {}\n", math.join(", "));
@@ -918,6 +958,10 @@ fn prepare_run(path: &str) -> Result<(), String> {
     match sysio::grants().max_mem {
         Some(m) => memcap::limit(m, path),
         None => memcap::name(path),
+    }
+    if let Some(t) = sysio::grants().max_time {
+        // (a moment later than `tick`, whose error says where the program was)
+        interp::deadline(t + 0.5, format!("{}:0:0: runtime error: time limit reached (--max-time={})", path, t));
     }
     Ok(())
 }

@@ -22,6 +22,9 @@ static LIVE: AtomicIsize = AtomicIsize::new(0);
 static LIMIT: AtomicIsize = AtomicIsize::new(-1);
 /// set once a limit is hit, so the report can't recurse
 static STOPPING: AtomicUsize = AtomicUsize::new(0);
+/// what to say when the limit set by `compiling` is reached (while COMPILING is 1)
+static COMPILE_MESSAGE: OnceLock<Vec<u8>> = OnceLock::new();
+static COMPILING: AtomicUsize = AtomicUsize::new(0);
 static MESSAGES: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
 
 #[global_allocator]
@@ -33,6 +36,10 @@ fn stop(which: usize) -> ! {
         let (limit, oom) = match MESSAGES.get() {
             Some((l, o)) => (l.as_slice(), o.as_slice()),
             None => (&b"runtime error: memory limit reached\n"[..], &b"out of memory\n"[..]),
+        };
+        let limit = match COMPILE_MESSAGE.get() {
+            Some(m) if COMPILING.load(Relaxed) == 1 => m.as_slice(),
+            _ => limit,
         };
         let _ = std::io::stderr().write_all(if which == 0 { limit } else { oom });
     }
@@ -101,6 +108,21 @@ pub fn limit(bytes: u64, path: &str) {
         format!("{}: runtime error: out of memory\n", path).into_bytes(),
     ));
     eprint!(""); // stderr ready before any report (nothing may allocate then)
+    COMPILING.store(0, Relaxed);
+    LIVE.store(0, Relaxed);
+    LIMIT.store(bytes.min(isize::MAX as u64) as isize, Relaxed);
+}
+
+/// With a memory limit, what compiling the program may allocate is capped too (a small program can
+/// need any amount): at the same limit, but at least COMPILE_MIN, which real programs stay well
+/// under. `limit` takes over when the program starts.
+pub const COMPILE_MIN: u64 = 512 << 20;
+
+pub fn compiling(bytes: u64, path: &str) {
+    let bytes = bytes.max(COMPILE_MIN);
+    let _ = COMPILE_MESSAGE.set(format!("{}: error: compiling the program reached the memory limit ({} bytes)\n", path, bytes).into_bytes());
+    eprint!("");
+    COMPILING.store(1, Relaxed);
     LIVE.store(0, Relaxed);
     LIMIT.store(bytes.min(isize::MAX as u64) as isize, Relaxed);
 }

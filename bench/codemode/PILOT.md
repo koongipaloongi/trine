@@ -21,5 +21,5 @@ and the rerun below. This is a check of the rig, not a verdict.
   customers and stopped.
 
 The first try was unfair to TypeScript: importing a record type passed the check and then crashed in
-Node, in 7 of 20 runs. The rig now runs what `tsc` produces, and a test covers it. Trine's prompt gained a
+Node, in 6 of 20 runs. The rig now runs what `tsc` produces, and a test covers it. Trine's prompt gained a
 note on naming record types. TypeScript and Trine were then rerun; the other two rows are from the first try.

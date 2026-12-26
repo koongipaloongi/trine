@@ -212,7 +212,7 @@ unless named otherwise.
 The test `known_security_gaps_stay_closed` holds every row. The Windows-only parts were
 type-checked here and run in CI.
 
-### A second look (after 1.2.0)
+### A second look (1.2.1)
 
 | found | now |
 |---|---|

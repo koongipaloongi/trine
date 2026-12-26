@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.2.1 (2026-12-25)
 
-Security fixes. Updating is recommended for everyone, above all on Windows.
+Security fixes. Updating is recommended for everyone, above all on Windows. The language doesn't
+change.
 
 - **A program could run a C library's code without permission.** Trine loaded the library an
   `extern "name" fn` names as soon as the file was checked or opened in an editor, and `trine run`

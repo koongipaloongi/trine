@@ -1,6 +1,6 @@
 # Design: a step-through debugger, and web apps
 
-Status: **proposed 2026-12-26, waiting for approval.** Nothing here is built. Code samples show
+Status: **approved 2026-12-26** (SQLite first, with a trial of Turso before the web part is built). Nothing here is built. Code samples show
 the proposed form and don't run yet.
 
 ## In plain words
@@ -183,7 +183,14 @@ ends are a known way past other servers.
 |---|---|---|
 | **A. The system's SQLite (chosen)** | nothing to bundle; the system keeps it patched; found on this Windows 10 PC (3.53.4) and in Ubuntu 24.04 | versions differ; a bare Linux may lack it (a clear error says what to install) |
 | B. Bundle SQLite's source | the same version everywhere | Trine has no dependencies today; we'd have to ship each SQLite security fix |
-| C. Write our own | all Trine | years of work to earn the trust SQLite has |
+| C. [Turso](https://github.com/tursodatabase/turso), SQLite remade in Rust | memory-safe; same files and SQL; several writers at once | not at 1.0 (0.8.4 in November 2026), not fully compatible yet; would be Trine's first bundled dependency. On trial, see below |
+| D. Write our own | all Trine | years of work to earn the trust SQLite has |
+
+**The Turso trial.** The runtime reaches the database through one small set of operations (open, prepare, bind,
+step, close, limits), so the engine can be swapped and programs never see which one it is. The trial runs the
+same tests on Turso and records: can it be kept inside the folder (`attach`, `vacuum into`, `pragma`), does it
+give the same answers, how much bigger do programs get, how fast is it. Passing makes it a candidate for an
+option to switch on, decided separately; it doesn't delay SQLite.
 
 ### How it works
 
@@ -221,7 +228,7 @@ extensions and every `pragma`. Each is a test that must be refused, on every eng
 
 1. **1.3:** the fixes already made. Nothing here is added to it.
 2. **1.4:** the debugger: the hook and terminal, then `trine dap`, then the VS Code extension.
-3. **1.5:** first, two throwaway trials (below); then the database, the server, `web.tr`, the example, the
+3. **1.5:** first, two throwaway trials (below) and the Turso trial; then the database, the server, `web.tr`, the example, the
    security review.
 
 Each part gets its own build plan. Everything is added under the 1.x promise: new library names give way

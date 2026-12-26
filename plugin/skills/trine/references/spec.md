@@ -293,7 +293,7 @@ A parameter may be a tuple too: `fn((name, age)) => age`, `fn area((w, h)): w * 
 `let (a, (b, _)) = e` and `var (a, b) = e` bind each name to its part (`var` makes each one
 mutable); `for (k, v) in xs:` takes each element apart. Only names, `_` and nested tuples may
 appear there (other patterns could fail to match: use `match`). The parser rewrites them to one
-`let` per name.
+`let` per name. `let _ = e` (since 1.3) runs `e` and ignores its value.
 
 A **list pattern** in a `match` arm takes a List apart: `[p1, ..., pn]` matches a list of exactly
 n elements, each matching its pattern; one `..` among them (`[first, ..rest]`, `[..init, last]`,

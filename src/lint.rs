@@ -155,7 +155,7 @@ fn function(f: &FnDef, out: &mut Vec<Error>) {
     let mut w = W { decls: vec![], scopes: vec![f.params.iter().map(|p| (p.name.clone(), None)).collect()] };
     w.block(&f.body);
     for d in &w.decls {
-        if d.name.starts_with('_') {
+        if d.name.starts_with(['_', '#']) {        // (`#`: `let _ = e`)
             continue;
         }
         if d.reads == 0 {

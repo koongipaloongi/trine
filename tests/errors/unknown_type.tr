@@ -1,0 +1,5 @@
+fn count(xs: List[Itn]) -> Int:
+  len(xs)
+
+fn main():
+  print(count([1]))

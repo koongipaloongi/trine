@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Things that tripped up AI models (and us) while writing Trine. Programs that worked before work the same.
+
+- **`let _ = e`** runs `e` and ignores its value.
+- **A type from an imported file, without the file's name** (`Order` for `shop.Order`): the error says the
+  full name, and `trine fix` writes it. A misspelled type gets the nearest one.
+- **Plain data given to `to_json`:** `trine fix` builds the `Json` value for lists, maps, numbers and text.
+- **An `if` or `match` where one branch gives nothing and another a value:** the error points at the value
+  and says how to ignore it.
+- **`trine fix` follows imports.** It used to read one file alone, so it called every imported name unknown.
+- Two new error codes, `unknown-type` and `branch-types`; both kinds of error had the code `error` before.
+- The language card says what `to_json` takes and that `sum` of an empty list needs a start value.
+
 ## 1.2.1 (2026-12-25)
 
 Security fixes. Updating is recommended for everyone, above all on Windows. The language doesn't

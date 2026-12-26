@@ -392,6 +392,17 @@ impl Checker {
         cur
     }
 
+    /// Branches or arms of different types. When one gives nothing (Unit) and the other a value,
+    /// the value was probably not wanted: point at it and say how to ignore it.
+    fn branches_differ(&self, at: Span, first_at: Span, msg: String, this: &Type, other: &Type) -> Error {
+        let unit = |t: &Type| matches!(self.shallow(t), Type::Con(n, _) if n == "Unit");
+        match (unit(this), unit(other)) {
+            (false, true) => terr(at, format!("{} (if this value isn't needed, write `let _ = ` before it)", msg)),
+            (true, false) => terr(first_at, format!("{} (if the value here isn't needed, write `let _ = ` before it)", msg)),
+            _ => terr(at, msg),
+        }
+    }
+
     fn occurs(&self, v: u32, t: &Type) -> bool {
         match self.shallow(t) {
             Type::Var(w) => v == w,
@@ -769,7 +780,16 @@ impl Checker {
                         }
                         return Ok(tvars[n].clone());
                     }
-                    _ => return Err(terr(span, format!("unknown type `{}`", n))),
+                    _ => {
+                        // the same name in an imported file (`Order` for `tools.Order`), else a near miss
+                        let tail = format!(".{}", n);
+                        let builtin = ["Int", "Float", "Bool", "Str", "Unit", "List", "Map", "Set", "Sys", "Net", "Dir"];
+                        let known = self.adts.keys().map(|k| k.as_str()).filter(|k| !k.contains(['#', '<'])).chain(builtin);
+                        let mut near: Vec<(usize, &str)> = known.map(|k| (if k.ends_with(&tail) { 0 } else { edit_distance(n, k) }, k)).filter(|(d, _)| *d <= 2 && *d < n.len()).collect();
+                        near.sort();
+                        let hint = near.first().map_or(String::new(), |(_, k)| format!(" — did you mean `{}`?", k));
+                        return Err(terr(span, format!("unknown type `{}`{}", n, hint)));
+                    }
                 };
                 if args.len() != arity {
                     return Err(terr(span, format!("type `{}` takes {} type argument(s), got {}", n, arity, args.len())));
@@ -1187,15 +1207,19 @@ impl Checker {
             }
             ExprKind::If(branches, els) => {
                 let result = self.fresh();
-                for (c, b) in branches {
+                let mut first_at = sp;
+                for (i, (c, b)) in branches.iter().enumerate() {
                     let ct = self.expr(c)?;
                     self.unify(&ct, &con("Bool"), c.span)?;
                     let bt = self.block(b)?;
                     if els.is_some() {
                         let at = b.last().map_or(sp, stmt_span);
                         self.unify(&bt, &result, at).map_err(|_| {
-                            terr(at, format!("`if` branches have different types: this one is {}, another is {}", self.show(&bt), self.show(&result)))
+                            self.branches_differ(at, first_at, format!("`if` branches have different types: this one is {}, another is {}", self.show(&bt), self.show(&result)), &bt, &result)
                         })?;
+                        if i == 0 {
+                            first_at = at;
+                        }
                     }
                 }
                 // `if false: [] else: e` is how the parser makes a list pattern's value a List (#15)
@@ -1208,7 +1232,7 @@ impl Checker {
                             if list_pattern {
                                 return terr(sp, format!("a list pattern takes a List apart, found {}", self.show(&bt)));
                             }
-                            terr(at, format!("`if` branches have different types: `else` is {}, but the others are {}", self.show(&bt), self.show(&result)))
+                            self.branches_differ(at, first_at, format!("`if` branches have different types: `else` is {}, but the others are {}", self.show(&bt), self.show(&result)), &bt, &result)
                         })?;
                         Ok(result)
                     }
@@ -1218,14 +1242,16 @@ impl Checker {
             ExprKind::Match(scrut, arms) => {
                 let st = self.expr(scrut)?;
                 let result = self.fresh();
+                let mut first_at = None;
                 for arm in arms {
                     self.scopes.push(HashMap::new());
                     self.pattern(&arm.pattern, &st, arm.span)?;
                     let bt = self.block(&arm.body)?;
                     let at = arm.body.last().map_or(arm.span, stmt_span);
                     self.unify(&bt, &result, at).map_err(|_| {
-                        terr(at, format!("match arms have different types: this one is {}, earlier ones are {}", self.show(&bt), self.show(&result)))
+                        self.branches_differ(at, first_at.unwrap_or(at), format!("match arms have different types: this one is {}, earlier ones are {}", self.show(&bt), self.show(&result)), &bt, &result)
                     })?;
+                    first_at.get_or_insert(at);
                     self.scopes.pop();
                 }
                 self.check_exhaustive(&st, arms, sp)?;

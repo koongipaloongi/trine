@@ -54,6 +54,8 @@ An error:
 | code | meaning | fix |
 |---|---|---|
 | `unknown-name` | name not defined | likely: the nearest defined name |
+| `unknown-type` | type not defined | likely: the same name in an imported file (`shop.Order` for `Order`), or the nearest type |
+| `branch-types` | the branches of an `if` or the arms of a `match` have different types | likely, when one gives nothing: ignore the other's value with `let _ = ` |
 | `immutable` | assignment to a `let` | certain: `let` → `var` |
 | `non-exhaustive` | `match` misses cases | placeholder: the missing cases with `todo` |
 | `unknown-type-variable` | type variable not declared on the type | certain: add the parameter |
@@ -69,7 +71,7 @@ An error:
 | `try-not-option` | `?` on a value that isn't an Option/Result | likely: remove the `?` |
 | `try-error-type` | `?` would return the wrong error type | likely: change the function's error type |
 | `try-return-type` | `?` in a function that doesn't return Option/Result | likely: return `Option[...]`, wrap the result in `Some` |
-| `type-mismatch` | expected one type, found another | needs a decision |
+| `type-mismatch` | expected one type, found another | needs a decision (likely, when plain data stands where a `Json` is needed: build the `Json`) |
 | `field-type` | `.with(f: v)` with the wrong type | needs a decision |
 | `partial-field` | only some variants have the field | needs a decision (use `match`) |
 | `impl-not-general` | method works only for one instantiation | needs a decision |

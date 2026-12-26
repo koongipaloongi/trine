@@ -116,6 +116,8 @@ fn main():
   lazily by `for x in evens(10)` (compiled to a plain loop when it can be). A function that just
   loops over its parameter takes any iterable: `total : (a) -> Int where a: Iter[Int]` accepts a
   List, Map (keys), Set or generator.
+- `let _ = f(x)` ignores a value. Needed only where a branch must end with nothing: both sides of
+  an `if`/`else` (and all arms of a `match`) have the same type.
 - Booleans: `and`, `or`, `not`; `if / elif / else`.
 - Indexing is bounds-checked: `xs[i]` out of range stops the program with an error.
 
@@ -213,7 +215,8 @@ patterns. Only names marked `pub` (`pub fn`, `pub type`, `pub trait`) are visibl
 - **Output:** `print(x)`, `print(a, b)` (joined by spaces), `str(x)`
 - **Numbers:** `abs`, `min(a, b)`, `max`, `sqrt`, `float`, `int`, `floor`/`ceil`/`round` (to
   Int), `pow`, `exp`, `log`, `sin`... `hypot`, `PI`, `TAU`, `E`, `format_float(x, digits)`;
-  `sum(xs)`, `min(xs)`, `max(xs)` (a non-empty list), `sum(xs, 0.0)` (any list),
+  `sum(xs, 0)` or `sum(xs, 0.0)` (any list), `sum(xs)`, `min(xs)`, `max(xs)` (an empty list
+  **stops the program**),
   `sum(n, zero, fn(i) => term)` (adds `term` for i in 0..n-1)
 - **Lists:** `len`, `push`, `range(n)` / `range(a, b)`, `grid(rows, cols, fn(r, c) => v)`,
   `par_map(f, xs)` (= `[f(x) for x in xs]`; native builds run it on all cores when `f` and `xs` hold no capability)
@@ -264,7 +267,7 @@ function can only reach what it is passed, and its type says so. Run with grants
   headers, body), Str]`; HTTPS through the system's HTTP client. TCP: `tcp_connect(sys, host, port)`, `tcp_send`,
   `tcp_read_line`, `tcp_read_all`, `tcp_close`
 - **No permission needed:** `eprint(x)` (standard error), `exit(code)`
-- **Library (no import):** JSON: `parse_json(s) -> Result[Json, Str]`, `to_json`,
+- **Library (no import):** JSON: `parse_json(s) -> Result[Json, Str]`, `to_json(j: Json) -> Str`,
   `to_json_pretty`, `json_get(j, k)`, `json_at(j, i)`, `json_str`/`json_num`/`json_int`/`json_bool`/
   `json_list` (Options); `Json` = `JNull | JBool | JNum(Float) | JStr | JArr | JObj(Map)`.
   Time (UTC): `format_time(t, "%Y-%m-%d %H:%M:%S")`, `parse_time(s, fmt) -> Option[Float]`,

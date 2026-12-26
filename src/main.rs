@@ -711,17 +711,19 @@ fn doc_file(path: &std::path::Path, k: u32, src: &str, items: &[&ast::Item], che
     s
 }
 
-/// The first error in `src` (syntax or type), if any.
-fn first_error(src: &str) -> Option<error::Error> {
+/// The first error of a program and the files it imports. `Err`: one found while putting the files
+/// together (a missing file, a private name), already rendered.
+fn first_error(path: &str, src: &str) -> Result<Option<error::Error>, String> {
     let toks = match lexer::lex(src) {
         Ok(t) => t,
-        Err(e) => return Some(e),
+        Err(e) => return Ok(Some(e)),
     };
-    let prog = match parser::parse(toks, src) {
-        Ok(p) => p,
-        Err(e) => return Some(e),
-    };
-    types::check(&prog).err()
+    if let Err(e) = parser::parse(toks, src) {
+        return Ok(Some(e));
+    }
+    modules::reset();
+    let (_, prog) = modules::load_src(path, src.to_string())?;
+    Ok(types::check(&prog).err())
 }
 
 /// `trine fix file.tr [--apply]`: show the fixes for the program's errors; with `--apply`, apply
@@ -735,7 +737,7 @@ fn fix_command(path: &str, apply: bool) -> Result<(), String> {
     };
     for _ in 0..20 {
         // errors first; once the program checks, the lint warnings that have fixes
-        let e = match first_error(&src) {
+        let e = match first_error(path, &src)? {
             Some(e) => e,
             None => {
                 let prog = parser::parse(lexer::lex(&src).map_err(|e| e.render(path, &src))?, &src).map_err(|e| e.render(path, &src))?;

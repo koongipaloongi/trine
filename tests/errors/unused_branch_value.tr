@@ -1,0 +1,18 @@
+fn save(x: Int) -> Int:
+  print("saved")
+  x
+
+fn main():
+  for i in range(2):
+    if i == 0:
+      print("skipped")
+    else:
+      save(i)
+    print("next")
+  match Some(3):
+    Some(x) =>
+      if x > 2:
+        save(x)
+      else:
+        print("small")
+    None => print("none")

@@ -1039,6 +1039,7 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("generic_mismatch", "type-mismatch", false),
         ("generic_unknown_param", "unknown-type-variable", true),
         ("immutable", "immutable", true),
+        ("json_of_data", "type-mismatch", true),
         ("map_float_key", "not-a-key", false),
         ("map_in_int", "bad-in", false),
         ("map_missing_key", "missing-key", false),
@@ -1062,6 +1063,8 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("trait_missing_where", "missing-where", true),
         ("trait_not_general", "impl-not-general", false),
         ("try_error_types", "try-error-type", true),
+        ("unknown_type", "unknown-type", true),
+        ("unused_branch_value", "branch-types", true),
         ("try_not_option", "try-not-option", true),
         ("try_wrong_return", "try-return-type", true),
         ("typo", "unknown-name", true),
@@ -3790,4 +3793,44 @@ fn windows_device_names_are_refused() {
         assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", e, String::from_utf8_lossy(&o.stderr));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 1.3: `let _ = e` runs `e` and ignores its value, the same on every engine; the linter and the
+/// formatter take it as it is; `var _` stays an error.
+#[test]
+fn a_value_can_be_ignored() {
+    let p = root().join("tests/language/ignored.tr");
+    let p = p.to_str().unwrap();
+    let want = "saving -1\nsaving 1\nsaving 2\nOk(\"both saved\")\nsaving 1\nsaving -2\nErr(\"negative\")\nskipped\nsaving 1\n";
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p, engine]);
+        assert!(ok && out.replace("\r\n", "\n") == want, "{}: {}{}", engine, out, err);
+    }
+    let (ok, out, err) = trine(&["lint", p]);
+    assert!(ok && !format!("{}{}", out, err).contains("warning"), "{}{}", out, err);
+    let (ok, _, err) = trine(&["fmt", p, "--check"]);
+    assert!(ok, "{}", err);
+    let f = std::env::temp_dir().join(format!("trine-var-ignored-{}.tr", std::process::id()));
+    std::fs::write(&f, "fn main():\n  var _ = 1\n").unwrap();
+    let (ok, _, err) = trine(&["check", f.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&f);
+    assert!(!ok && err.contains("expected variable name"), "{}", err);
+}
+
+/// 1.3: a type from an imported file, written without the file's name, gets that name as its fix.
+#[test]
+fn an_imported_type_without_its_module_is_fixed() {
+    let d = std::env::temp_dir().join(format!("trine-imported-type-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("shop.tr"), "pub type Order =\n  | Order(id: Int)\n\npub fn first() -> Order:\n  Order(7)\n").unwrap();
+    let main = d.join("main.tr");
+    std::fs::write(&main, "import \"shop.tr\"\n\nfn ids(xs: List[Order], more: Option[Order]) -> List[Int]:\n  [x.id for x in xs]\n\nfn main():\n  print(ids([shop.first()], None))\n").unwrap();
+    let p = main.to_str().unwrap();
+    let (ok, _, err) = trine(&["check", p, "--json"]);
+    assert!(!ok && err.contains("\"code\":\"unknown-type\"") && err.contains("did you mean `shop.Order`?"), "{}", err);
+    let (_, out, _) = trine(&["fix", p, "--apply"]);
+    assert!(out.contains("checks"), "{}", out);
+    let (ok, out, err) = trine(&["run", p, "--vm"]);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(ok && out.trim() == "[7]", "{}{}", out, err);
 }

@@ -1136,7 +1136,13 @@ impl Parser {
                     self.pending = Some((pat, d.clone(), mutable, span));
                     return Ok(Stmt::Let { name: d, mutable: false, ty: None, value, span });
                 }
-                let name = self.ident("variable name")?;
+                // `let _ = e` runs `e` and ignores its value
+                let name = if !mutable && self.at(&Tok::Underscore) {
+                    self.advance();
+                    self.hidden_var()
+                } else {
+                    self.ident("variable name")?
+                };
                 let ty = if self.at(&Tok::Colon) {
                     self.advance();
                     Some(self.type_expr()?)

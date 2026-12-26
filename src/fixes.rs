@@ -60,6 +60,8 @@ pub fn code(e: &Error) -> &'static str {
         ("is never called", "unused-function"),
         ("too large to check", "type-too-large"),
         ("unknown name", "unknown-name"),
+        ("unknown type `", "unknown-type"),
+        ("have different types", "branch-types"),
         ("is immutable", "immutable"),
         ("is not exhaustive", "non-exhaustive"),
         ("unknown type variable", "unknown-type-variable"),
@@ -230,6 +232,61 @@ fn parse(src: &str) -> Option<Program> {
     crate::parser::parse(crate::lexer::lex(src).ok()?, src).ok()
 }
 
+/// Where `name` stands as a type on its own (not `m.name` or a constructor call).
+fn type_uses(line: &str, name: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = find_word(line, name, from) {
+        if !line[..at].ends_with('.') && !line[at + name.len()..].starts_with('(') {
+            out.push(at);
+        }
+        from = at + name.len();
+    }
+    out
+}
+
+/// The argument of the `to_json(...)` or `to_json_pretty(...)` around `col`, or the only one on the line.
+fn json_argument(line: &str, col: usize) -> Option<(usize, usize)> {
+    let mut calls = Vec::new();
+    for f in ["to_json", "to_json_pretty"] {
+        let mut from = 0;
+        while let Some(at) = find_word(line, f, from) {
+            let open = at + f.len();
+            if line[open..].starts_with('(') {
+                let close = matching(line, open)?;
+                calls.push((open + 1, close - open - 1));
+            }
+            from = open;
+        }
+    }
+    calls.iter().find(|(s, n)| (*s..=s + n).contains(&col)).or(if calls.len() == 1 { calls.first() } else { None }).copied()
+}
+
+/// An expression that makes a Json value of `e`, whose type is written `ty`.
+fn json_of(ty: &str, e: &str, depth: usize) -> Option<String> {
+    let inner = |head: &str| ty.strip_prefix(head)?.strip_suffix(']').map(top_commas);
+    let x = ["x", "y", "z"].get(depth)?;
+    Some(match ty {
+        "Int" => format!("JNum(float({}))", e),
+        "Float" => format!("JNum({})", e),
+        "Str" => format!("JStr({})", e),
+        "Bool" => format!("JBool({})", e),
+        "Json" => e.to_string(),
+        _ => {
+            if let Some(a) = inner("List[") {
+                format!("JArr([{} for {} in {}])", json_of(a.first()?, x, depth + 1)?, x, e)
+            } else {
+                let kv = inner("Map[")?;
+                let simple = e.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                if kv.first()? != "Str" || !simple {
+                    return None;
+                }
+                format!("JObj({{{}: {} for {} in {}}})", x, json_of(kv.get(1)?, &format!("{}[{}]", e, x), depth + 1)?, x, e)
+            }
+        }
+    })
+}
+
 fn wildcards(n: usize) -> String {
     if n == 0 { String::new() } else { format!("({})", vec!["_"; n].join(", ")) }
 }
@@ -280,6 +337,31 @@ pub fn suggest(e: &Error, src: &str) -> Vec<Fix> {
             if let (Some(bad), Some(good)) = (between(m, "unknown name `", "`"), between(m, "did you mean `", "`")) {
                 if line[col..].starts_with(bad) {
                     out.push(fix(format!("rename `{}` to `{}`", bad, good), "likely", vec![replace_on_line(li, col, bad.len(), good)]));
+                }
+            }
+        }
+        "unknown-type" => {
+            // (the message is at the definition: the name may be in any of its lines)
+            if let (Some(bad), Some(good)) = (between(m, "unknown type `", "`"), between(m, "did you mean `", "`")) {
+                let edits: Vec<Edit> = (li..=block_end(&lines, li)).flat_map(|i| type_uses(lines[i], bad).into_iter().map(move |at| (i, at))).map(|(i, at)| replace_on_line(i, at, bad.len(), good)).collect();
+                if !edits.is_empty() {
+                    out.push(fix(format!("write the type `{}`", good), "likely", edits));
+                }
+            }
+        }
+        "branch-types" => {
+            let body = line.trim();
+            let inline = ["if ", "elif ", "else", "match "].iter().any(|k| body.starts_with(k)) || body.contains("=>") || body.ends_with(':');
+            if m.contains("write `let _ = ` before it") && !inline {
+                out.push(fix("ignore this value with `let _ = `".into(), "likely", vec![replace_on_line(li, indent_of(line), 0, "let _ = ")]));
+            }
+        }
+        "type-mismatch" if m.starts_with("expected Json, found ") => {
+            // plain data where a Json value is needed: build the value
+            let found = &m["expected Json, found ".len()..];
+            if let Some((at, len)) = json_argument(line, col) {
+                if let Some(built) = json_of(found, &line[at..at + len], 0) {
+                    out.push(fix(format!("make it a Json value: `{}`", built), "likely", vec![replace_on_line(li, at, len, &built)]));
                 }
             }
         }

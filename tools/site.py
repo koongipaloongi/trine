@@ -38,7 +38,7 @@ ORDER = [
     ("docs/SELFHOST.md", "Self-hosting"), ("docs/RELEASE.md", "Release checklist"), ("ROADMAP.md", "Roadmap"),
     ("docs/BET1.md", "Bet 1: reference counting"), ("docs/BET2.md", "Bet 2: bounds checks"),
     ("docs/BET3.md", "Bet 3: schedules"), ("docs/BET4.md", "Bet 4: the hashed store"), ("docs/LIBRARY.md", "The library"),
-    ("docs/FAQ.md", "Questions"), ("docs/MATURITY.md", "Maturity"), ("docs/CODEMODE.md", "Plan: code mode"),
+    ("docs/FAQ.md", "Questions"), ("docs/MATURITY.md", "Maturity"), ("docs/CODEMODE.md", "Code mode (stopped)"),
 ]
 # links to repository files that aren't pages of the site go to GitHub
 REPO = "https://github.com/koongipaloongi/trine/blob/main/"

@@ -157,23 +157,28 @@ and M5 together, M3, M4, M7, M8, M9 and M10. Platform rule from now on: a featur
 until it passes on every target in CI, or is explicitly marked unavailable there with a clear
 error (for example `python()` in the browser).
 
-## After 1.0: code mode (proposed 2026-12-06)
+## After 1.0: code mode (proposed 2026-12-06, stopped 2026-12-26)
 
-The area to own next: the language AI agents write tool-calling programs in ("code mode"),
+**Stopped at C1's gate.** In a pilot on 20 practice tasks, Claude Haiku 5.5 got 50 of 50 runs right in
+Trine, 50 of 50 in TypeScript and 49 of 50 in JavaScript, and Trine cost about three to four times as
+much. That leaves no way to pass, so the full test wasn't paid for (bench/codemode/PILOT.md). C2–C8
+won't be built unless something changes that.
+
+The idea was: the language AI agents write tool-calling programs in ("code mode"),
 today served by JavaScript isolates and a Python subset. The case, the competition, the risks
 and each step's done-when are in docs/CODEMODE.md. **C1 is a go / no-go gate:** nothing after
 it starts unless Trine code mode measurably beats JavaScript code mode.
 
 | step | status |
 |---|---|
-| C1 benchmark: plain tools vs JavaScript vs Trine code mode (success, rounds, tokens) | [ ] needs model API access |
-| C2 the `Tools` capability | [ ] |
-| C3 JSON Schema / MCP tool descriptions → Trine types | [ ] |
-| C4 embedding library (Rust and C; check + run in-process under 5 ms) | [ ] |
-| C5 pausing at a tool call and resuming (async hosts, approvals) | [ ] |
-| C6 Python and npm packages | [ ] |
-| C7 adapters: Pydantic AI, Mastra, TanStack AI, MCP SDKs | [ ] |
-| C8 launch, with the independent security review | [ ] |
+| C1 benchmark: plain tools vs JavaScript vs Trine code mode (success, rounds, tokens) | stopped after a pilot: Trine did as well, for more |
+| C2 the `Tools` capability | not planned |
+| C3 JSON Schema / MCP tool descriptions → Trine types | not planned |
+| C4 embedding library (Rust and C; check + run in-process under 5 ms) | not planned |
+| C5 pausing at a tool call and resuming (async hosts, approvals) | not planned |
+| C6 Python and npm packages | not planned |
+| C7 adapters: Pydantic AI, Mastra, TanStack AI, MCP SDKs | not planned |
+| C8 launch, with the independent security review | not planned |
 
 ## After 1.1: contracts (proposed 2026-12-25)
 
@@ -187,7 +192,7 @@ reading its body. Full formal verification (as in Anthropic's Rattle) is not the
 |---|---|---|
 | K1 run-time contracts | conditions can't have effects; a broken one is a runtime error saying whether the caller (`requires`) or the function (`ensures`) is at fault, the same on every engine; programs that use the two words as names keep working; conformance and the fuzzer cover them; SPEC.md says how they affect a definition's hash. Built for 1.2 (docs/CONTRACTS.md) | [x] |
 | K2 proved contracts | `requires` facts feed the bounds verifier, proved checks are removed, and `trine check` reports a call that is certain to break one; every proof passes the Z3 cross-check. Limits: the prover knows linear integer facts, so other conditions stay run-time checks. Starts only if K1 gets used | [ ] |
-| K3 contracts from tool schemas | limits in a JSON Schema (a minimum, a length) become contracts on the tool's function. Part of C3, so only if code mode goes ahead | [ ] |
+| K3 contracts from tool schemas | limits in a JSON Schema (a minimum, a length) become contracts on the tool's function. Part of C3 | not planned: code mode is stopped |
 
 ---
 
@@ -317,3 +322,4 @@ These run alongside every phase. Each step on the main track must leave them no 
 | 2026-12-25 | 1.1.0 released; the editor speed test | `editor_session_on_a_5k_line_project_stays_fast` failed once on the Intel Mac runner (95th percentile 139 ms, limit 100), on code that had passed there an hour before. Not a slowdown: on the development PC 1.0.0 and 1.1.0 measure the same, 31-35 ms idle and 54-79 ms with every core busy. With 40 keys the 95th percentile is the second-slowest one, so two stalls fail it. The test now takes the best of three tries; the limit is unchanged, and any other failure still fails at once |
 | 2026-12-25 | K1, 1.2.0 prepared | **Contracts** (`src/contracts.rs`, docs/CONTRACTS.md): `requires` and `ensures` lines at the top of a function's body, checked on every call on every engine, with the caller or the function named as the one at fault. The parser turns each into a hidden call, the type checker follows what a condition mentions to refuse side effects, and `records::desugar` puts the `ensures` checks at every exit. A review before the release found that a condition there could pick up the body's own names: `ensures result <= limit()` called a local `limit` instead, so a broken promise could pass on every engine. The body's bindings of such names are now renamed (`tests/contracts/hidden_names.tr`). Version raised to 1.2.0 (a minor release: only additions); MATURITY.md and FAQ.md re-dated; the plugin is 1.0.8 |
 | 2026-12-25 | 1.2.1 prepared: security | **C libraries load only with `--allow-c`.** Attacking the permissions and `--untrusted` before the public launch found that the library an `extern "name" fn` names was loaded, which runs its code, when a file was checked, opened in the editor or run without the grant. Also closed: mistyped limits and options were ignored, an empty `--allow-net=` allowed every host, `eprint` escaped `--max-output`, waiting escaped `--max-time`, compiling had no limits, and Windows device names differed between engines (docs/SECURITY.md, "A second look"). Four tests. |
+| 2026-12-26 | C1 pilot; code mode stopped | Built a rig (`bench/codemode/`): a mock shop with 11 tools, 20 tasks graded exactly, and a runner with a hard spending cap. JavaScript, type-checked TypeScript and Trine were compared on Haiku for $0.21. Trine matched them on success, nobody did damage, and Trine cost three to four times as much, so it can't reach the pass mark. The owner stopped the plan. What tripped the model in Trine is listed in PILOT.md: `let _ =`, a type without its file's prefix, `to_json` of a plain list, `sum` of an empty list |

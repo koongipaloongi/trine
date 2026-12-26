@@ -1,6 +1,7 @@
 # Plan: does Trine help AI models use tools? (code mode, step C1)
 
-Status: **being built** (2026-12-26). The [pilot](PILOT.md) is done: the tasks must get harder. This is the go / no-go test from
+Status: **stopped** (2026-12-26) after the [pilot](PILOT.md): Trine could no longer reach the pass mark,
+so the scored stages were never run. This is the go / no-go test from
 [docs/CODEMODE.md](../../docs/CODEMODE.md).
 
 ## The question

@@ -1,4 +1,10 @@
-# Plan: Trine for code mode (after 1.0)
+# Plan: Trine for code mode (stopped)
+
+**Stopped on 2026-12-26, at step C1.** A pilot found that Claude Haiku 5.5 does as well in JavaScript and
+TypeScript as in Trine, for a third to a quarter of the cost, so Trine couldn't pass the test this plan set
+for itself. The [results](../bench/codemode/PILOT.md) and the test are kept. What would reopen it: a model
+that writes Trine as cheaply as TypeScript, or a need this test didn't measure, such as running programs that
+may be hostile. The rest of this page is the plan as it was.
 
 Status: **proposed** (2026-12-06). Nothing here is built yet. Tracked in ROADMAP.md
 ("After 1.0: code mode", items C1–C8).
@@ -65,7 +71,7 @@ the rest is worth doing.
 
 | step | what | done when |
 |---|---|---|
-| **C1 The benchmark (go / no-go)** | (Being built in `bench/codemode/`; its PLAN.md has the current design and a stricter pass mark.) A task suite of about 50 code-mode tasks over a set of mock tools (orders, customers, inventory, tickets: look-ups, joins, filters, aggregates, error handling). Each task is run by the same models in three ways: plain tool calling, JavaScript code mode, Trine code mode (the card in the prompt; diagnostics fed back on failure). Measured: success rate, rounds until success, tokens in and out, wall time. Mock tools are deterministic, so runs are comparable. The Trine side needs no embedding yet: it runs `trine run` with the mock tools as a Trine module | the suite and its results are published in the repository (`bench/codemode/`), reproducible with one command. **Go** if Trine code mode beats JavaScript code mode on success rate or rounds for at least one widely used model, with its token cost (the card) counted. **No-go** otherwise: write up why, and stop here |
+| **C1 The benchmark (go / no-go)** | (Built in `bench/codemode/`, with a stricter pass mark; stopped after the pilot.) A task suite of about 50 code-mode tasks over a set of mock tools (orders, customers, inventory, tickets: look-ups, joins, filters, aggregates, error handling). Each task is run by the same models in three ways: plain tool calling, JavaScript code mode, Trine code mode (the card in the prompt; diagnostics fed back on failure). Measured: success rate, rounds until success, tokens in and out, wall time. Mock tools are deterministic, so runs are comparable. The Trine side needs no embedding yet: it runs `trine run` with the mock tools as a Trine module | the suite and its results are published in the repository (`bench/codemode/`), reproducible with one command. **Go** if Trine code mode beats JavaScript code mode on success rate or rounds for at least one widely used model, with its token cost (the card) counted. **No-go** otherwise: write up why, and stop here |
 | **C2 The `Tools` capability** | `main` (or any function) can be given a `Tools` value whose methods are the host's tools. Calls are ordinary typed calls returning `Result[T, ToolError]`. `trine caps` lists which tools a program uses. No tool is reachable without the value, like `Sys` | a program calling mock tools runs identically on the interpreter and the VM; `sandbox_escapes_are_refused` gains cases for forging, storing and leaking a `Tools` value |
 | **C3 Schemas to types** | `trine tools import schema.json` turns JSON Schema (MCP tool descriptions) into Trine records and the `Tools` methods' signatures, and the reverse for results. Unsupported schema features become `Json` values instead of failing | every tool in a corpus of real MCP servers imports, and a round trip of their example values through the generated types gives the same JSON |
 | **C4 Embedding library** | A Rust library and a C interface: create a runtime, register tools (a callback per tool), set limits, check a program (diagnostics as JSON), run it, get the result as JSON. The VM runs it; no C compiler and no files are involved | a host in Rust and one in C run the C1 tasks in-process; checking and running a typical program takes under 5 ms (a whole `trine run --vm` process, startup included, takes about 4 ms today); 10,000 runs in a row leak no memory |

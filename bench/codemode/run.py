@@ -13,11 +13,12 @@ from shop import ToolError
 from tasks import TASKS
 
 CODE_WAYS = ["javascript", "typescript", "trine"]
-STAGES = {   # model, ways, tries, scored tasks?, most tasks, batches?
-    "pilot": ("claude-haiku-5-5", ["tools", *CODE_WAYS], 2, False, 10, False),
-    "haiku": ("claude-haiku-5-5", CODE_WAYS, 3, True, 60, True),
-    "sonnet": ("claude-sonnet-5-6", CODE_WAYS, 3, True, 60, True),
-    "opus": ("claude-opus-5-6", CODE_WAYS, 2, True, 20, True),
+STAGES = {   # model, ways, tries, which tasks, most tasks, batches?
+    "pilot": ("claude-haiku-5-5", ["tools", *CODE_WAYS], 2, "pilot", 10, False),
+    "harder": ("claude-haiku-5-5", CODE_WAYS, 3, "harder", 10, False),
+    "haiku": ("claude-haiku-5-5", CODE_WAYS, 3, "scored", 60, True),
+    "sonnet": ("claude-sonnet-5-6", CODE_WAYS, 3, "scored", 60, True),
+    "opus": ("claude-opus-5-6", CODE_WAYS, 2, "scored", 20, True),
 }
 
 
@@ -89,8 +90,8 @@ class Run:
 
 
 def plan(stage, tasks=TASKS):
-    name, ways, tries, scored, most, batch = STAGES[stage]
-    chosen = [t for t in tasks if t.scored == scored][:most]
+    name, ways, tries, group, most, batch = STAGES[stage]
+    chosen = [t for t in tasks if t.group == group][:most]
     runs = [Run(t, w, name, a) for t in chosen for w in ways for a in range(1, tries + 1)]
     random.Random(2026).shuffle(runs)
     return runs, batch, most

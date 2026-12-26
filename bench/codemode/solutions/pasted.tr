@@ -1,0 +1,22 @@
+import "tools.tr"
+
+fn go(n: Net) -> Result[List[Int], Str]:
+  var skipped = []
+  for id in [1004, 1019, 1033, 1061, 1077, 1090, 1250]:
+    match tools.get_order(n, id):
+      Ok(o) =>
+        if o.status == "cancelled" or o.status == "refunded":
+          skipped = push(skipped, id)
+        else:
+          let paid = tools.refund_order(n, id, o.total_cents - o.refunded_cents)?
+      Err(e) =>
+        if "no order" in e:
+          skipped = push(skipped, id)
+        else:
+          return Err(e)
+  Ok(skipped)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

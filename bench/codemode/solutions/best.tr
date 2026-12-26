@@ -1,0 +1,23 @@
+import "tools.tr"
+
+fn all_orders(n: Net, status: Str) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, status, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[List[Int], Str]:
+  var sums = {}
+  for o in all_orders(n, "")?:
+    if o.status != "cancelled" and o.placed >= "2026-10-01" and o.placed < "2026-12-01":
+      sums[o.customer_id] = (get(sums, o.customer_id) ?? 0) + o.total_cents - o.refunded_cents
+  let ranked = sort([(-sums[id], id) for id in sums])
+  Ok([id for (_, id) in ranked[:5]])
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

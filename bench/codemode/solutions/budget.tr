@@ -1,0 +1,28 @@
+import "tools.tr"
+
+fn all_orders(n: Net, status: Str) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, status, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[List[Int], Str]:
+  let late = sort_by(all_orders(n, "late")?, fn(o) => (o.placed, o.id))
+  var left = 60000
+  var ids = []
+  for o in late:
+    let owed = o.total_cents - o.refunded_cents
+    if owed > left:
+      break
+    tools.refund_order(n, o.id, owed)?
+    left -= owed
+    ids = push(ids, o.id)
+  Ok(ids)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

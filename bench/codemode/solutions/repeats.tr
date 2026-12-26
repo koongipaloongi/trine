@@ -1,0 +1,29 @@
+import "tools.tr"
+
+fn open_tickets(n: Net) -> Result[List[tools.Ticket], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets(n, "open", next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[Int, Str]:
+  var seen = set([])
+  var closed = 0
+  for t in reverse(sort_by(open_tickets(n)?, fn(t) => t.id)):
+    match t.order_id:
+      Some(order) =>
+        let key = (t.customer_id, order)
+        if key in seen:
+          tools.close_ticket(n, t.id)?
+          closed += 1
+        seen = add(seen, key)
+      None => ()
+  Ok(closed)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

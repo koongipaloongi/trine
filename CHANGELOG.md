@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Security fixes. Updating is recommended for everyone, above all on Windows.
+
+- **A program could run a C library's code without permission.** Trine loaded the library an
+  `extern "name" fn` names as soon as the file was checked or opened in an editor, and `trine run`
+  loaded it without `--allow-c`, even with `--untrusted`. On Windows that included a library in the
+  current folder, so checking a downloaded project could run code hidden in it. Now nothing is
+  loaded without `--allow-c`. Affects every version up to 1.2.0.
+- **Limits and options that can't be understood are errors.** `--max-mem=64MB` (it is `64M`) and
+  `--untrustd` used to be ignored, and `--allow-net=` with nothing after it allowed every host.
+  A program's own options go after `--`, as before.
+- **The limits cover more:** `--max-output` counts `eprint`; `--max-time` stops a program that is
+  waiting for input or for another program, and stops that program too; and compiling is capped as
+  well as running.
+- On Windows, files named like devices (`NUL`, `CON`, `COM1`) are refused by every engine.
+
+docs/SECURITY.md has the details.
+
 
 ## 1.2.0 (2026-12-25)
 

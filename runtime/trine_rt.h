@@ -1426,6 +1426,21 @@ static int cap_open(const char *p, int mode) {
 #endif
     return rt_open_nofollow(p, mode);
 }
+#if defined(RT_WIN32)
+/* is this part of a path a device's name, with any extension (as sysio.rs is_device)? */
+static int rt_is_device(const char *p, size_t n) {
+    size_t s = 0;
+    while (s < n && p[s] != '.') s++;
+    while (s > 0 && p[s - 1] == ' ') s--;
+    char u[8];
+    if (s < 3 || s > 7) return 0;
+    for (size_t i = 0; i < s; i++) u[i] = p[i] >= 'a' && p[i] <= 'z' ? (char)(p[i] - 32) : p[i];
+    u[s] = 0;
+    if (!strcmp(u, "CON") || !strcmp(u, "PRN") || !strcmp(u, "AUX") || !strcmp(u, "NUL") || !strcmp(u, "CONIN$") || !strcmp(u, "CONOUT$")) return 1;
+    if (strncmp(u, "COM", 3) && strncmp(u, "LPT", 3)) return 0;
+    return (s == 4 && u[3] >= '1' && u[3] <= '9') || !strcmp(u + 3, "\xC2\xB9") || !strcmp(u + 3, "\xC2\xB2") || !strcmp(u + 3, "\xC2\xB3");
+}
+#endif
 /* resolve `name` inside `root` into out (as sysio.rs `resolve`); NULL on success, else the error */
 static V cap_resolve(const char *root, const char *name, int for_write, char *out, int *ok) {
     *ok = 0;
@@ -1441,6 +1456,7 @@ static V cap_resolve(const char *root, const char *name, int for_write, char *ou
         int dots = (len == 1 && q[0] == '.') || (len == 2 && q[0] == '.' && q[1] == '.');
         if (len && !dots && (q[len - 1] == '.' || q[len - 1] == ' '))
             return cap_errf("'%s': Windows doesn't keep a name that ends in a dot or a space", name);
+        if (rt_is_device(q, len)) return cap_errf("'%s': Windows keeps that name for a device", name);
         q += len;
         if (*q == '/') q++;
     }
@@ -1536,17 +1552,42 @@ static int64_t rt_parse_size(const char *v) {
     char *end;
     long long n = strtoll(v, &end, 10);
     int64_t mul = *end == 'k' || *end == 'K' ? 1 << 10 : *end == 'm' || *end == 'M' ? 1 << 20 : *end == 'g' || *end == 'G' ? (int64_t)1 << 30 : 1;
-    if (end == v || n < 0 || (mul > 1 && end[1]) || (mul == 1 && *end)) return -1;
+    if (!(*v >= '0' && *v <= '9') || (mul > 1 && end[1]) || (mul == 1 && *end) || n > INT64_MAX / mul) return -1;
     return (int64_t)n * mul;
 }
+/* `1000`, `1_000`; -1 if it isn't one */
+static int64_t rt_parse_count(const char *v) {
+    int64_t n = 0; int digits = 0;
+    for (; *v; v++) {
+        if (*v == '_') continue;
+        if (*v < '0' || *v > '9' || n > (INT64_MAX - 9) / 10) return -1;
+        n = n * 10 + (*v - '0'); digits = 1;
+    }
+    return digits ? n : -1;
+}
+/* `10`, `0.5`, `10s`: seconds, above 0; -1 if it isn't one */
+static double rt_parse_time(const char *v) {
+    char *end;
+    double t = strtod(v, &end);
+    if (end == v || (*end && strcmp(end, "s")) || !(t > 0 && t <= 1e9)) return -1;
+    return t;
+}
+/* a value that can't be understood stops the program: ignoring it would run it without the
+   protection it asked for (the messages are sysio.rs's) */
+static void rt_bad_option(const char *a, const char *why) { fprintf(stderr, "%s: %s\n", a, why); exit(2); }
 static void rt_parse_grants(int argc, char **argv) {
     int untrusted = 0;
+    const char *bad_size = "the size is a number of bytes, or one with K, M or G after it, like 64M";
+    const char *bad_list = "names nothing to allow (without the `=`, it allows everything)";
+    size_t names_max = (size_t)argc + 1; /* every name in the comma-separated lists */
+    for (int i = 1; i < argc; i++) for (const char *q = argv[i]; *q; q++) names_max += *q == ',';
     g_read = calloc(argc + 1, sizeof(char *)); g_write = calloc(argc + 1, sizeof(char *));
-    g_env = calloc(argc + 1, sizeof(char *)); g_args = calloc(argc + 1, sizeof(char *));
-    g_net = calloc(argc * 16 + 1, sizeof(char *)); g_run = calloc(argc * 16 + 1, sizeof(char *));
+    g_env = calloc(names_max, sizeof(char *)); g_args = calloc(argc + 1, sizeof(char *));
+    g_net = calloc(names_max, sizeof(char *)); g_run = calloc(names_max, sizeof(char *));
     for (int i = 1; i < argc; i++) {
         char *a = argv[i];
         if (!strcmp(a, "--")) { for (int j = i + 1; j < argc; j++) g_args[g_nargs++] = argv[j]; break; }
+        else if (!strcmp(a, "--allow-read=") || !strcmp(a, "--allow-write=")) rt_bad_option(a, "names no folder");
         else if (!strncmp(a, "--allow-read=", 13)) g_read[g_nread++] = a + 13;
         else if (!strncmp(a, "--allow-write=", 14)) g_write[g_nwrite++] = a + 14;
         else if (!strcmp(a, "--allow-env")) g_nenv = 0;
@@ -1557,13 +1598,16 @@ static void rt_parse_grants(int argc, char **argv) {
             fprintf(stderr, "this executable was built without step counting: build it with `trine build --max-steps=N` to use --max-steps\n");
             exit(2);
 #endif
-            rt_max_steps = atoll(a + 12); rt_steps = rt_max_steps;
+            rt_max_steps = rt_parse_count(a + 12);
+            if (rt_max_steps < 0) rt_bad_option(a, "the limit is a whole number, like 1000000");
+            rt_steps = rt_max_steps;
         }
-        else if (!strncmp(a, "--max-mem=", 10)) rt_max_mem = rt_parse_size(a + 10);
-        else if (!strncmp(a, "--max-time=", 11)) rt_max_time = atof(a + 11);
-        else if (!strncmp(a, "--max-output=", 13)) rt_max_output = rt_parse_size(a + 13);
+        else if (!strncmp(a, "--max-mem=", 10)) { rt_max_mem = rt_parse_size(a + 10); if (rt_max_mem < 0) rt_bad_option(a, bad_size); }
+        else if (!strncmp(a, "--max-time=", 11)) { rt_max_time = rt_parse_time(a + 11); if (rt_max_time < 0) rt_bad_option(a, "the time is a number of seconds above 0, like 10 or 0.5"); }
+        else if (!strncmp(a, "--max-output=", 13)) { rt_max_output = rt_parse_size(a + 13); if (rt_max_output < 0) rt_bad_option(a, bad_size); }
         else if (!strncmp(a, "--max-depth=", 12)) {
-            long long d = atoll(a + 12);
+            long long d = rt_parse_count(a + 12);
+            if (d < 1 || d > 10000000) rt_bad_option(a, "the depth is a whole number from 1 to 10000000");
             if (d >= 1 && d <= 10000000) {
 #if defined(TRINE_NO_THREADS)
                 /* WebAssembly's stack is fixed when the program is linked (64 MiB) */
@@ -1580,6 +1624,7 @@ static void rt_parse_grants(int argc, char **argv) {
             if (g_nenv < 0) g_nenv = 0;
             char *names = strdup(a + 12);
             for (char *t = strtok(names, ","); t; t = strtok(NULL, ",")) g_env[g_nenv++] = t;
+            if (!a[12 + strspn(a + 12, ",")]) rt_bad_option(a, bad_list);
         }
         else if (!strcmp(a, "--allow-net")) g_nnet = 0;
         else if (!strcmp(a, "--allow-run")) g_nrun = 0;
@@ -1587,8 +1632,9 @@ static void rt_parse_grants(int argc, char **argv) {
             int net = a[8] == 'n';
             int *cnt = net ? &g_nnet : &g_nrun; char **list = net ? g_net : g_run;
             if (*cnt < 0) *cnt = 0;
+            if (!a[12 + strspn(a + 12, ",")]) rt_bad_option(a, bad_list);
             char *names = strdup(a + 12);
-            for (char *t = strtok(names, ","); t && *cnt < argc * 16; t = strtok(NULL, ",")) {
+            for (char *t = strtok(names, ","); t; t = strtok(NULL, ",")) {
                 if (net) for (char *q = t; *q; q++) if (*q >= 'A' && *q <= 'Z') *q = (char)(*q + 32);
                 list[(*cnt)++] = t;
             }
@@ -2257,6 +2303,10 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
              break;
     case 97: if (n == 1) {                                                                         /* eprint */
                 Buf b = {0}; fmt_display(&b, a[0]); buf_s(&b, "\n");
+                if (rt_max_output >= 0) {
+                    if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
+                    rt_emitted += b.n;
+                }
                 fflush(stdout); fwrite(b.p, 1, b.n, stderr); fflush(stderr); free(b.p);
                 return UNIT;
             } break;
@@ -3206,6 +3256,7 @@ int main(int argc, char **argv) {
         if (rt_thread_join_timeout(t, rt_max_time)) {
             fflush(stdout);
             fprintf(stderr, "%s:0:0: runtime error: time limit reached (--max-time=%g)\n", trine_path, rt_max_time);
+            rt_kill_children();
             _exit(1);
         }
     }

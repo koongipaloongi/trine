@@ -15,7 +15,8 @@ fn main():
   compile error, not a crash.
 - **Authority.** C code is outside Trine's checks, so it is split in two:
   - known-pure math (`sin`, `exp`, `pow`, `hypot`, `fma`, ... the list is `ffi::PURE`) is always
-    allowed and counts as pure (it can even run inside `par_map` threads);
+    allowed and counts as pure (it can even run inside `par_map` threads). Only the C library's
+    own: a function called `pow` in another library is that library's code;
   - any other function (`getpid`, `kill`, `exit`, ...) needs the `--allow-c` grant at run time,
     is listed as UNCHECKED by `trine caps`, and stops tier-up replay (it may have had effects).
 - Engines: native code calls the symbol directly under a private name (`__asm__("hypot")`, so
@@ -54,8 +55,12 @@ it on the interpreter, the VM and native code.
 | result `Option[Str]` | `const char *` | NULL is `None` |
 
 - `extern "z" fn ...`: a function of libz (`-lz` for native code; `libz.so.1`/`libz.dylib`/
-  `z.dll` for the interpreter and VM). Without a library: the C library and libm, as before. The
-  symbol must exist when the program is compiled.
+  `z.dll` for the interpreter and VM). Without a library: the C library and libm, as before.
+- Loading a library runs code of its own, so Trine loads one only with `--allow-c`. Without it,
+  `check`, `caps`, the editor and the rest accept the declaration as written, and a call stops
+  with the error that asks for the permission; with it, a missing library or function is an error
+  before the program starts. An executable made by `trine build` is linked to the libraries it
+  names, so the system loads them whenever it starts, before `--allow-c` is looked at.
 - A `var` argument must be a `var` variable: the call reads like an assignment to it. Behind it,
   the extern function gives back `(result, new values)` and each call assigns them.
 - Every buffer handed to C is followed by 256 guard bytes; if the C function wrote over them the

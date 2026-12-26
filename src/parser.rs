@@ -514,6 +514,16 @@ impl Parser {
     }
 
     fn type_expr(&mut self) -> PResult<TypeExpr> {
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(self.err(format!("type nested more than {} levels deep", MAX_NESTING)));
+        }
+        let t = self.type_expr_in()?;
+        self.depth -= 1;
+        Ok(t)
+    }
+
+    fn type_expr_in(&mut self) -> PResult<TypeExpr> {
         if self.at(&Tok::LParen) {
             self.advance();
             let mut args = Vec::new();
@@ -783,7 +793,7 @@ impl Parser {
             all.extend(var_tys);
             TypeExpr::Named(tuple_name(all.len()), all)
         };
-        Ok(FnDef { name: name.clone(), params, ret: Some(ret), body, span, where_: WhereClause::default(), origin: FnOrigin::Extern { symbol: name }, yields: None, contracts: vec![] })
+        Ok(FnDef { name: name.clone(), params, ret: Some(ret), body, span, where_: WhereClause::default(), origin: FnOrigin::Extern { symbol: name, lib }, yields: None, contracts: vec![] })
     }
 
     /// `where a: Show, b: Ord` (optional).

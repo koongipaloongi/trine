@@ -49,6 +49,10 @@ pub fn key(path: &str, src: &[u8]) -> String {
     if crate::cgen::COUNT_STEPS.load(std::sync::atomic::Ordering::Relaxed) {
         data.extend_from_slice(b"\0count-steps");
     }
+    // one built with --allow-c may be linked to C libraries, which load as soon as it starts
+    if crate::sysio::grants().allow_c {
+        data.extend_from_slice(b"\0allow-c");
+    }
     crate::hash::hex(&crate::hash::sha256(&data))
 }
 
@@ -83,6 +87,7 @@ pub fn run_exe(exe: &Path, path: &str) -> Option<i32> {
 /// shows them (with the source line and a caret). `None` if it couldn't be started.
 pub fn run_exe_skipping(exe: &Path, skip: u64, path: &str) -> Option<i32> {
     use std::io::{Read, Write};
+    crate::interp::no_deadline(); // the executable keeps its own time
     let mut child = std::process::Command::new(exe).args(crate::sysio::to_cli(crate::sysio::grants())).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
     let mut out = child.stdout.take()?;
     let mut err = child.stderr.take()?;
@@ -251,6 +256,7 @@ pub fn spawn_background_build(path: &str, key: &str) {
     let spawned = std::process::Command::new(exe)
         .args(["__cache-build", path, key])
         .args(if crate::cgen::COUNT_STEPS.load(std::sync::atomic::Ordering::Relaxed) { &["--count-steps"][..] } else { &[][..] })
+        .args(if crate::sysio::grants().allow_c { &["--allow-c"][..] } else { &[][..] })
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

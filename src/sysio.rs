@@ -216,6 +216,9 @@ pub struct Grants {
     /// the memory limit came from `--untrusted`, not from `--max-mem` (so `--interp`, which
     /// can't enforce it, runs without it instead of refusing)
     pub mem_from_preset: bool,
+    /// an option whose value can't be understood: the command stops with this message, because
+    /// ignoring it would run the program without the protection it asked for
+    pub bad: Option<String>,
 }
 
 /// Calls may nest this deep unless `--max-depth` says otherwise, on every engine (NATIVE.md)
@@ -232,6 +235,16 @@ pub fn max_depth() -> usize {
 /// interpreter's thread needs a stack sized for it): None when absent or not a number in range
 pub fn depth_arg(args: &[String]) -> Option<u64> {
     args.iter().take_while(|a| *a != "--").find_map(|a| a.strip_prefix("--max-depth=")).and_then(parse_depth)
+}
+
+/// `1000`, `1_000`
+fn parse_count(v: &str) -> Option<u64> {
+    v.replace('_', "").parse().ok().filter(|n| *n <= i64::MAX as u64)
+}
+
+/// `10`, `0.5`, `10s`: seconds, above 0 (and not `inf`)
+fn parse_time(v: &str) -> Option<f64> {
+    v.strip_suffix('s').unwrap_or(v).parse().ok().filter(|t: &f64| *t > 0.0 && *t <= 1e9)
 }
 
 fn parse_depth(v: &str) -> Option<u64> {
@@ -267,8 +280,11 @@ pub fn parse_size(s: &str) -> Option<u64> {
         'g' | 'G' => (&s[..s.len() - 1], 1 << 30),
         _ => (s, 1),
     };
-    num.parse::<u64>().ok()?.checked_mul(mul)
+    num.parse::<u64>().ok()?.checked_mul(mul).filter(|n| *n <= i64::MAX as u64)
 }
+
+/// Options that mean nothing without `=value`
+pub const NEEDS_VALUE: &[&str] = &["--allow-read", "--allow-write", "--max-steps", "--max-mem", "--max-time", "--max-output", "--max-depth"];
 
 static GRANTS: OnceLock<Grants> = OnceLock::new();
 
@@ -279,6 +295,27 @@ pub fn parse_cli(args: &[String]) -> (Grants, Vec<String>) {
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        let mut bad = |why: &str| {
+            if g.bad.is_none() {
+                g.bad = Some(format!("{}: {}", a, why));
+            }
+        };
+        const SIZE: &str = "the size is a number of bytes, or one with K, M or G after it, like 64M";
+        if let Some((flag, v)) = a.split_once('=') {
+            let why = match flag {
+                "--allow-read" | "--allow-write" if v.is_empty() => "names no folder",
+                "--allow-net" | "--allow-run" | "--allow-env" if v.split(',').all(|x| x.is_empty()) => "names nothing to allow (without the `=`, it allows everything)",
+                "--max-steps" if parse_count(v).is_none() => "the limit is a whole number, like 1000000",
+                "--max-mem" | "--max-output" if parse_size(v).is_none() => SIZE,
+                "--max-time" if parse_time(v).is_none() => "the time is a number of seconds above 0, like 10 or 0.5",
+                "--max-depth" if parse_depth(v).is_none() => "the depth is a whole number from 1 to 10000000",
+                _ => "",
+            };
+            if !why.is_empty() {
+                bad(why);
+                continue;
+            }
+        }
         if a == "--" {
             g.args = it.cloned().collect();
             break;
@@ -305,11 +342,11 @@ pub fn parse_cli(args: &[String]) -> (Grants, Vec<String>) {
             v.extend(ps.split(',').filter(|s| !s.is_empty()).map(String::from));
             g.run = Some(v);
         } else if let Some(v) = a.strip_prefix("--max-steps=") {
-            g.max_steps = v.replace('_', "").parse().ok();
+            g.max_steps = parse_count(v);
         } else if let Some(v) = a.strip_prefix("--max-mem=") {
             g.max_mem = parse_size(v);
         } else if let Some(v) = a.strip_prefix("--max-time=") {
-            g.max_time = v.trim_end_matches('s').parse().ok().filter(|t: &f64| *t > 0.0);
+            g.max_time = parse_time(v);
         } else if let Some(v) = a.strip_prefix("--max-output=") {
             g.max_output = parse_size(v);
         } else if let Some(v) = a.strip_prefix("--max-depth=") {
@@ -467,6 +504,15 @@ fn inside(p: &Path, root: &Path) -> bool {
     p == root || p.starts_with(root)
 }
 
+/// Is this part of a path a Windows device's name (with any extension)?
+fn is_device(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    match stem.as_str() {
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        s => s.strip_prefix("COM").or_else(|| s.strip_prefix("LPT")).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")),
+    }
+}
+
 /// Resolve `name` inside `root`: no absolute paths, and the result (after following symbolic
 /// links) must stay inside. For a path that doesn't exist yet (`for_write`), its parent must.
 fn resolve(root: &Path, name: &str, for_write: bool) -> Result<PathBuf, String> {
@@ -483,6 +529,11 @@ fn resolve(root: &Path, name: &str, for_write: bool) -> Result<PathBuf, String> 
     // they agree and a check on names can't be fooled by it (#11)
     if cfg!(windows) && name.split('/').any(|p| p != "." && p != ".." && (p.ends_with('.') || p.ends_with(' '))) {
         return Err(format!("'{}': Windows doesn't keep a name that ends in a dot or a space", name));
+    }
+    // `NUL`, `con.txt`: devices, whatever the folder. Win32 opens the device, a `\\?\` path makes
+    // a file few programs can open or delete: refused in every engine, so they agree
+    if cfg!(windows) && name.split('/').any(is_device) {
+        return Err(format!("'{}': Windows keeps that name for a device", name));
     }
     // `..` climbing above the directory is outside, whether or not the target exists (nothing
     // about the outside is revealed, and WASI, which can't see it, says the same)
@@ -899,6 +950,44 @@ fn tcp_open(host: &str, port: i64) -> Result<std::net::TcpStream, String> {
 
 /// `run(sys, [program, args...])`: the exit status, the output and the error output (invalid
 /// UTF-8 replaced). The program is found on the PATH; there is no shell.
+/// The programs `run` is waiting for, so a time limit stops them too
+static CHILDREN: std::sync::Mutex<Vec<std::sync::Arc<std::sync::Mutex<std::process::Child>>>> = std::sync::Mutex::new(Vec::new());
+
+/// Stop every program `run` is waiting for (the process is about to end)
+pub fn kill_children() {
+    for c in CHILDREN.lock().unwrap().iter() {
+        let _ = c.lock().unwrap().kill();
+    }
+}
+
+/// `Child::wait_with_output`, for a child `kill_children` can stop meanwhile
+fn wait_child(mut child: std::process::Child) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+    CHILDREN.lock().unwrap().push(child.clone());
+    let errs = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        err.map(|mut e| e.read_to_end(&mut v));
+        v
+    });
+    let mut stdout = Vec::new();
+    let read = out.map_or(Ok(0), |mut o| o.read_to_end(&mut stdout));
+    let stderr = errs.join().unwrap_or_default();
+    // (it has closed its outputs, so it is ending: the lock is never held while waiting)
+    let status = loop {
+        match child.lock().unwrap().try_wait() {
+            Ok(None) => {}
+            Ok(Some(s)) => break Ok(s),
+            Err(e) => break Err(e),
+        }
+        std::thread::sleep(std::time::Duration::from_micros(500));
+    };
+    CHILDREN.lock().unwrap().retain(|c| !std::sync::Arc::ptr_eq(c, &child));
+    read?;
+    Ok(std::process::Output { status: status?, stdout, stderr })
+}
+
 fn run_process(cmd: &[Value], input: Option<&str>) -> Value {
     let parts: Vec<String> = cmd.iter().filter_map(|v| if let Value::Str(x) = v { Some(x.to_string()) } else { None }).collect();
     let Some(prog) = parts.first() else { return err("run needs a program to run".into()) };
@@ -931,7 +1020,7 @@ fn run_process(cmd: &[Value], input: Option<&str>) -> Value {
             let _ = std::io::Write::write_all(&mut stdin, i.as_bytes());
         }))
     });
-    let out = child.wait_with_output();
+    let out = wait_child(child);
     if let Some(f) = feeder {
         let _ = f.join();
     }

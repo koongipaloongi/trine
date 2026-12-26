@@ -608,6 +608,28 @@ static void rt_proc_wait(intptr_t pid) { int st; waitpid((pid_t)pid, &st, 0); }
    rt_run: run argv[0] (found on the PATH, no shell) with `in` as its standard input; collect its
    output and error output. Returns 0 when it can't be started. *status: the exit status, or
    128 + the signal that stopped it. */
+/* the programs `run` is waiting for (a process handle on Windows, else a pid), so a time limit
+   stops them too: rt_kill_children. More than 64 at once aren't recorded. */
+static intptr_t rt_children[64];
+static int rt_child_add(intptr_t c) {
+    for (int i = 0; i < 64; i++) {
+        intptr_t none = 0;
+        if (__atomic_compare_exchange_n(&rt_children[i], &none, c, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return i;
+    }
+    return -1;
+}
+static void rt_child_done(int i) { if (i >= 0) __atomic_store_n(&rt_children[i], 0, __ATOMIC_SEQ_CST); }
+static void rt_kill_children(void) {
+    for (int i = 0; i < 64; i++) {
+        intptr_t c = __atomic_exchange_n(&rt_children[i], 0, __ATOMIC_SEQ_CST);
+        if (!c) continue;
+#if defined(RT_WIN32)
+        TerminateProcess((HANDLE)c, 1);
+#elif !defined(TRINE_NO_PROCESSES) && !defined(__wasi__)
+        kill((pid_t)c, SIGKILL);
+#endif
+    }
+}
 #if defined(RT_WIN32)
 typedef struct { HANDLE h; rt_bytes *out; const char *in; int64_t inn; } rt_pipe_job;
 static DWORD WINAPI rt_pipe_reader(LPVOID p) {
@@ -643,6 +665,7 @@ static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_by
     CloseHandle(ir); CloseHandle(ow); CloseHandle(ew);
     if (!ok) { CloseHandle(iw); CloseHandle(or_); CloseHandle(er); return 0; }
     CloseHandle(pi.hThread);
+    int slot = rt_child_add((intptr_t)pi.hProcess);
     rt_pipe_job jw = { iw, NULL, in, inn }, jo = { or_, out, NULL, 0 }, je = { er, err, NULL, 0 };
     HANDLE tw = CreateThread(NULL, 0, rt_pipe_writer, &jw, 0, NULL);
     HANDLE te = CreateThread(NULL, 0, rt_pipe_reader, &je, 0, NULL);
@@ -651,6 +674,7 @@ static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_by
     if (te) { WaitForSingleObject(te, INFINITE); CloseHandle(te); }
     CloseHandle(or_); CloseHandle(er);
     WaitForSingleObject(pi.hProcess, INFINITE);
+    rt_child_done(slot);
     DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess);
     *status = (int)code;
     return 1;
@@ -688,6 +712,7 @@ static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_by
         int st; waitpid(pid, &st, 0);
         return 0;
     }
+    int slot = rt_child_add((intptr_t)pid);
     /* write the input and read both outputs together, so neither side can block the other */
     int64_t off = 0;
     int fin = pin[1], fo = pout[0], fe = perr[0];
@@ -717,6 +742,10 @@ static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_by
     if (fin >= 0) close(fin);
     if (fo >= 0) close(fo);
     if (fe >= 0) close(fe);
+    /* wait without reaping first: once reaped, the pid may be another process's */
+    siginfo_t info;
+    while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
+    rt_child_done(slot);
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     *status = WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1;

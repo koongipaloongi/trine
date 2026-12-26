@@ -495,7 +495,7 @@ impl<'a> Gen<'a> {
                         let rep = |l: u8| match l { b'i' => Repr::Int, b'f' => Repr::Float, _ => Repr::Bool };
                         let xs: Vec<String> = args.iter().zip(sig.params).map(|(x, l)| self.get(x, rep(*l))).collect();
                         let mut call = format!("trine_x_{}({})", sig.symbol, xs.join(", "));
-                        if !crate::ffi::is_pure(sig.symbol) {
+                        if !crate::ffi::is_pure(sig.symbol, sig.lib) {
                             call = format!("(rt_need_c(\"{}\", {}), {})", sig.symbol, at, call);
                         }
                         match sig.ret {
@@ -1074,7 +1074,7 @@ static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i
         // the C name under the platform's label prefix (`_hypot` on macOS); on Windows the name
         // the C runtime actually exports (`_j0` for `j0`)
         let name = crate::ffi::c_name(sig.symbol);
-        if crate::ffi::is_pure(sig.symbol) {
+        if crate::ffi::is_pure(sig.symbol, sig.lib) {
             // a C library function declared by <math.h>/<stdlib.h>: call it through its real
             // prototype, so the compiler converts (`long` is 32 bits on Windows and wasm32, where
             // a mismatched signature would be wrong or, in WebAssembly, invalid)
@@ -1087,10 +1087,22 @@ static inline __attribute__((always_inline)) TR{i} index_TR{i}(V base, int64_t i
             let _ = writeln!(c, "static inline {} trine_x_{}({}) {{ {} }}", ret, sig.symbol, decl, body);
             continue;
         }
-        let _ = writeln!(c, "extern {} trine_x_{}({}) __asm__(TRINE_LABEL \"{}\");", crate::ffi::c_type(sig.ret), sig.symbol, ps, name);
-        if let Some(l) = sig.lib {
-            // (read back by build_checked: link the library)
-            let _ = writeln!(c, "/* trine-link: {} */", l);
+        let link = crate::sysio::grants().allow_c || LINK_C.load(std::sync::atomic::Ordering::Relaxed);
+        match sig.lib {
+            // a library is loaded, and runs code, as soon as an executable linked to it starts:
+            // without --allow-c the program is built without it (every call stops at rt_need_c)
+            Some(_) if !link => {
+                let decl: Vec<String> = sig.params.iter().enumerate().map(|(i, l)| format!("{} a{}", crate::ffi::c_type(*l), i)).collect();
+                let decl = if decl.is_empty() { "void".to_string() } else { decl.join(", ") };
+                let _ = writeln!(c, "static {} trine_x_{}({}) {{ abort(); }}", crate::ffi::c_type(sig.ret), sig.symbol, decl);
+            }
+            lib => {
+                let _ = writeln!(c, "extern {} trine_x_{}({}) __asm__(TRINE_LABEL \"{}\");", crate::ffi::c_type(sig.ret), sig.symbol, ps, name);
+                if let Some(l) = lib {
+                    // (read back by build_checked: link the library)
+                    let _ = writeln!(c, "/* trine-link: {} */", l);
+                }
+            }
         }
         if crate::ffi::takes_pointers(sig.params, sig.ret) {
             // 36b: the wrapper: C strings and guarded byte buffers in, `var`s and strings back
@@ -1238,6 +1250,10 @@ fn writes_slot(ops: &[Op], slot: u32) -> bool {
     })
 }
 
+/// Link the libraries of `extern "z" fn` even without `--allow-c`: `trine build` makes an
+/// executable to keep, and doesn't run it
+pub static LINK_C: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Is a C compiler available? (Probed once per process.)
 pub fn have_cc() -> bool {
     static CC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1293,6 +1309,7 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
         Some(p) => p.to_path_buf(),
         None => dir.join(format!("program{}", crate::toolchain::exe_suffix())),
     };
+    crate::interp::no_deadline(); // the C compiler takes the time it takes
     let mut cmd = crate::toolchain::compiler()?;
     let cc = cmd.get_program().to_string_lossy().into_owned();
     // -ffp-contract=off: never fuse a*b+c into one rounding (FMA); results must match the
@@ -1420,8 +1437,7 @@ fn pure_fns(ir: &IrProgram) -> Vec<bool> {
             Op::Call { func, .. } => pure.get(*func).copied().unwrap_or(false),
             Op::Builtin { name, .. } if name.starts_with("#extern:") => {
                 // pure C math is thread-safe (lgamma writes the global `signgam`)
-                let sym = name["#extern:".len()..].split(':').next().unwrap_or("");
-                crate::ffi::is_pure(sym) && sym != "lgamma"
+                crate::ffi::parse_sig(&name["#extern:".len()..]).is_some_and(|s| crate::ffi::is_pure(s.symbol, s.lib) && s.symbol != "lgamma")
             }
             Op::Builtin { name, .. } => matches!(*name, "sqrt" | "abs" | "min" | "max" | "float" | "int"),
             _ => false,

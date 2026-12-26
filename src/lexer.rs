@@ -24,7 +24,7 @@ pub enum Tok {
     Fn, Let, Var, If, Elif, Else, While, For, In, Return, Break, Continue, Match, Type, True, False, And, Or, Not, Trait, Impl, Where,
     // symbols
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Arrow, FatArrow, Assign,
-    EqEq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent, Pipe, Underscore, Question, Coalesce, Dot,
+    EqEq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, SlashSlash, Percent, Pipe, Underscore, Question, Coalesce, Dot,
     Newline, Indent, Dedent, Eof,
 }
 
@@ -303,6 +303,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 ('+', _) => (Tok::Plus, 1),
                 ('-', _) => (Tok::Minus, 1),
                 ('*', _) => (Tok::Star, 1),
+                ('/', Some('/')) => (Tok::SlashSlash, 2),
                 ('/', _) => (Tok::Slash, 1),
                 ('%', _) => (Tok::Percent, 1),
                 ('|', _) => (Tok::Pipe, 1),

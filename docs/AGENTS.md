@@ -66,6 +66,8 @@ An error:
 | code | meaning | fix |
 |---|---|---|
 | `unknown-name` | name not defined | likely: the nearest defined name |
+| `tuple-part` | `p[i]`, `p[9]` or `p[0] = x` on a tuple: only a written, existing number can pick a part, and parts can't be assigned | needs a decision |
+| `whole-division` | `//` on Floats | needs a decision (`floor(a / b)`, or `/`) |
 | `unknown-type` | type not defined | likely: the same name in an imported file (`shop.Order` for `Order`), or the nearest type |
 | `branch-types` | the branches of an `if` or the arms of a `match` have different types | likely, when one gives nothing: ignore the other's value with `let _ = ` |
 | `immutable` | assignment to a `let` | certain: `let` → `var` |
@@ -105,6 +107,7 @@ An error:
 | `syntax`, `error`, `runtime` | everything else | needs a decision |
 | `var-never-reassigned` (warning, `trine lint`) | a `var` nobody assigns | certain: `let` |
 | `unused-variable` (warning) | a `let`/`var` never read | likely: rename to `_name` |
+| `unused-result` (warning, also from `trine check` and `trine run`) | a line only computes a value and drops it: `sort(xs)`, or `x == 1` meant as `x = 1` | likely: `xs = sort(xs)`; none for a comparison |
 | `unused-function` (warning) | nothing calls it | needs a decision |
 | `contract-copies` (warning) | an `ensures` uses a list, map or string parameter that the body updates, so every call copies it | needs a decision (a condition on `len(...)` doesn't) |
 

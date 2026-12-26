@@ -1,0 +1,29 @@
+# `p[0]`: a part of a tuple by its place (1.3), the same on every engine
+type Box =
+  | Box(pair: (Int, Str), rest: List[(Int, Float)])
+
+fn first(p: (Int, Str)) -> Int:
+  p[0]
+
+fn swap_parts(p: (a, b)) -> (b, a):
+  (p[1], p[0])
+
+const LIMITS = (3, "three")
+const LOW = LIMITS[0] + 1
+
+fn main():
+  let pairs = [(3, "c"), (1, "a"), (2, "b")]
+  print([p[1] for p in pairs], sort_by(pairs, fn(p) => p[0])[0][1])
+  let nested = ((1, 2), [("x", 9)])
+  print(nested[0][1], nested[1][0][0], nested[1][0][1] + first((4, "d")))
+  let b = Box((7, "seven"), [(1, 0.5), (2, 1.5)])
+  print(b.pair[1], b.rest[1][1], swap_parts((1, "z")), LOW)
+  var best = pairs[0]
+  for p in pairs:
+    if p[0] < best[0]:
+      best = p
+  print(best, len([p for p in pairs if p[0] in [1, 2]]))
+  let (rest, top) = pop(pairs)
+  match top:
+    Some(t) => print(t[1] + str(len(rest)))
+    None => print("empty")

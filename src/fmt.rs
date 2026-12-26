@@ -122,8 +122,13 @@ fn split(line: &str) -> (Vec<R>, Option<(usize, String)>) {
             out.push(R::Word(cs[start..i].iter().collect()));
             continue;
         }
+        if cs[i..].starts_with(&['/', '/', '=']) {
+            out.push(R::Op("//=".into()));
+            i += 3;
+            continue;
+        }
         let two: String = cs[i..(i + 2).min(cs.len())].iter().collect();
-        if ["->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "??"].contains(&two.as_str()) {
+        if ["->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "??", "//"].contains(&two.as_str()) {
             out.push(R::Op(two));
             i += 2;
             continue;

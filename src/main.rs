@@ -373,6 +373,13 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         }
         e.render(path, &src)
     })?;
+    let mut run_key = run_key;
+    if matches!(cmd, "check" | "run") {
+        for w in lint::does_nothing(&prog) {
+            eprintln!("{}", w.render(path, &src));
+            run_key = None; // (a cached program runs without being read, so it couldn't say this again)
+        }
+    }
     if matches!(cmd, "check" | "build") && std::env::var_os("TRINE_NO_STORE").is_none() {
         let types: HashMap<String, String> = checked.fn_types.iter().cloned().collect();
         let (defs, types) = hash::store_defs(&prog, &root, &types);

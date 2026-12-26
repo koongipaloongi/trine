@@ -84,12 +84,13 @@ fn main():
 ## Rules that differ from Python
 
 - Ints are 64-bit and **never wrap**: overflow stops the program with an error. `/` on Ints is
-  floor division and `%` has the sign of the divisor, as in Python (`7 / -2` is `-4`, `7 % -2`
+  floor division (`//` too) and `%` has the sign of the divisor, as in Python (`7 / -2` is `-4`, `7 % -2`
   is `-1`). No implicit Int↔Float: use `float(i)`, `int(x)`. To handle overflow as data instead,
   `checked_add(a, b)` (and `_sub _mul _div _rem _neg`) give `None` where the operator would stop.
 - Values, not references: `var b = a` then `b[0] = 9` leaves `a` unchanged (copy-on-write, so
   it's free unless both are used). Functions can't change their arguments: return the new value.
 - `push(xs, x)` **returns** the new list: write `xs = push(xs, x)` (in place when `xs` is unique).
+  So do `sort`, `reverse`, `add`...: `sort(xs)` alone on a line does nothing (a warning).
   Its inverse: `let (rest, top) = pop(xs)` (`top` is an Option), and `truncate(xs, n)` keeps the
   first n. A stack: `stack = push(stack, x)`, then `let (s, top) = pop(stack)` and `stack = s`.
 - `if` and `match` are expressions: `let y = if x > 0: 1 else: 2`. The last expression of a
@@ -103,8 +104,8 @@ fn main():
   `find(s, "x")` (an Option), `replace(s, a, b)`, `lower`, `upper` (ASCII), `trim`, `split`, `join`.
 - Sorting: `sort(xs)`, `sort_by(xs, fn((name, age)) => (-age, name))` (stable; tuples compare
   element by element), `reverse(xs)`, `xs + ys`.
-- Tuples: `let p = (1, "a")`, `let (n, s) = p`, `for (k, v) in pairs:`, `match p: (0, y) => ...`;
-  the type is written `(Int, Str)`. They compare with `==` and work as map keys.
+- Tuples: `let p = (1, "a")`, `let (n, s) = p`, `for (k, v) in pairs:`, `match p: (0, y) => ...`,
+  `p[0]`; the type is written `(Int, Str)`. They compare with `==` and work as map keys.
 - Loops: `for x in xs`, `for i in range(n)`, `range(a, b)`, `range(a, b, step)`, `for _ in`,
   `for c in s` (characters), `for (i, x) in enumerate(xs)`, `for (a, b) in zip(xs, ys)`,
   `while cond`. `break` leaves the innermost loop, `continue` skips to its next round.

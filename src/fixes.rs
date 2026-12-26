@@ -55,6 +55,13 @@ pub fn code(e: &Error) -> &'static str {
         ("is an async function: call it", "async-as-value"),
         ("outside a loop", "outside-loop"),
         ("can't return a value: its values come from `yield`", "generator-returns"),
+        ("gives a new value and leaves", "unused-result"),
+        ("does nothing: its result isn't used", "unused-result"),
+        ("a tuple's part is chosen", "tuple-part"),
+        ("a tuple can't be changed in place", "tuple-part"),
+        ("parts has no part", "tuple-part"),
+        ("a function that indexes a tuple", "tuple-part"),
+        ("`//` divides Ints", "whole-division"),
         ("is never used", "unused-variable"),
         ("is never reassigned", "var-never-reassigned"),
         ("is never called", "unused-function"),
@@ -323,6 +330,13 @@ pub fn suggest(e: &Error, src: &str) -> Vec<Fix> {
             // only when `let` is right for the whole binding (not a `var (a, b)` with b reassigned)
             if let Some(at) = find_word(line, "var", col).filter(|_| m.contains("declare it with `let`")) {
                 out.push(fix("declare it with `let`".into(), "certain", vec![replace_on_line(li, at, 3, "let")]));
+            }
+        }
+        "unused-result" => {
+            if let Some(new) = m.split("write `").nth(1).and_then(|r| r.split(" = ").next()) {
+                if line.trim_start().starts_with(between(m, "`", "`").unwrap_or("#")) {
+                    out.push(fix(format!("keep the new value: `{} = ...`", new), "likely", vec![replace_on_line(li, indent_of(line), 0, &format!("{} = ", new))]));
+                }
             }
         }
         "unused-variable" => {

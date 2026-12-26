@@ -1096,6 +1096,7 @@ impl Parser {
             Tok::Minus => BinOp::Sub,
             Tok::Star => BinOp::Mul,
             Tok::Slash => BinOp::Div,
+            Tok::SlashSlash => BinOp::FloorDiv,
             Tok::Percent => BinOp::Mod,
             _ => return None,
         };
@@ -1373,6 +1374,7 @@ impl Parser {
             let op = match self.peek() {
                 Tok::Star => BinOp::Mul,
                 Tok::Slash => BinOp::Div,
+                Tok::SlashSlash => BinOp::FloorDiv,
                 Tok::Percent => BinOp::Mod,
                 _ => return Ok(l),
             };
@@ -1716,6 +1718,7 @@ impl Parser {
                 }
                 mk(ExprKind::Match(Box::new(scrut), arms))
             }
+            Tok::SlashSlash => Err(self.err("expected an expression, found `//` (a comment starts with `#`)")),
             other => Err(self.err(format!("expected an expression, found {}", describe(&other)))),
         }
     }

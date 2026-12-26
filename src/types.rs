@@ -186,6 +186,10 @@ pub struct TypeInfo {
     /// `s * n` / `xs * n`: repetition of a Str or List (lowered to a loop)
     /// (true: a Str)
     pub repeats: HashMap<usize, bool>,
+    /// `p[1]` where p is a tuple (keyed by the Index expression): (its number of parts, which one)
+    pub tuple_parts: HashMap<usize, (usize, usize)>,
+    /// the program has a `//` (lowered to `/`)
+    pub floor_div: bool,
     /// `p.x` / `p.with(..)` (keyed by that expression): the record type it resolved to.
     pub records: HashMap<usize, String>,
     /// A trait method used at a known type: the impl function to call directly (`show@Shape`).
@@ -214,7 +218,7 @@ impl TypeInfo {
     /// Does the program use syntax that `records::desugar` lowers (record access/update, loops
     /// over maps and sets)?
     pub fn needs_lowering(&self) -> bool {
-        !self.records.is_empty() || !self.iters.is_empty() || !self.repeats.is_empty() || self.contracts
+        !self.records.is_empty() || !self.iters.is_empty() || !self.repeats.is_empty() || !self.tuple_parts.is_empty() || self.floor_div || self.contracts
     }
 }
 
@@ -242,6 +246,8 @@ struct Checker {
     tries: Vec<(usize, &'static str)>,
     /// `s * n` / `xs * n` repetitions (by expression)
     repeats: Vec<(usize, bool)>,
+    tuple_parts: Vec<(usize, (usize, usize))>,
+    floor_div: bool,
     /// `a * b` with `a` not yet known: (a, b, span, b's span, at)
     deferred_mul: Vec<(Type, Type, Span, Span, usize)>,
     deferred_try: Vec<(Type, Type, Type, Span, usize)>,
@@ -264,7 +270,7 @@ struct Checker {
     givens: Vec<(Type, String)>,
     /// references to top-level functions and methods: (expression, instantiated type, name)
     rec_inst: Vec<(usize, Type, String)>,
-    deferred_index: Vec<(Type, Type, Span, Type)>, // (base, element, span, index)
+    deferred_index: Vec<(Type, Type, Span, Type, Place)>, // (base, element, span, index, which)
     /// `x in c`, `remove(c, x)`, `for x in c`: (container, element, span, kind, at)
     deferred_member: Vec<(Type, Type, Span, &'static str, usize)>,
     /// `for` loops over a Map or Set (keyed by the loop's iterable): what to iterate instead
@@ -314,6 +320,18 @@ pub const TYPE_SIZE_LIMIT: u64 = 100_000;
 
 fn terr(span: Span, msg: impl Into<String>) -> Error {
     Error::new(span, msg).kind("type error")
+}
+
+/// What an index that isn't settled yet is for: read at this expression, with this number if it is
+/// written out, or assigned to.
+#[derive(Clone, Copy)]
+enum Place {
+    Read(usize, Option<i64>),
+    Assigned,
+}
+
+fn tuple_assign(span: Span) -> Error {
+    terr(span, "a tuple can't be changed in place: build a new one, such as `p = (x, p[1])`")
 }
 
 pub fn edit_distance(a: &str, b: &str) -> usize {
@@ -392,6 +410,20 @@ impl Checker {
         cur
     }
 
+    /// The type of one part of a tuple whose parts have the types `parts`, noted for `records::desugar`.
+    fn tuple_part(&mut self, parts: &[Type], place: Place, span: Span) -> TResult<Type> {
+        let n = parts.len();
+        match place {
+            Place::Assigned => Err(tuple_assign(span)),
+            Place::Read(_, None) => Err(terr(span, "a tuple's part is chosen by a number written in the program, such as `p[0]`: its parts can have different types")),
+            Place::Read(at, Some(k)) if k >= 0 && (k as usize) < n => {
+                self.tuple_parts.push((at, (n, k as usize)));
+                Ok(parts[k as usize].clone())
+            }
+            Place::Read(_, Some(k)) => Err(terr(span, format!("a tuple of {} parts has no part {}: they are numbered from 0", n, k))),
+        }
+    }
+
     /// Branches or arms of different types. When one gives nothing (Unit) and the other a value,
     /// the value was probably not wanted: point at it and say how to ignore it.
     fn branches_differ(&self, at: Span, first_at: Span, msg: String, this: &Type, other: &Type) -> Error {
@@ -427,7 +459,13 @@ impl Checker {
                     return Err(terr(span, format!("expected a function taking {} argument(s), found one taking {}", a2.len() - 1, a1.len() - 1)));
                 }
                 if n1 != n2 || a1.len() != a2.len() {
-                    return Err(terr(span, format!("expected {}, found {}", self.show(&b), self.show(&a))));
+                    // (`fn second(p): p[1]` is taken to index a list, unless its type says otherwise)
+                    let hint = if n2 == "List" && crate::parser::tuple_size(n1).is_some() {
+                        format!(" (a function that indexes a tuple needs its type written, such as `p: {}`)", self.show(&a))
+                    } else {
+                        String::new()
+                    };
+                    return Err(terr(span, format!("expected {}, found {}{}", self.show(&b), self.show(&a), hint)));
                 }
                 if Rc::ptr_eq(a1, a2) {
                     return Ok(()); // same shared arguments: nothing to do
@@ -910,7 +948,8 @@ impl Checker {
                                 self.deferred.push((it, "Key".into(), *span));
                             }
                             // not known yet: decided with the other index constraints
-                            Type::Var(_) => self.deferred_index.push((local_ty.clone(), vt, ix.span, it)),
+                            Type::Con(n, _) if crate::parser::tuple_size(&n).is_some() => return Err(tuple_assign(ix.span)),
+                            Type::Var(_) => self.deferred_index.push((local_ty.clone(), vt, ix.span, it, Place::Assigned)),
                             _ => {
                                 self.unify(&it, &con("Int"), ix.span)?;
                                 self.unify(&local_ty, &list(vt), value.span)?;
@@ -1100,6 +1139,16 @@ impl Checker {
                         self.deferred_mul.push((lt.clone(), rt, sp, r.span, addr(e)));
                         Ok(lt)
                     }
+                    BinOp::FloorDiv => {
+                        for (t, at) in [(&lt, l.span), (&rt, r.span)] {
+                            if matches!(self.resolve(t), Type::Con(n, _) if n == "Float") {
+                                return Err(terr(sp, "`//` divides Ints: for Floats, write `floor(a / b)`"));
+                            }
+                            self.unify(t, &con("Int"), at)?;
+                        }
+                        self.floor_div = true;
+                        Ok(con("Int"))
+                    }
                     _ => {
                         self.unify(&rt, &lt, r.span)?;
                         self.deferred.push((lt.clone(), "Num".into(), sp));
@@ -1179,6 +1228,7 @@ impl Checker {
             ExprKind::Index(b, i) => {
                 let bt = self.expr(b)?;
                 let it = self.expr(i)?;
+                let place = Place::Read(addr(e), if let ExprKind::Int(k) = i.kind { Some(k) } else { None });
                 self.rec_index.push((addr(e), bt.clone()));
                 match self.resolve(&bt) {
                     Type::Con(n, _) if n == "Str" => {
@@ -1190,11 +1240,12 @@ impl Checker {
                         self.deferred.push((it, "Key".into(), sp));
                         Ok(a[1].clone())
                     }
+                    Type::Con(n, a) if crate::parser::tuple_size(&n).is_some() => self.tuple_part(&a, place, i.span),
                     Type::Var(_) => {
                         // Not known yet: decide once the base type is known (List[a] -> a, Str -> Str,
                         // Map[k, v] -> v).
                         let r = self.fresh();
-                        self.deferred_index.push((bt, r.clone(), b.span, it));
+                        self.deferred_index.push((bt, r.clone(), i.span, it, place));
                         Ok(r)
                     }
                     _ => {
@@ -1613,7 +1664,7 @@ impl Checker {
             let mul_progress = self.deferred_mul.len() < mul_before;
             let before = pending.len();
             let mut still = Vec::new();
-            for (base, r, span, it) in pending {
+            for (base, r, span, it, place) in pending {
                 match self.resolve(&base) {
                     Type::Con(n, _) if n == "Str" => {
                         self.unify(&it, &con("Int"), span)?;
@@ -1629,7 +1680,11 @@ impl Checker {
                         self.unify(&base, &map_t(it.clone(), r), span)?;
                         self.deferred.push((it, "Key".into(), span));
                     }
-                    Type::Var(_) => still.push((base, r, span, it)),
+                    Type::Con(n, a) if crate::parser::tuple_size(&n).is_some() => {
+                        let t = self.tuple_part(&a, place, span)?;
+                        self.unify(&r, &t, span)?
+                    }
+                    Type::Var(_) => still.push((base, r, span, it, place)),
                     _ => {
                         self.unify(&it, &con("Int"), span)?;
                         self.unify(&base, &list(r), span)?
@@ -1649,7 +1704,7 @@ impl Checker {
                     self.solve_mul(&m, true)?;
                 }
                 // No progress: default the rest to lists.
-                for (base, r, span, it) in still {
+                for (base, r, span, it, _) in still {
                     self.unify(&it, &con("Int"), span)?;
                     self.unify(&base, &list(r), span)?;
                 }
@@ -1989,6 +2044,8 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
         adt_params: HashMap::new(),
         tries: vec![],
         repeats: vec![],
+        tuple_parts: vec![],
+        floor_div: false,
         deferred_mul: vec![],
         deferred_try: vec![],
         deferred_field: vec![],
@@ -2472,6 +2529,8 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
         info.tries.insert(*a, k);
     }
     info.repeats.extend(c.repeats.iter().copied());
+    info.tuple_parts.extend(c.tuple_parts.iter().copied());
+    info.floor_div = c.floor_div;
     for (a, adt) in &c.records {
         info.records.insert(*a, adt.clone());
     }

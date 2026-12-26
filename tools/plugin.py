@@ -42,7 +42,7 @@ RELEASED = {
     "1.0.6": "a7a4df7dc2014e258f51a9e67c3bfdc3d73f6191f7a77982a9f9d75e1c339161",  # pop, truncate, swap, checked arithmetic, list patterns, --max-depth
     "1.0.7": "c1d33e013bc76e2fe177f15adb98deac4607836d91fd76338f1887d697090df3",  # no web addresses, variables, install wording or agent/settings words in the text (the directory's word screen)
     "1.0.8": "437a5091a77dd6ed1d768339679ed03b4ca591d1673a2181edb433281180f61a",  # contracts (Trine 1.2)
-    "1.0.9": "f9ec628e53e28067b68d572bf17c981d325d6e5b8a5a7563cf32b8fd8f7113e6",  # `let _`, better guidance on types, JSON and branches
+    "1.0.9": "457c9e1906bbafb48f24cf08c3a5705a7d479188321c86866f37af03a67a46e8",  # `let _`, better guidance on types, JSON and branches
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)

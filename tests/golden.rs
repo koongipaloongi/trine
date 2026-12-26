@@ -1063,8 +1063,13 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("trait_missing_where", "missing-where", true),
         ("trait_not_general", "impl-not-general", false),
         ("try_error_types", "try-error-type", true),
+        ("tuple_assign", "tuple-part", false),
+        ("tuple_index_range", "tuple-part", false),
+        ("tuple_index_variable", "tuple-part", false),
+        ("tuple_untyped", "tuple-part", false),
         ("unknown_type", "unknown-type", true),
         ("unused_branch_value", "branch-types", true),
+        ("whole_division_floats", "whole-division", false),
         ("try_not_option", "try-not-option", true),
         ("try_wrong_return", "try-return-type", true),
         ("typo", "unknown-name", true),
@@ -3833,4 +3838,67 @@ fn an_imported_type_without_its_module_is_fixed() {
     let (ok, out, err) = trine(&["run", p, "--vm"]);
     let _ = std::fs::remove_dir_all(&d);
     assert!(ok && out.trim() == "[7]", "{}{}", out, err);
+}
+
+fn engines_agree(file: &str, want: &str) {
+    let p = root().join("tests/language").join(file);
+    let p = p.to_str().unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p, engine]);
+        assert!(ok && out.replace("\r\n", "\n") == want, "{} {}: {}{}", file, engine, out, err);
+    }
+    let (ok, _, err) = trine(&["fmt", p, "--check"]);
+    assert!(ok, "{}", err);
+}
+
+/// 1.3: `p[1]` is a part of a tuple, on every engine, in constants and through generic code.
+#[test]
+fn tuple_parts_by_place() {
+    engines_agree("tuple_parts.tr", "[\"c\", \"a\", \"b\"] a\n2 x 13\nseven 1.5 (\"z\", 1) 4\n(1, \"a\") 2\nb2\n");
+    for (f, want) in [
+        ("tuple_index_range", "a tuple of 2 parts has no part 2: they are numbered from 0"),
+        ("tuple_index_variable", "a tuple's part is chosen by a number written in the program, such as `p[0]`"),
+        ("tuple_assign", "a tuple can't be changed in place: build a new one"),
+        ("tuple_untyped", "a function that indexes a tuple needs its type written, such as `p: (Int, Int)`"),
+    ] {
+        let (ok, _, err) = trine(&["check", root().join(format!("tests/errors/{}.tr", f)).to_str().unwrap()]);
+        assert!(!ok && err.contains(want), "{}: {}", f, err);
+    }
+}
+
+/// 1.3: `//` is whole division on Ints; on Floats it is refused, since `/` would answer 3.5
+/// where Python's `//` answers 3.0.
+#[test]
+fn whole_division_is_for_ints() {
+    engines_agree("whole_division.tr", "3 -4 -4 4 3 8\n14 [0, 0, 1, 1, 2] 2\n");
+    let (ok, _, err) = trine(&["check", root().join("tests/errors/whole_division_floats.tr").to_str().unwrap()]);
+    assert!(!ok && err.contains("`//` divides Ints: for Floats, write `floor(a / b)`"), "{}", err);
+}
+
+/// 1.3: `sort(xs)` alone on a line changes nothing. `check`, `lint` and `run` say so (each run,
+/// cached or not); the program still runs, as before.
+#[test]
+fn a_result_thrown_away_is_a_warning() {
+    let d = std::env::temp_dir().join(format!("trine-thrown-away-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("main.tr");
+    let p = f.to_str().unwrap();
+    let write = |s: &str| std::fs::write(&f, s).unwrap();
+    write("fn main():\n  var xs = [3, 1]\n  sort(xs)\n  for x in [5]:\n    push(xs, x)\n  if len(xs) == 2:\n    reverse(xs)\n  xs[0] == 4\n  print(xs)\n");
+    let want = "`sort` gives a new value and leaves `xs` as it was: write `xs = sort(xs)`";
+    for args in [vec!["check", p], vec!["lint", p], vec!["run", p, "--vm"], vec!["run", p], vec!["run", p]] {
+        let (ok, out, err) = trine(&args);
+        assert!(ok && err.contains(want) && err.contains("`push` gives") && err.contains("`reverse` gives") && err.contains("this comparison does nothing"), "{:?}: {}{}", args, out, err);
+        assert!(args[0] != "run" || out.trim() == "[3, 1]", "{}", out);
+        assert!(!err.contains("never reassigned"), "{}", err);
+    }
+    let (_, out, _) = trine(&["fix", p, "--apply"]);
+    assert!(out.contains("checks"), "{}", out);
+    let (_, out, err) = trine(&["run", p, "--vm"]);
+    assert_eq!(out.trim(), "[1, 3, 5]", "{}", err);
+    // used, ignored on purpose, a value of the last line, or the program's own `sort`: no warning
+    write("fn sort(xs: List[Int]) -> Int:\n  print(\"mine\")\n  1\n\nfn last(xs: List[Int]) -> List[Int]:\n  reverse(xs)\n\nfn pick(b: Bool) -> List[Int]:\n  if b:\n    reverse([1, 2])\n  else:\n    push([1], 2)\n\nfn main():\n  sort([1])\n  let _ = push([1], 2)\n  print(last([1, 2]), pick(true))\n");
+    let (ok, _, err) = trine(&["check", p]);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(ok && !err.contains("warning"), "{}", err);
 }

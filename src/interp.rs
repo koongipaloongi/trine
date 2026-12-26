@@ -925,6 +925,8 @@ impl Interp {
                     _ => return Err(rt(i.span, "index must be an Int")),
                 };
                 match bv {
+                    // a tuple's part (constants and the REPL run before lowering; checked by types.rs)
+                    Value::Ctor(_, parts) => parts[idx as usize].clone(),
                     Value::List(xs) => {
                         if idx < 0 || idx as usize >= xs.len() {
                             return Err(rt(i.span, format!("index {} is out of bounds for a list of length {}{}", idx, xs.len(), crate::text::neg_hint(idx))));
@@ -1847,6 +1849,7 @@ fn binop(op: BinOp, l: Value, r: Value, sp: Span) -> R<Value> {
     if op == In {
         return Ok(call_builtin("#in", &[l, r], sp)?);
     }
+    let op = if op == FloorDiv { Div } else { op }; // (only Ints get here: types.rs)
     let overflow = || rt(sp, "integer overflow (Trine Ints never silently wrap)");
     Ok(match (op, &l, &r) {
         (Add, Value::Int(a), Value::Int(b)) => Value::Int(a.checked_add(*b).ok_or_else(overflow)?),

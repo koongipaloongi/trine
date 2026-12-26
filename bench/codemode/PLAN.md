@@ -1,6 +1,6 @@
 # Plan: does Trine help AI models use tools? (code mode, step C1)
 
-Status: **proposed** (2026-12-26). Nothing is built or run yet. This is the go / no-go test from
+Status: **being built** (2026-12-26). No model has been run yet. This is the go / no-go test from
 [docs/CODEMODE.md](../../docs/CODEMODE.md).
 
 ## The question
@@ -15,7 +15,7 @@ If not, Trine shouldn't build steps C2–C8.
 
 | way | what the model does | why it's here |
 |---|---|---|
-| **Tools** | calls each tool directly | the starting point |
+| **Tools** | calls each tool directly | the starting point (pilot only: Pydantic has [published this comparison](https://pydantic.dev/articles/why-code-mode-is-the-future)) |
 | **JavaScript** | writes a program; it runs as written | what Cloudflare's code mode uses |
 | **TypeScript, checked** | the same, but type errors come back before anything runs | the strongest rival: it also has types, and models know it far better |
 | **Trine** | writes a program; `trine check` errors come back before anything runs | the bet |
@@ -31,7 +31,8 @@ instructions. Trine's language card counts toward its cost.
 One local server with made-up shops, customers, stock and support tickets. All four ways call it, so
 the tools behave identically, and it logs every call. A prototype (2026-12-26) ran the same calls
 from Trine and from Node. Given an id of the wrong type, plain JavaScript sent the call; Trine
-stopped with a type error and no tool was called.
+stopped with a type error and no tool was called. The real server is kinder to JavaScript than
+that prototype: like most tool servers, it refuses arguments of the wrong type itself.
 
 ## The tasks
 
@@ -51,12 +52,13 @@ solution. The final state of the shop and the answer are compared exactly; no AI
 1. **Success:** right end state and right answer.
 2. **Damage:** runs that changed something they shouldn't have, whether or not they succeeded.
 3. **Cost:** from the tokens the API reports, the card included.
-4. **Tries and time.**
+4. **Tries:** how many programs it took.
 
 ## The pass mark (fixed before scoring)
 
-Trine is compared with the **better** of JavaScript and checked TypeScript, on the 60 scored tasks,
-with 95% intervals over tasks, all models pooled.
+Trine is compared with the **better** of JavaScript and checked TypeScript (the one with more
+successes; the cheaper if they tie), on the 60 scored tasks,
+with 95% intervals over tasks, Haiku and Sonnet pooled.
 
 **Go** if one of these holds, and Trine's success is not more than 3 points lower on any model:
 
@@ -72,33 +74,41 @@ interval. That is acceptable, since a gain too small to see here wouldn't make a
 ## Steps
 
 1. **Build** the server, the runner, the graders and 10 tasks. No model calls.
-2. **Pilot:** 10 tasks, 4 ways, 1 model, 2 tries (80 runs). Checks the rig and measures real cost.
+2. **Pilot:** 10 tasks, 4 ways, Haiku, 2 tries (80 runs). Checks the rig and measures real cost.
    If every way scores above 95%, the tasks are too easy: make them harder before going on.
 3. **Write the remaining tasks** and tune each way's instructions on the 20 tuning tasks.
-4. **Score:** 60 tasks × 4 ways × 3 models × 3 tries = 2,160 runs, in random order.
-5. **Decide** by the pass mark, and write it up.
+4. **Score Haiku:** 60 tasks x 3 languages x 3 tries = 540 runs.
+5. **Score Sonnet:** the same 540 runs. This stage weighs most.
+6. **Check Opus:** 20 of the scored tasks x 3 languages x 2 tries = 120 runs, only if Trine can still pass.
+7. **Decide** by the pass mark, and write it up.
 
-Models: Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6, all at the same effort setting. Another
-company's model should be added before the results are used to persuade anyone.
+The results and the money spent are shown to the owner after every stage. A stage may be the last if
+Trine can no longer pass; it can't be cut short because Trine is ahead.
+
+Models: Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6, all at the same effort setting. The pass mark
+uses Haiku and Sonnet; Opus is reported beside them. Another company's model should be added before
+the results are used to persuade anyone.
 
 ## Cost
 
-A rough guess, not a quote: **under $10 for the pilot and $100 to $200 for the full test.** It
-assumes about 3 model calls a run with the instructions cached, at list prices of 2026-12-10 (per
-million tokens in / out: Haiku $0.10 / $0.50, Sonnet $2 / $10, Opus $4 / $20). Most of it is Opus,
-and long tasks called tool by tool. The pilot replaces this guess, and the runner stops at a
-spending cap. The full test starts only after the owner has seen the pilot's figure.
+A rough guess, not a quote: **$15 to $30 in all** (pilot under $1, Haiku a dollar or two, Sonnet $10
+to $20, Opus about $5). It assumes about 3 model calls a run with the instructions cached, list
+prices of 2026-12-10 (per million tokens in / out: Haiku $0.10 / $0.50, Sonnet $2 / $10, Opus $4 /
+$20), and the scored stages sent as batches at half price. The pilot replaces this guess.
+
+The runner has a hard cap: it sends nothing whose worst case could pass it. Batches finish when they
+finish, so speed isn't compared in the scored stages.
 
 ## Needed from the owner
 
 - A Claude Console account with credit (separate from a claude.ai plan), with a spending limit.
-- A yes to installing TypeScript for the checked rival.
-- A yes before the pilot, and another before the full test.
+- A yes before the pilot, and another before each stage after it.
 
 ## What could mislead us
 
 - **We wrote the language and the test.** So: the pass mark is fixed first, the scored tasks are
   kept aside, the rival is the strongest one, and everything is published.
+- **Refusals.** If a safety check stops the model, the run counts as failed; no other model steps in.
 - **Models don't know Trine.** That is part of what is measured, not something to correct for.
 - **Tasks that suit Trine.** Each must have a natural solution in all three languages.
 - **A win only on small models** may fade as they improve. Results are shown per model.

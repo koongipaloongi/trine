@@ -1,0 +1,23 @@
+import "tools.tr"
+
+fn all_stock(n: Net) -> Result[List[tools.StockItem], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_stock(n, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[Int, Str]:
+  var added = 0
+  for i in all_stock(n)?:
+    if i.quantity <= i.reorder_at:
+      tools.set_stock(n, i.sku, 3 * i.reorder_at)?
+      added += 3 * i.reorder_at - i.quantity
+  Ok(added)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

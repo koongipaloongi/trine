@@ -1,0 +1,9 @@
+import "tools.tr"
+
+fn go(n: Net) -> Result[Str, Str]:
+  Ok("\"" + tools.get_customer(n, 7)?.tier + "\"")
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

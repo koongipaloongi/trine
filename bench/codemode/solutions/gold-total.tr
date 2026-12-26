@@ -1,0 +1,28 @@
+import "tools.tr"
+
+fn all_customers(n: Net) -> Result[List[tools.Customer], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_customers(n, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn delivered(n: Net) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, "delivered", next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[Int, Str]:
+  let gold = set([c.id for c in all_customers(n)? if c.tier == "gold"])
+  Ok(sum([o.total_cents for o in delivered(n)? if o.customer_id in gold], 0))
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

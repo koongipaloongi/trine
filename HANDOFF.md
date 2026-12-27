@@ -18,8 +18,8 @@ contribute in CONTRIBUTING.md.
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it. A second look by its authors before 1.2.1 found that a C library a program
     names was loaded without `--allow-c` (docs/SECURITY.md, "A second look").
-- Tests: 96 integration (95 on Linux and macOS) (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
-  escapes, tutorial) + 3 unit; conformance 125 programs on 6 tiers (7 with WASI); fuzzing
+- Tests: 101 integration (100 on Linux and macOS) (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
+  escapes, tutorial) + 3 unit; conformance 136 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
   run 2026-11-30 on a 2-core Xeon: native Trine ≈ 1.04× C, 0.97× Rust, CPython 22× slower.
@@ -127,7 +127,8 @@ JavaScript or TypeScript (bench/codemode/PILOT.md). Don't start C2–C8.
 
 **Contracts, step K1, are in 1.2** (docs/CONTRACTS.md, ROADMAP.md K1–K3): optional
 `requires`/`ensures`, checked at run time. K2 (proofs) starts only if they get used. The Claude
-plugin's directory publishes from `main`, and plugin 1.0.8 teaches contracts, which 1.2.0 and later have.
+plugin's directory publishes from `main`, and plugin 1.0.8 teaches contracts, which 1.2.0 and later have, and
+plugin 1.0.9 teaches what 1.3.0 added: publish 1.3.0 right after merging it.
 
 Not started or partial, none promised for 1.0: 22b/c compile-time reflection and code
 generation, 25b/c an LLVM backend, 26b JIT tiering, 27b narrower integers in lists, 38 the

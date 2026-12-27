@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 (2026-12-26)
 
-Things that tripped up AI models (and us) while writing Trine. Programs that worked before work the same.
+Fixes for what trips people and AI models up when they write Trine: three forms that used to be errors now
+work, a line that does nothing is a warning, and more errors come with a fix. Programs written for 1.2 run
+as before.
 
 - **`let _ = e`** runs `e` and ignores its value.
 - **`sort(xs)` alone on a line does nothing, and Trine now says so.** `sort`, `push`, `reverse` and the like

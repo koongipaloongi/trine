@@ -1,4 +1,4 @@
-# Handoff (2026-12-25: Trine 1.2.1)
+# Handoff (2026-12-26: Trine 1.3.0)
 
 Where things stand, for anyone picking the work up. The plan and its log are in ROADMAP.md;
 what 1.0 promises is in docs/COMPATIBILITY.md; release notes in CHANGELOG.md; how to
@@ -6,9 +6,9 @@ contribute in CONTRIBUTING.md.
 
 ## State
 
-- **Version 1.2.1 (security fixes)** is what `main` holds; the
+- **Version 1.3.0 (fixes for what trips people and AI models up)** is what `main` holds; the
   [releases page](https://github.com/koongipaloongi/trine/releases) says whether it is published
-  yet. 1.2.0 (contracts) was published on 2026-12-25. Licensed MIT OR Apache-2.0.
+  yet. 1.2.1 (security fixes) was published on 2026-12-25. Licensed MIT OR Apache-2.0.
 - Every milestone of the Road to 1.0 is done except two pieces:
   - **winget: 1.2.1 is submitted, not accepted yet.** Prebuilt binaries, `install.sh`,
     `install.ps1` and the Homebrew tap (koongipaloongi/homebrew-trine) are done. Per release, the

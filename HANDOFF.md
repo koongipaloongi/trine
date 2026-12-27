@@ -35,7 +35,7 @@ from `bench/numbers.json`. `docs/benchmarks.html` (from `tools/benchmarks.py`) a
 For readers who aren't programmers or are deciding whether to trust Trine: the README's "In
 plain words", `docs/FAQ.md` (the skeptics' questions) and `docs/MATURITY.md` (what is shown,
 what isn't, what would justify relying on it). Their speed figures are generated like the
-README's; their as-of dates and gaps are reviewed each release (RELEASE.md item 17).
+README's; their as-of dates and gaps are reviewed each release (RELEASE.md item 18).
 
 ## Platforms
 

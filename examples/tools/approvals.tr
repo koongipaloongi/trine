@@ -11,8 +11,8 @@ fn home(db: Db, note: Str) -> Result[Response, Str]:
     tag("h1", {}, [text("Approvals")]),
     tag("p", {}, [text(note)]),
     tag("form", {"method": "post", "action": "/ask"}, [
-      field("who", "Your name"), field("what", "What to buy"), field("cost", "Cost, like 49.90"),
-      tag("button", {}, [text("Ask")])]),
+    field("who", "Your name"), field("what", "What to buy"), field("cost", "Cost, like 49.90"),
+    tag("button", {}, [text("Ask")])]),
     tag("table", {}, [request_row(r) for r in rows])]))
 
 fn field(name: Str, label: Str) -> Html:

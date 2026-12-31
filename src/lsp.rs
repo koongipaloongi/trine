@@ -404,7 +404,10 @@ fn analyze(path: &str, text: &str) -> (Vec<J>, Option<Analysis>) {
     lap("check");
     match checked {
         Err(e) => {
-            diag_from(&e.render(path, text), &mut diags);
+            // (a check is repeated for each further error: not for long, while someone is typing)
+            let key = crate::modules::modules_fingerprint();
+            let errors = crate::every::type_errors(&prog, e, std::time::Duration::from_millis(30), &|p| crate::types::check_holes(p, Some(key)));
+            diag_from(&crate::every::render(&errors, path, text), &mut diags);
             (diags, None)
         }
         Ok(c) => {

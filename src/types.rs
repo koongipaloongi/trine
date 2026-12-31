@@ -2017,7 +2017,7 @@ thread_local! {
 pub fn check_incremental(prog: &Program, key: u64) -> Result<Checked, Error> {
     let reuse = MODULE_TYPES.with(|m| m.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, s)| s.clone()));
     let fresh = reuse.is_none();
-    let r = check_with(prog, reuse);
+    let r = check_with(prog, reuse, false);
     if let Ok(c) = &r {
         if fresh {
             MODULE_TYPES.with(|m| *m.borrow_mut() = Some((key, c.module_schemes.clone())));
@@ -2027,7 +2027,14 @@ pub fn check_incremental(prog: &Program, key: u64) -> Result<Checked, Error> {
 }
 
 pub fn check(prog: &Program) -> Result<Checked, Error> {
-    check_with(prog, None)
+    check_with(prog, None, false)
+}
+
+/// The first error of a program with holes (every.rs). `key`: reuse the modules' types, as
+/// `check_incremental` does, but never record any: a hole's type is no function's type.
+pub fn check_holes(prog: &Program, key: Option<u64>) -> Option<Error> {
+    let reuse = key.and_then(|key| MODULE_TYPES.with(|m| m.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, s)| s.clone())));
+    check_with(prog, reuse, true).err()
 }
 
 /// a function whose type depends only on module code
@@ -2035,7 +2042,7 @@ fn reusable(f: &FnDef) -> bool {
     f.span.line >= crate::modules::LINE_BASE && matches!(f.origin, FnOrigin::User | FnOrigin::Impl { .. })
 }
 
-fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<Checked, Error> {
+fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>, holes: bool) -> Result<Checked, Error> {
     CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let uses_spawn = mentions(prog, "spawn");
     let mut c = Checker {
@@ -2087,6 +2094,12 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
         rec_pats: vec![],
         rec_fns: vec![],
     };
+
+    if holes {
+        let t = c.fresh();
+        let s = c.generalize(&t);
+        c.globals.insert(crate::every::HOLE.into(), s);
+    }
 
     // 1. type definitions: names first (so types can be recursive), then fields
     let mut fns: Vec<&FnDef> = Vec::new();

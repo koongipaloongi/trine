@@ -1,4 +1,4 @@
-# Handoff (2026-12-26: Trine 1.3.0)
+# Handoff (2026-12-31: Trine 1.3.0)
 
 Where things stand, for anyone picking the work up. The plan and its log are in ROADMAP.md;
 what 1.0 promises is in docs/COMPATIBILITY.md; release notes in CHANGELOG.md; how to
@@ -18,7 +18,7 @@ contribute in CONTRIBUTING.md.
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it. A second look by its authors before 1.2.1 found that a C library a program
     names was loaded without `--allow-c` (docs/SECURITY.md, "A second look").
-- Tests: 101 integration (100 on Linux and macOS) (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
+- Tests: 106 integration (105 on Linux and macOS) (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
   escapes, tutorial) + 3 unit; conformance 136 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last

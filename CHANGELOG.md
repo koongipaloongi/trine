@@ -1,11 +1,14 @@
 # Changelog
 
-## 1.3.0 (2026-12-26)
+## 1.3.0 (2026-12-31)
 
-Fixes for what trips people and AI models up when they write Trine: three forms that used to be errors now
-work, a line that does nothing is a warning, and more errors come with a fix. Programs written for 1.2 run
+Fixes for what trips people and AI models up when they write Trine: every mistake is listed at once,
+three forms that used to be errors now work, a line that does nothing is a warning, and more errors come with a fix. Programs written for 1.2 run
 as before.
 
+- **Every mistake at once.** `trine check`, `run`, `build` and `test` used to stop at the first error. They now
+  list every one, from the top of the file, with a count; so do `--json` (one object per line) and the editor.
+  What only follows from another mistake is left out, and a line gives one error.
 - **`let _ = e`** runs `e` and ignores its value.
 - **`sort(xs)` alone on a line does nothing, and Trine now says so.** `sort`, `push`, `reverse` and the like
   return a new value. `check`, `run`, `lint` and the editor warn when it's thrown away, or when a line is only

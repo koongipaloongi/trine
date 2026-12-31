@@ -132,6 +132,8 @@ never runs it otherwise: no build scripts, no macros, no code from packages at c
 | **Fetching a project's git dependencies** | checking a project fetches the git URLs its `trine.toml` names (no code runs; only files are downloaded, then hashed against `trine.lock`). URLs, revs and lock entries are checked first (below); a downloaded package can't name local paths or repositories; each fetch is shown. Git itself still talks to whatever server the URL names | use `--locked` for projects you don't trust, so nothing new is fetched |
 | **The shared caches of executables** | native builds are reused from `$TRINE_HOME/build` and `$TRINE_HOME/run`; anyone who can write there can replace an executable | **narrowed:** created private (0700), and refused with a warning when owned by another user or writable by others (the `/tmp/trine-cache` fallback with no home directory). Same trust as your home directory; `TRINE_NO_BUILD_CACHE=1` |
 | **No cryptographic randomness** (closed) | **closed:** `seed(sys)` reads the OS's cryptographic source on every engine and platform and fails rather than fall back (the interpreter on Windows used to fall back to the clock every time); `random` stays a predictable generator, for simulations | |
+| **Web apps have no login and no HTTPS** | whoever can reach the port can use the app and, on a network, read what is sent | by default only this computer can connect; for more, put it behind a server that does both (WEB.md) |
+| **A crowd can keep a web app busy** | requests are handled one at a time, over at most 256 connections; someone who holds them all makes others wait | stalled visitors are shown out after 10 seconds; not meant for a busy public site |
 | **Side channels** | timing and memory use reveal information about secrets | out of scope |
 | **The C compiler** | native builds trust the system `cc` | out of scope (same as any compiled language) |
 | **Proofs for native code** | memory safety of generated C rests on fuzzing and sanitizers, not on a proof | the verifier's facts are re-checked in debug builds; a verified backend is far off |
@@ -225,6 +227,21 @@ type-checked here and run in CI.
 | `--max-time` didn't stop the interpreter or the VM while the program waited for input or another program, and native code left that program running | it stops both, on every engine |
 | a small program could need any amount of memory or time to compile, before its limits began | with `--max-mem` or `--untrusted`, compiling is capped too (at the limit, but at least 512M), and with `--max-time` at 30 s or more |
 | a file named like a Windows device (`NUL`) was created by the interpreter and the VM, inside the granted folder, and refused by native code | refused by every engine |
+
+### Web apps and databases (1.5)
+
+The server, the page functions and the database were attacked before their first release, on every
+engine: 60 ordinary and hostile requests that must get the same bytes everywhere (kept as a test),
+stalled and crowding visitors, full-size forms made to be slow, paths out of the folder, other
+sites' forms and host names, and SQL that reaches for other files. Found on the way, and fixed
+before release:
+
+| found | now |
+|---|---|
+| a link made from a very long text took minutes to check in native code, so one visitor could hold up the app for everyone | it takes a time in proportion to its length |
+| on Windows, a program started by a compiled app inherited its port and its visitors' connections, and held them after the app ended | nothing is inherited |
+| a visitor's text in an error could write control characters, or a whole false line, to the log | an error is one line, without them |
+| a request that failed in native code left some memory behind | all of it is given back |
 
 Not yet done: a reading of this model and its code by someone other than its authors. Until
 that happens, the claims above are tested, not independently audited.

@@ -2,7 +2,7 @@
 
 `trine lsp` is a language server on stdin/stdout (LSP, full-document sync). It gives:
 
-- **Diagnostics** as you type: the first error and every lint warning, with the same codes and
+- **Diagnostics** as you type: every error and lint warning, with the same codes and
   messages as `trine check --json` (one source of truth: the server parses that JSON back).
   Errors inside an imported file are shown on line 1, naming the file and position.
 - **Hover**: the inferred type of the variable under the cursor (the nearest `let`/`var`/`for`

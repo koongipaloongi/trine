@@ -140,7 +140,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 fn run_file(path: &str, engine: Engine, filter: Option<&str>) -> Result<Vec<Outcome>, String> {
     crate::modules::reset();
     let (src, prog) = crate::modules::load(path)?;
-    let checked = crate::types::check(&prog).map_err(|e| e.render(path, &src))?;
+    let checked = crate::types::check(&prog).map_err(|e| crate::every::report(&prog, e, path, &src))?;
     let lowered;
     let relowered;
     let (prog, exec) = if checked.info.needs_lowering() {

@@ -44,6 +44,8 @@ An error:
            "edits":[{"line":5,"col":9,"end_line":5,"end_col":15,"text":"compute"}]}]}
 ```
 
+- A program that doesn't check gives **every** mistake, one object each, from the top of the file
+  (at most 20): fix them all, then check again.
 - `line`/`col` are 1-based; `col` counts bytes.
 - A runtime error also has `stack`: `[{"function","file","line","col","times"}, ...]`,
   innermost first (docs/TESTING.md); native release builds don't record it.

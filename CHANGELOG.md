@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Every mistake at once.** `trine check`, `run`, `build` and `test` used to stop at the first error. They now
+  list every one, from the top of the file, with a count; so do `--json` (one object per line) and the editor.
+  What only follows from another mistake is left out, and a line gives one error.
+
 ## 1.3.0 (2026-12-26)
 
 Fixes for what trips people and AI models up when they write Trine: three forms that used to be errors now

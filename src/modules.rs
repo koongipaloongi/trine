@@ -200,13 +200,13 @@ pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
         *ROOT.lock().unwrap() = Some(crate::packages::find_manifest(dir).map(|m| m.parent().unwrap().to_path_buf()).unwrap_or_else(|| dir.to_path_buf()));
     }
     let edition = crate::editions::edition_of(Path::new(path))?;
-    let raw = parse_file(&src, 0, &edition).map_err(|e| e.render(path, &src))?;
+    let raw = parse_file(&src, 0, &edition).map_err(|e| crate::every::render(&crate::every::syntax_errors(&src, e), path, &src))?;
     if raw.imports.is_empty() {
         let consts: HashSet<String> = raw.consts.iter().cloned().collect();
         let mut prog = raw.prog;
         crate::consts::calls(&mut prog, &consts);
         let mut prog = crate::parser::finish(prog).map_err(|e| e.render(path, &src))?;
-        crate::consts::fold(&mut prog, &consts).map_err(|e| e.render(path, &src))?;
+        crate::consts::fold(&mut prog, &consts).map_err(|es| crate::every::render(&es, path, &src))?;
         return Ok((src, prog));
     }
     let mut l = Loader { done: HashMap::new(), stack: vec![canonical(Path::new(path))], items: vec![], used_canons: HashSet::new(), consts: HashSet::new() };
@@ -225,7 +225,7 @@ pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
     let mut prog = Program { items };
     crate::consts::calls(&mut prog, &consts);
     let mut prog = crate::parser::finish(prog).map_err(render)?;
-    crate::consts::fold(&mut prog, &consts).map_err(render)?;
+    crate::consts::fold(&mut prog, &consts).map_err(|es| crate::every::render(&es, path, &src))?;
     Ok((src, prog))
 }
 

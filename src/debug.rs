@@ -234,6 +234,12 @@ fn expr_lines(e: &Expr, out: &mut BTreeSet<u32>) {
     }
 }
 
+impl Break {
+    pub fn condition(&self) -> Option<&str> {
+        self.condition.as_ref().map(|(text, _)| text.as_str())
+    }
+}
+
 impl Control {
     /// Pause at `line` of `file` (None: the main file), or at the next line that runs something.
     /// Gives the breakpoint's number and where it is.
@@ -267,6 +273,19 @@ impl Control {
         }
         let k = crate::modules::sources().iter().position(|(p, _)| !p.starts_with('<') && same(p));
         k.map(|k| (k as u32 + 1) * crate::modules::LINE_BASE).ok_or_else(|| format!("no file `{}` in this program", name))
+    }
+
+    /// Does a breakpoint pause here?
+    pub fn hit(&self, line: u32, view: &View) -> Option<Why> {
+        self.breaks.iter().filter(|b| b.line == line).find_map(|b| match &b.condition {
+            None => Some(Why::Breakpoint),
+            Some((text, c)) => match view.value(0, c) {
+                Ok(Value::Bool(false)) => None,
+                Ok(Value::Bool(true)) => Some(Why::Breakpoint),
+                Ok(v) => Some(Why::Condition(format!("`{}` is {}, not true or false", text, short(&v, 60)))),
+                Err(m) => Some(Why::Condition(format!("can't work out `{}`: {}", text, m))),
+            },
+        })
     }
 
     /// Remove every breakpoint of a file (an editor sends a file's breakpoints all together)
@@ -385,18 +404,7 @@ impl Debug {
             why = Some(Why::Pause);
         }
         if self.control.breaks.iter().any(|b| b.line == at.line) {
-            let view = view(&self.frames, scopes, &self.names);
-            for b in self.control.breaks.iter().filter(|b| b.line == at.line) {
-                match &b.condition {
-                    None => why = Some(Why::Breakpoint),
-                    Some((text, c)) => match view.value(0, c) {
-                        Ok(Value::Bool(false)) => {}
-                        Ok(Value::Bool(true)) => why = Some(Why::Breakpoint),
-                        Ok(v) => why = Some(Why::Condition(format!("`{}` is {}, not true or false", text, short(&v, 60)))),
-                        Err(m) => why = Some(Why::Condition(format!("can't work out `{}`: {}", text, m))),
-                    },
-                }
-            }
+            why = self.control.hit(at.line, &view(&self.frames, scopes, &self.names)).or(why);
         }
         match why {
             Some(w) => self.pause(w, scopes),
@@ -430,7 +438,9 @@ impl Debug {
                 f.at = e.span;
             }
         }
-        self.pause(Why::Failed(e.msg.clone()), scopes)
+        // (however the front end goes on, the program ends with its own error)
+        let _ = self.pause(Why::Failed(e.msg.clone()), scopes);
+        Ok(())
     }
 }
 

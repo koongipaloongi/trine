@@ -1,0 +1,7 @@
+fn half(n: Int) -> Int:
+  requires n % 2 == 0, "n is even"
+  n / 2
+
+fn main():
+  let n = 7
+  print(half(n))

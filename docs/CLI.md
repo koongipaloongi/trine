@@ -56,6 +56,16 @@ it once with the arguments after `--`), `--target T` (cross-compile with zig cc)
 `trine test [files or dirs]`: run the `test "name":` blocks (TESTING.md). Stable.
 `--filter TEXT`, `--interp`, `--native`.
 
+### `trine debug`
+
+`trine debug <file.tr> [flags] [-- args...]`: run `main` in the interpreter, one step at a time
+(DEBUGGING.md). It starts paused, reads commands from standard input and writes to standard
+error; `help` lists the commands. Stable, except for the wording of what it writes.
+
+- `--input=FILE`: the program's own standard input (empty unless given).
+- permissions and limits: as for `trine run`. Time spent paused doesn't count towards
+  `--max-time`.
+
 ### `trine repl`
 
 `trine repl`: definitions show their types, expressions their values. Stable.
@@ -92,6 +102,11 @@ checks bounds (EDITOR.md). The command is stable; the text of its output is inte
 ### `trine lsp`
 
 `trine lsp`: the language server, on standard input and output (EDITOR.md). Stable.
+
+### `trine dap`
+
+`trine dap`: the same debugger for editors, over the Debug Adapter Protocol on standard input and
+output. DEBUGGING.md has the settings `launch` takes. Stable.
 
 ## Meaning and history
 

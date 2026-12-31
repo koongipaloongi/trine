@@ -2302,8 +2302,12 @@ fn editor_session_on_a_5k_line_project_stays_fast() {
 }
 
 fn lsp_session() -> (std::process::Child, impl FnMut(&str), impl FnMut() -> String) {
+    protocol_session("lsp")
+}
+
+fn protocol_session(command: &str) -> (std::process::Child, impl FnMut(&str), impl FnMut() -> String) {
     use std::io::{BufRead, BufReader, Read, Write};
-    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("lsp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg(command).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
     let mut inp = p.stdin.take().unwrap();
     let mut out = BufReader::new(p.stdout.take().unwrap());
     let send = move |m: &str| {
@@ -4040,4 +4044,250 @@ fn the_editor_shows_every_mistake() {
     let _ = p.wait();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(m.contains("publishDiagnostics") && m.matches(r#""severity":1"#).count() == 2 && m.contains(r#""line":1"#) && m.contains(r#""line":5"#), "{}", m);
+}
+
+/// `trine debug` with a script of commands: standard output, then what the debugger said, as in
+/// tests/debug/NAME.out (TRINE_BLESS=1 writes them)
+#[test]
+fn debug_sessions() {
+    use std::io::Write;
+    let dir = root().join("tests/debug");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(true, |e| e != "in") {
+            continue;
+        }
+        n += 1;
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+        c.current_dir(&dir).args(["debug", &format!("{}.tr", name)]);
+        if dir.join(format!("{}.txt", name)).exists() {
+            c.arg(format!("--input={}.txt", name));
+        }
+        let mut p = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let _ = p.stdin.take().unwrap().write_all(&std::fs::read(&path).unwrap());
+        let o = p.wait_with_output().unwrap();
+        let got = format!("{}-- exit {}\n{}", String::from_utf8_lossy(&o.stdout), o.status.code().unwrap(), String::from_utf8_lossy(&o.stderr)).replace("\r\n", "\n");
+        let want = path.with_extension("out");
+        if std::env::var_os("TRINE_BLESS").is_some() {
+            std::fs::write(&want, &got).unwrap();
+        }
+        assert_eq!(got, std::fs::read_to_string(&want).unwrap_or_default().replace("\r\n", "\n"), "{}", name);
+        // apart from the debugger, it is `trine run --interp`
+        if name != "input" {
+            let file = dir.join(format!("{}.tr", name));
+            let (_, out, _) = trine(&["run", file.to_str().unwrap(), "--interp"]);
+            assert_eq!(out, String::from_utf8_lossy(&o.stdout), "{}", name);
+        }
+    }
+    assert!(n >= 8);
+}
+
+/// Time spent paused is free, and a running program is still stopped
+#[test]
+fn debug_limits_and_grants_are_those_of_run() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("trine-debug-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    std::fs::write(dir.join("t.tr"), "fn main():\n  print(1)\n  print(2)\n").unwrap();
+    std::fs::write(dir.join("loop.tr"), "fn main():\n  var n = 0\n  while true:\n    n = (n + 1) % 7\n").unwrap();
+    std::fs::write(dir.join("dir.tr"), "fn main(sys: Sys):\n  match dir(sys, \"in\"):\n    Ok(_) => print(\"opened\")\n    Err(e) => print(e)\n").unwrap();
+    let debug = |args: &[&str], wait: u64, commands: &str| {
+        let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).arg("debug").args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut i = p.stdin.take().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let _ = i.write_all(commands.as_bytes());
+        drop(i);
+        let o = p.wait_with_output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (code, out, err) = debug(&["t.tr", "--max-time=1"], 2500, "n\nc\n");
+    assert_eq!((code, out.as_str()), (Some(0), "1\n2\n"), "{}", err);
+    let t = std::time::Instant::now();
+    let (code, _, err) = debug(&["loop.tr", "--max-time=1"], 0, "c\nq\n");
+    assert!(code == Some(1) && err.contains("time limit reached") && t.elapsed().as_secs() < 20, "{:?} {}", code, err);
+    assert!(debug(&["dir.tr"], 0, "c\n").1.contains("no permission for 'in'"));
+    assert_eq!(debug(&["dir.tr", "--allow-read=in"], 0, "c\n").1, "opened\n");
+    for (args, want) in [(&["t.tr", "--vm"][..], "`trine debug` has no option `--vm`"), (&["t.tr", "--untrustd"], "no option `--untrustd`"), (&["t.tr", "--input=none.txt"], "can't read none.txt"), (&["t.tr", "--max-time=x"], "--max-time=x")] {
+        let (code, out, err) = debug(args, 0, "c\n");
+        assert!(code == Some(1) && out.is_empty() && err.contains(want), "{:?}: {}", args, err);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An editor's side of `trine dap`: requests by number, and every message as it came
+struct Dap {
+    p: std::process::Child,
+    send: Box<dyn FnMut(&str)>,
+    recv: Box<dyn FnMut() -> String>,
+    seq: usize,
+    log: Vec<String>,
+}
+
+impl Dap {
+    fn new() -> Dap {
+        let (p, send, recv) = protocol_session("dap");
+        let mut d = Dap { p, send: Box::new(send), recv: Box::new(recv), seq: 0, log: vec![] };
+        assert!(d.ask("initialize", "{}").contains("supportsConfigurationDoneRequest"));
+        d
+    }
+    fn post(&mut self, command: &str, args: &str) {
+        self.seq += 1;
+        (self.send)(&format!(r#"{{"seq":{},"type":"request","command":"{}","arguments":{}}}"#, self.seq, command, args));
+    }
+    fn until(&mut self, what: &str) -> String {
+        for _ in 0..200 {
+            let m = (self.recv)();
+            self.log.push(m.clone());
+            if m.contains(what) {
+                return m;
+            }
+        }
+        panic!("no {}: {:?}", what, self.log)
+    }
+    fn ask(&mut self, command: &str, args: &str) -> String {
+        self.post(command, args);
+        let n = self.seq;
+        self.until(&format!(r#""request_seq":{},"#, n))
+    }
+    /// launch `file`, with breakpoints on `lines`
+    fn launch(&mut self, file: &Path, more: &str, lines: &str) {
+        self.post("launch", &format!(r#"{{"program":"{}"{}}}"#, json_esc(file.to_str().unwrap()), more));
+        self.until(r#""event":"initialized""#);
+        self.breakpoints(file, lines);
+        assert!(self.ask("configurationDone", "{}").contains(r#""success":true"#));
+    }
+    fn breakpoints(&mut self, file: &Path, lines: &str) -> String {
+        self.ask("setBreakpoints", &format!(r#"{{"source":{{"path":"{}"}},"breakpoints":[{}]}}"#, json_esc(file.to_str().unwrap()), lines))
+    }
+    fn gone(&mut self) -> bool {
+        for _ in 0..80 {
+            if self.p.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        self.p.kill().ok();
+        false
+    }
+}
+
+fn dap_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("trine-dap-{}-{}", name, std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn dap_full_session() {
+    let mut d = Dap::new();
+    let file = root().join("tests/debug/commands.tr");
+    d.launch(&file, "", r#"{"line":5},{"line":12,"condition":"o.id == 2"},{"line":99}"#);
+    let set = d.log.iter().find(|m| m.contains(r#""command":"setBreakpoints""#)).unwrap().clone();
+    assert!(set.contains(r#"{"id":1,"verified":true,"line":5}"#) && set.contains(r#""verified":false,"message":"nothing runs"#), "{}", set);
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"breakpoint""#));
+    let st = d.ask("stackTrace", r#"{"threadId":1}"#);
+    assert!(st.contains(r#""id":1,"name":"tax","line":5"#) && st.contains(r#""id":2,"name":"main","line":12"#) && st.contains("commands.tr"), "{}", st);
+    assert!(d.ask("scopes", r#"{"frameId":1}"#).contains(r#""variablesReference":1"#));
+    let vars = d.ask("variables", r#"{"variablesReference":1}"#);
+    assert!(vars.contains(r#"{"name":"o","value":"Order(1, 50)","variablesReference":2}"#) && vars.contains(r#"{"name":"t","value":"5","variablesReference":0}"#), "{}", vars);
+    assert!(d.ask("variables", r#"{"variablesReference":2}"#).contains(r#"{"name":"total","value":"50","variablesReference":0}"#));
+    assert!(d.ask("evaluate", r#"{"expression":"sum + 1","frameId":2}"#).contains(r#""result":"1""#));
+    assert!(d.ask("evaluate", r#"{"expression":"tax(o)","frameId":1}"#).contains("doesn't call functions"));
+    // the next pause: the condition is true for the second order
+    d.breakpoints(&file, r#"{"line":12,"condition":"o.id == 2"}"#);
+    d.ask("continue", r#"{"threadId":1}"#);
+    d.until(r#""event":"stopped""#);
+    assert!(d.ask("evaluate", r#"{"expression":"o.id"}"#).contains(r#""result":"2""#));
+    assert!(d.ask("variables", r#"{"variablesReference":2}"#).contains("moved on"));
+    d.ask("stepIn", r#"{"threadId":1}"#);
+    d.until(r#""event":"stopped""#);
+    assert!(d.ask("stackTrace", "{}").contains(r#""name":"tax","line":4"#));
+    d.breakpoints(&file, "");
+    d.ask("stepOut", r#"{"threadId":1}"#);
+    d.until(r#""event":"stopped""#);
+    assert!(d.ask("stackTrace", "{}").contains(r#""name":"main","line":13"#));
+    d.ask("next", r#"{"threadId":1}"#);
+    assert!(d.until(r#""event":"exited""#).contains(r#""exitCode":0"#));
+    assert!(d.log.iter().any(|m| m.contains(r#""category":"stdout","output":"tax: 14\n""#)));
+    d.until(r#""event":"terminated""#);
+    assert!(d.gone());
+}
+
+const DAP_LOOP: &str = "fn main():\n  var n = 0\n  while true:\n    n = (n + 1) % 7\n    n = n + 0\n";
+
+#[test]
+fn dap_a_running_program_can_be_paused_changed_and_left() {
+    let file = dap_dir("loop").join("loop.tr");
+    std::fs::write(&file, DAP_LOOP).unwrap();
+    let mut d = Dap::new();
+    d.launch(&file, "", "");
+    d.ask("pause", r#"{"threadId":1}"#);
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"pause""#));
+    d.ask("continue", "{}");
+    assert!(d.ask("stackTrace", "{}").contains("the program is running"));
+    d.breakpoints(&file, r#"{"line":5}"#);
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"breakpoint""#));
+    d.breakpoints(&file, "");
+    d.ask("continue", "{}");
+    d.ask("disconnect", "{}");
+    assert!(d.gone());
+    // the editor is closed or crashes, while the program runs and while it is paused
+    for paused in [false, true] {
+        let mut d = Dap::new();
+        d.launch(&file, if paused { r#","stopOnEntry":true"# } else { "" }, "");
+        if paused {
+            assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"entry""#));
+        }
+        d.send = Box::new(|_| ());
+        assert!(d.gone(), "paused: {}", paused);
+    }
+}
+
+#[test]
+fn dap_refuses_bad_requests() {
+    let dir = dap_dir("bad");
+    let (ok, bad) = (dir.join("ok.tr"), dir.join("bad.tr"));
+    std::fs::write(&ok, "fn main():\n  print(\"Content-Length: 5\")\n  eprint(\"to the error stream\")\n  print(1 / 0)\n").unwrap();
+    std::fs::write(&bad, "fn main():\n  print(1 + \"a\")\n").unwrap();
+    let mut d = Dap::new();
+    assert!(d.ask("next", "{}").contains("send `launch` first"));
+    (d.send)("{nope");
+    d.until("a message that isn't a request was ignored");
+    for (args, want) in [
+        ("{}".to_string(), "needs `program`"),
+        (r#"{"program":"--untrusted"}"#.to_string(), "is not a file"),
+        (r#"{"program":"x.tr","grants":["--vm"]}"#.to_string(), "is not a permission or a limit"),
+        (r#"{"program":"x.tr","grants":["--"]}"#.to_string(), "is not a permission or a limit"),
+        (r#"{"program":"x.tr","args":"a"}"#.to_string(), "list of texts"),
+    ] {
+        let r = d.ask("launch", &args);
+        assert!(r.contains(r#""success":false"#) && r.contains(want), "{}", r);
+    }
+    // a program with a mistake: its error is the answer
+    let r = d.ask("launch", &format!(r#"{{"program":"{}"}}"#, json_esc(bad.to_str().unwrap())));
+    assert!(r.contains(r#""success":false"#) && r.contains("type error"), "{}", r);
+    d.until(r#""event":"terminated""#);
+    assert!(d.gone());
+    let mut d = Dap::new();
+    assert!(d.ask("launch", r#"{"program":"none.tr"}"#).contains("can't read none.tr"));
+    // what the program prints can't be mistaken for a message, and its failure pauses
+    let mut d = Dap::new();
+    d.launch(&ok, "", "");
+    assert!(d.until("Content-Length: 5").contains(r#""category":"stdout""#));
+    assert!(d.until("to the error stream").contains(r#""category":"stderr""#));
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"exception","#));
+    assert!(d.ask("dance", "{}").contains("trine dap has no `dance`"));
+    d.ask("continue", "{}");
+    assert!(d.until("division by zero").contains("runtime error"));
+    assert!(d.until(r#""event":"exited""#).contains(r#""exitCode":1"#));
+    d.until(r#""event":"terminated""#);
+    // a limit that ends the process from outside says so first
+    let file = dir.join("wait.tr");
+    std::fs::write(&file, DAP_LOOP).unwrap();
+    let mut d = Dap::new();
+    d.launch(&file, r#","grants":["--max-time=1"]"#, "");
+    d.until("time limit reached");
+    std::fs::remove_dir_all(&dir).ok();
 }

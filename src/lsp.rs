@@ -48,13 +48,13 @@ impl J {
     }
 }
 
-fn obj(kv: Vec<(&str, J)>) -> J {
+pub fn obj(kv: Vec<(&str, J)>) -> J {
     J::Obj(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
-fn num(n: usize) -> J {
+pub fn num(n: usize) -> J {
     J::Num(n as f64)
 }
-fn s(x: &str) -> J {
+pub fn s(x: &str) -> J {
     J::Str(x.to_string())
 }
 

@@ -1,0 +1,24 @@
+4
+-- exit 1
+the program is paused at its first line (`help` lists the commands)
+failure.tr:6 in main
+>    6 |   let xs = [3, 0]
+(debug) c
+the program failed: division by zero
+failure.tr:3 in share
+>    3 |   total / people
+(debug) vars
+people = 0
+total = 12
+(debug) p people
+0
+(debug) where
+> share at failure.tr:3
+  main at failure.tr:8
+(debug) c
+the program ended with an error:
+failure.tr:3:9: runtime error: division by zero
+   3 |   total / people
+               ^
+  in `share`
+  called from `main` at failure.tr:8:16

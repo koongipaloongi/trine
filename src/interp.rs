@@ -230,6 +230,7 @@ pub fn deadline(secs: f64, message: String) {
         }
         if DEADLINE.load(SeqCst) == mine {
             eprintln!("{}", message);
+            crate::dap::last_words(&message);
             crate::sysio::kill_children();
             std::process::exit(1);
         }
@@ -256,9 +257,23 @@ fn emit(line: &str) {
                 buf.push_str(line);
                 buf.push('\n');
             }
+            None if to_sink(false, line) => {}
             None => println!("{}", line),
         }
     });
+}
+
+thread_local! {
+    static SINK: RefCell<Option<Box<dyn FnMut(bool, &str)>>> = const { RefCell::new(None) };
+}
+
+/// Send what the program prints to `f` instead (is it standard error?, the text with its newline)
+pub fn output_to(f: Option<Box<dyn FnMut(bool, &str)>>) {
+    SINK.with(|s| *s.borrow_mut() = f);
+}
+
+fn to_sink(err: bool, line: &str) -> bool {
+    SINK.with(|s| s.borrow_mut().as_mut().map(|f| f(err, &format!("{}\n", line))).is_some())
 }
 
 /// Capture program output into a string instead of stdout (used by tests).
@@ -1387,7 +1402,9 @@ pub fn call_builtin(b: &'static str, args: &[Value], sp: Span) -> Result<Value, 
                 }
                 EMITTED_ERR.with(|e| e.set(e.get() + text.len() as u64 + 1));
                 std::io::stdout().flush().ok();
-                eprintln!("{}", text);
+                if !to_sink(true, &text) {
+                    eprintln!("{}", text);
+                }
                 Value::Unit
             }
             ("exit", [Value::Int(code)]) => {

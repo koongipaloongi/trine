@@ -1,0 +1,26 @@
+6
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+recursion.tr:8 in main
+>    8 |   print(fact(3))
+(debug) b 3
+breakpoint 1 at recursion.tr:3
+(debug) c
+breakpoint
+recursion.tr:3 in fact
+>    3 |     return 1
+(debug) where
+> fact at recursion.tr:3
+  fact at recursion.tr:4
+  fact at recursion.tr:4
+  main at recursion.tr:8
+(debug) vars
+n = 1
+(debug) out
+recursion.tr:5 in fact
+>    5 |   n * rest
+(debug) out
+recursion.tr:5 in fact
+>    5 |   n * rest
+(debug) n
+the program ended

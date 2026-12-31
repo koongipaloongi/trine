@@ -421,6 +421,13 @@ pub fn limited() -> bool {
     g.max_steps.is_some() || g.max_mem.is_some() || g.max_time.is_some() || g.max_output.is_some()
 }
 
+/// The program's standard input, when the real one is a debugger's (`trine debug --input=FILE`)
+static INPUT: std::sync::Mutex<Option<std::io::Cursor<Vec<u8>>>> = std::sync::Mutex::new(None);
+
+pub fn set_input(bytes: Vec<u8>) {
+    *INPUT.lock().unwrap() = Some(std::io::Cursor::new(bytes));
+}
+
 pub fn set_grants(g: Grants) {
     let _ = GRANTS.set(g);
 }
@@ -600,7 +607,11 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             effect();
             use std::io::BufRead;
             let mut raw = Vec::new();
-            match std::io::stdin().lock().read_until(b'\n', &mut raw) {
+            let read = match INPUT.lock().unwrap().as_mut() {
+                Some(i) => i.read_until(b'\n', &mut raw),
+                None => std::io::stdin().lock().read_until(b'\n', &mut raw),
+            };
+            match read {
                 Ok(0) | Err(_) => Value::Ctor("None".into(), Rc::new(vec![])),
                 Ok(_) if std::str::from_utf8(&raw).is_err() => Value::Ctor("None".into(), Rc::new(vec![])),
                 Ok(_) => {
@@ -618,7 +629,10 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
         ("read_all", [Value::Cap(c)]) if matches!(**c, Cap::Sys) => {
             effect();
             let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf);
+            let _ = match INPUT.lock().unwrap().as_mut() {
+                Some(i) => std::io::Read::read_to_end(i, &mut buf),
+                None => std::io::Read::read_to_end(&mut std::io::stdin(), &mut buf),
+            };
             s(&lossy(&buf))
         }
         ("dir", [Value::Cap(c), Value::Str(p)]) if matches!(**c, Cap::Sys) => {

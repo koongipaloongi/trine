@@ -1,0 +1,37 @@
+12
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+tasks.tr:6 in main
+>    6 |   let t = spawn(fn() => work(5))
+(debug) b 3
+breakpoint 1 at tasks.tr:3
+(debug) b 8
+breakpoint 2 at tasks.tr:8
+(debug) c
+breakpoint
+tasks.tr:3 in work
+>    3 |   double + 1
+(debug) where
+> work at tasks.tr:3
+  <lambda> at tasks.tr:6
+  main at tasks.tr:6
+(debug) vars
+double = 10
+n = 5
+(debug) c
+breakpoint
+tasks.tr:8 in main
+>    8 |   let add = fn(x) => x + done
+(debug) c
+breakpoint
+tasks.tr:8 in <lambda>
+>    8 |   let add = fn(x) => x + done
+(debug) where
+> <lambda> at tasks.tr:8
+  main at tasks.tr:9
+(debug) vars
+done = 11
+t = <task>
+x = 1
+(debug) c
+the program ended

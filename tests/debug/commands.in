@@ -1,0 +1,26 @@
+help
+nxt
+vars
+b
+b 10 if o.id == 2
+break 99
+break x
+break 4 if
+break 12 if sum >
+b
+list
+continue
+print o
+p o.total // 7
+p orders[1].total > 80
+p tax(o)
+p
+where
+step
+
+where
+out
+delete 7
+d 1
+next
+c

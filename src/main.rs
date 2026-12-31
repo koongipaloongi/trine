@@ -45,7 +45,9 @@ mod editions;
 mod migrate;
 mod consts;
 mod contracts;
+mod dap;
 mod debug;
+mod debug_cli;
 mod lexer;
 mod mono;
 mod parser;
@@ -64,6 +66,7 @@ programs:
   trine build <file.tr> [-o exe]   compile to a native executable
       --debug | --release | --pgo | --target T | --emit-c out.c
   trine test [files or dirs]       run the `test \"name\":` blocks  (--filter T, --interp, --native)
+  trine debug <file.tr> [-- args]  run it step by step: breakpoints, variables  (--input=FILE: its input)
   trine repl                       interactive: definitions show their types, expressions their values
 code:
   trine fmt <file.tr> [--check]    format the file and its project's modules
@@ -73,6 +76,7 @@ code:
   trine caps <file.tr>             what each function can reach in the outside world
   trine hints <file.tr>            where native code borrows, shares, may copy, checks bounds
   trine lsp                        the language server, on stdio
+  trine dap                        the debugger for editors, on stdio
 meaning and history:
   trine hash <file.tr>             the content hash of every definition
   trine store <file.tr>            record definitions in .trine/ and show what changed
@@ -191,9 +195,27 @@ fn unknown_option(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `trine debug`'s own option is `--input=FILE`. It has one engine, so it takes none of `run`'s.
+fn debug_options(args: &mut Vec<String>) -> Result<(), String> {
+    let mut input = Vec::new();
+    if let Some(i) = args.iter().position(|a| a.starts_with("--input=")) {
+        let a = args.remove(i);
+        let file = &a["--input=".len()..];
+        input = std::fs::read(file).map_err(|e| format!("can't read {}: {}", file, e))?;
+    }
+    if let Some(o) = args[1..].iter().find(|a| a.starts_with('-')) {
+        return Err(format!("`trine debug` has no option `{}` (the program's own options go after `--`)", o));
+    }
+    sysio::set_input(input);
+    Ok(())
+}
+
 fn real_main(args: Vec<String>) -> Result<(), String> {
     if args.first().map(|a| a.as_str()) == Some("fuzz") {
         return fuzz_main(&args[1..]);
+    }
+    if args.first().map(|a| a.as_str()) == Some("dap") {
+        return dap::serve(real_main);
     }
     // capability grants and program arguments (everything after `--`); see sysio.rs
     let (grants, mut args) = sysio::parse_cli(&args);
@@ -225,6 +247,9 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         let e = args.get(i + 1).cloned().ok_or("--edition needs an edition, like `--edition 1.0`")?;
         editions::set_override(&e)?;
         args.drain(i..i + 2);
+    }
+    if args.first().map(|a| a.as_str()) == Some("debug") {
+        debug_options(&mut args)?;
     }
     unknown_option(&args)?;
     match args.first().map(|a| a.as_str()) {
@@ -379,7 +404,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         every::render(&errors, path, &src)
     })?;
     let mut run_key = run_key;
-    if matches!(cmd, "check" | "run") {
+    if matches!(cmd, "check" | "run" | "debug") {
         for w in lint::does_nothing(&prog) {
             eprintln!("{}", w.render(path, &src));
             run_key = None; // (a cached program runs without being read, so it couldn't say this again)
@@ -609,6 +634,18 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 eprintln!("allocations  {}", s.allocations);
                 eprintln!("list updates {} in place, {} copied (copy-on-write)", s.in_place, s.copies);
             }
+        }
+        "debug" => {
+            prepare_run(path)?;
+            let editor = dap::front();
+            let terminal = editor.is_none();
+            let mut it = interp::Interp::new(prog);
+            it.debug(debug::Debug::new(&source, path, editor.unwrap_or_else(|| Box::new(debug_cli::Terminal::new()))));
+            let r = it.run_main();
+            if terminal && !matches!(&r, Err(e) if e.msg.starts_with(interp::EXIT)) {
+                eprintln!("{}", if r.is_ok() { "the program ended" } else { "the program ended with an error:" });
+            }
+            r.map_err(|e| e.render(path, &src))?;
         }
         "hash" => {
             let types: HashMap<String, String> = checked.fn_types.iter().cloned().collect();

@@ -23,6 +23,13 @@ pub const LINE_BASE: u32 = 1_000_000;
 /// Loaded modules: (path as written for messages, source). Module k (1-based) is entry k-1.
 static MODULES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+/// The program's own file, as written: the path in its messages
+static MAIN: Mutex<String> = Mutex::new(String::new());
+
+pub fn main_path() -> String {
+    MAIN.lock().unwrap().clone()
+}
+
 /// The file and source for a module line (`line >= LINE_BASE`), and the line within the file.
 pub fn locate(line: u32) -> Option<(String, String, u32)> {
     if line < LINE_BASE {
@@ -193,6 +200,7 @@ pub fn reset() {
 
 /// `load` with the main file's text given (an editor buffer); imports are read from disk.
 pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
+    *MAIN.lock().unwrap() = path.to_string();
     crate::stack::set_main(path, &src);
     crate::packages::set_root(Path::new(path));
     {

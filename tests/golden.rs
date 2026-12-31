@@ -4510,3 +4510,115 @@ fn update_warns_when_a_package_wants_more() {
     assert!(out.contains("WARNING this version can also reach: the network (`http_get` in lib.tr)") && out.contains("nothing new has run yet"), "{}", out);
     std::fs::remove_dir_all(&base).ok();
 }
+
+const ATTEMPTS: &str = r#"
+type P = P(name: Str, n: Int, xs: List[Int])
+
+fn deep(n: Int) -> Int: 1 + deep(n + 1)
+
+fn half(n: Int) -> Int:
+  requires n > 0
+  n / 2
+
+fn numbers(n: Int) yields Int:
+  for i in range(n):
+    yield 10 / (n - 1 - i)
+
+fn grow(n: Int) -> Str:
+  var s = "start"
+  var m = {}
+  var xs = []
+  for i in range(n):
+    s = s + f"-{i}"
+    m[s] = [i, i + 1]
+    xs = push(xs, s)
+    if i == n - 1: xs = push(xs, xs[i + 5])
+  s
+
+fn rebuild(p: P, n: Int) -> P:
+  let q = p.with(name: p.name + "!", n: n)
+  q.with(xs: [100 / x for x in q.xs])
+
+fn job(kind: Int, words: List[Str], p: P) -> Str:
+  let own = [f"{w}{kind}" for w in words]
+  if kind == 0: str(1 / (kind * len(own)))
+  elif kind == 1: str(half(0 - len(own)))
+  elif kind == 2: own[7]
+  elif kind == 3: grow(40)
+  elif kind == 4: str(rebuild(p, kind))
+  elif kind == 5: str([x for x in numbers(5)])
+  elif kind == 6:
+    let t = spawn(fn() => str(1 / (len(own) - 3)))
+    wait(t) + own[0]
+  elif kind == 7: str(par_map(fn(x) => 10 / (x - 2), range(5)))
+  elif kind == 8: str({w: 1 / (len(w) - 4) for w in own})
+  elif kind == 9: str(sort_by(own, fn(w) => 1 / (len(w) - 5)))
+  elif kind == 10:
+    match attempt_from(fn() => own[9]):
+      Ok(s) => s
+      Err(e) => own[8] + e
+  else: "fine " + own[0]
+
+fn main(sys: Sys):
+  let n = parse_int(args(sys)[0]) ?? 1
+  let words = ["one", "three", str(n)]
+  let p = P("ada" + str(n), 1, [1, 0, 2])
+  var ok = 0
+  var bad = {}
+  for i in range(n):
+    match attempt_from(fn() => job(i % 12, words, p)):
+      Ok(s) => ok += len(s)
+      Err(e) => bad[e] = (get(bad, e) ?? 0) + 1
+  print(ok, words, p)
+  for e in keys(bad): print(get(bad, e) ?? 0, e)
+  match attempt_from(fn() => deep(0)):
+    Ok(_) => print("no")
+    Err(e) => print(e)
+"#;
+
+/// A failure inside `attempt_from` (what keeps a server going) is an Err with the same text on every
+/// engine, and leaves nothing behind however often it happens
+#[test]
+fn an_attempt_survives_and_leaves_nothing_behind() {
+    let dir = std::env::temp_dir().join(format!("trine-attempt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.tr");
+    std::fs::write(&file, ATTEMPTS).unwrap();
+    let f = file.to_str().unwrap();
+    let (ok, interp, err) = trine(&["run", f, "--interp", "--", "24"]);
+    assert!(ok && err.is_empty(), "{}", err);
+    for want in ["a.tr:31:23: runtime error: division by zero", "stack overflow", "the caller of `half` broke its contract: requires n > 0"] {
+        assert!(interp.contains(want), "{}: {}", want, interp);
+    }
+    assert_eq!(interp.lines().count(), 12, "{}", interp);
+    assert_eq!(trine(&["run", f, "--vm", "--", "24"]).1, interp);
+    // limits and exit still end the program
+    let g = dir.join("b.tr");
+    std::fs::write(&g, "fn main():\n  print(attempt_from(fn() => exit(3)))\n").unwrap();
+    let h = dir.join("c.tr");
+    std::fs::write(&h, "fn spin(n: Int) -> Int:\n  var i = n\n  while i > 0: i += 1\n  i\n\nfn main():\n  print(attempt_from(fn() => spin(1)))\n").unwrap();
+    let mut engines = vec!["--interp", "--vm"];
+    if has_cc() {
+        engines.push("--native");
+        let exe = dir.join(if cfg!(windows) { "a.exe" } else { "a" });
+        let live = |n: &str| {
+            let o = Command::new(&exe).args(["--", n]).env("TRINE_LEAKCHECK", "1").output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            (String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&o.stderr).into_owned())
+        };
+        for debug in [&["--debug"][..], &[]] {
+            let r = trine(&[&["build", f, "-o", exe.to_str().unwrap()], debug].concat());
+            assert!(r.0, "{}", r.2);
+            assert_eq!(live("24").0, interp);
+            let (few, many) = (live("24").1, live("60000").1);
+            assert!(few.contains("live objects") && few == many, "{} {}", few, many);
+        }
+    }
+    for e in engines {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", g.to_str().unwrap(), e]).output().unwrap();
+        assert_eq!(o.status.code(), Some(3), "{}", e);
+        let (ok, out, err) = trine(&["run", h.to_str().unwrap(), e, "--max-steps=5000"]);
+        assert!(!ok && out.is_empty() && err.contains("step limit reached"), "{}: {}{}", e, out, err);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

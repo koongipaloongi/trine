@@ -395,7 +395,7 @@ impl<'a> Vm<'a> {
                 Ok(r)
             }
             Value::Builtin(b) => {
-                let r = if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" || b == "sort_by" { self.higher(b, &args, sp)? } else { call_builtin(b, &args, sp)? };
+                let r = if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" || b == "sort_by" || b == "attempt_from" { self.higher(b, &args, sp)? } else { call_builtin(b, &args, sp)? };
                 args.iter().for_each(count_drop);
                 Ok(r)
             }
@@ -440,6 +440,21 @@ impl<'a> Vm<'a> {
                 }
                 bump(|s| s.allocations += 1);
                 Ok(Value::List(Rc::new(rows)))
+            }
+            ("attempt_from", [f]) => {
+                let (depth, outer, aliases) = (self.depth, OUTER.with(|o| o.borrow().len()), ALIASES.with(|a| a.borrow().clone()));
+                match self.call_value(f.clone(), vec![], sp) {
+                    Ok(v) => Ok(crate::interp::result(Ok(v))),
+                    Err(e) => match crate::interp::failure(&e) {
+                        Some(text) => {
+                            self.depth = depth;
+                            OUTER.with(|o| o.borrow_mut().truncate(outer));
+                            ALIASES.with(|a| *a.borrow_mut() = aliases);
+                            Ok(crate::interp::result(Err(text)))
+                        }
+                        None => Err(e),
+                    },
+                }
             }
             ("spawn", [f]) => {
                 let v = self.call_value(f.clone(), vec![], sp)?;
@@ -622,7 +637,7 @@ impl<'a> Vm<'a> {
                     for a in args {
                         av.push(self.read(frame, a, fi)?);
                     }
-                    let v = if *name == "grid" || *name == "sum" || *name == "par_map" || *name == "spawn" || *name == "sort_by" {
+                    let v = if *name == "grid" || *name == "sum" || *name == "par_map" || *name == "spawn" || *name == "sort_by" || *name == "attempt_from" {
                         self.higher(name, &av, *sp)?
                     } else if matches!(*name, "pop" | "truncate" | "swap") && args[0].mode != Mode::Bor {
                         // the list is handed over: changed in place when nobody else has it (#14, #19)

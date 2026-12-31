@@ -375,6 +375,28 @@ impl From<Error> for Ctrl {
 
 type R<T> = Result<T, Ctrl>;
 
+/// `path:line:col: runtime error: message` of a failure that `attempt_from` stops. None for what ends
+/// the program all the same: `exit`, a limit, the switch to native code.
+pub fn failure(e: &Error) -> Option<String> {
+    let limit = ["step limit", "time limit", "memory limit", "output limit"].iter().any(|l| e.msg.strip_prefix(l).map_or(false, |r| r.starts_with(" reached (--max-")));
+    if e.kind != "runtime error" || limit || e.msg.starts_with('\0') {
+        return None;
+    }
+    let (path, line) = match crate::modules::locate(e.span.line) {
+        Some((path, _, line)) => (path, line),
+        None => (crate::modules::main_path(), e.span.line),
+    };
+    Some(format!("{}:{}:{}: runtime error: {}", path, line, e.span.col, e.msg))
+}
+
+/// `Ok(v)` or `Err(text)`
+pub fn result(r: Result<Value, String>) -> Value {
+    match r {
+        Ok(v) => Value::Ctor("Ok".into(), Rc::new(vec![v])),
+        Err(m) => Value::Ctor("Err".into(), Rc::new(vec![Value::Str(m.as_str().into())])),
+    }
+}
+
 fn rt(span: Span, msg: impl Into<String>) -> Ctrl {
     Ctrl::Err(Error::new(span, msg).kind("runtime error"))
 }
@@ -583,7 +605,7 @@ impl Interp {
                 bump(|s| s.allocations += 1);
                 Ok(Value::Ctor(n, Rc::new(args)))
             }
-            Value::Builtin(b) if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" || b == "sort_by" => self.higher(b, args, span),
+            Value::Builtin(b) if b == "grid" || b == "sum" || b == "par_map" || b == "spawn" || b == "sort_by" || b == "attempt_from" => self.higher(b, args, span),
             Value::Builtin(b) => self.builtin(b, args, span),
             Value::Closure(c) => {
                 tick(span)?;
@@ -1115,6 +1137,25 @@ impl Interp {
                 Ok(Value::List(Rc::new(rows)))
             }
             // a task (28b): the reference semantics runs it right here, at the spawn
+            // a failure in `f` is an Err (what keeps a server going, std/web.tr)
+            ("attempt_from", [f]) => {
+                let f = f.clone();
+                let (depth, scopes, handlers) = (self.depth, self.scopes.len(), self.handlers.len());
+                match self.apply(f, vec![], sp) {
+                    Ok(v) => Ok(result(Ok(v))),
+                    Err(Ctrl::Err(e)) => match failure(&e) {
+                        Some(text) => {
+                            self.depth = depth;
+                            self.scopes.truncate(scopes);
+                            self.handlers.truncate(handlers);
+                            self.escaping = None;
+                            Ok(result(Err(text)))
+                        }
+                        None => Err(Ctrl::Err(e)),
+                    },
+                    Err(c) => Err(c),
+                }
+            }
             ("spawn", [f]) => {
                 let v = self.apply(f.clone(), vec![], sp)?;
                 Ok(Value::Ctor(Rc::from("#Task"), Rc::new(vec![v])))
@@ -1758,6 +1799,7 @@ fn builtin_name(n: &str) -> &'static str {
         "net" => "net",
         "fake_sys_from" => "fake_sys_from",
         "fake_dir_from" => "fake_dir_from",
+        "attempt_from" => "attempt_from",
         "py_start" => "py_start",
         "pop" => "pop",
         "truncate" => "truncate",

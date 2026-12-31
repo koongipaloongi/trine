@@ -13,10 +13,23 @@
 /* T_IMM: a one-field constructor whose field is a scalar (`Some(3)`, `Ok(2.5)`), held in the value
    itself instead of a heap cell: aux = constructor id | field tag << 24, u = the field (42a) */
 enum { T_UNIT, T_INT, T_FLOAT, T_BOOL, T_OBJ, T_FN, T_BUILTIN, T_CTORFN, T_IMM };
-enum { K_STR, K_LIST, K_CTOR, K_CLOSURE, K_MAP, K_SET, K_CAP, K_TASK };
+enum { K_STR, K_LIST, K_CTOR, K_CLOSURE, K_MAP, K_SET, K_CAP, K_TASK, K_MARK };
 
 /* `cls`: the small-object pool class it came from (16-byte steps), 0 = malloc */
+/* TRINE_SERVE: every live value is on a list (see "a failure that doesn't end the program") */
+#ifdef TRINE_SERVE
+typedef struct Obj { int64_t rc; int32_t kind; int32_t cls; struct Obj *prev, *next; } Obj;
+static Obj *rt_all;
+static inline void rt_link(Obj *o) { o->prev = NULL; o->next = rt_all; if (rt_all) rt_all->prev = o; rt_all = o; }
+static inline void rt_unlink(Obj *o) { if (o->prev) o->prev->next = o->next; else rt_all = o->next; if (o->next) o->next->prev = o->prev; }
+/* o was moved by realloc: its neighbours still point at the old place */
+static inline void rt_moved(Obj *o) { if (o->prev) o->prev->next = o; else rt_all = o; if (o->next) o->next->prev = o; }
+#else
 typedef struct Obj { int64_t rc; int32_t kind; int32_t cls; } Obj;
+#define rt_link(o) ((void)0)
+#define rt_unlink(o) ((void)0)
+#define rt_moved(o) ((void)0)
+#endif
 typedef struct V { int32_t tag; int32_t aux; union { int64_t i; double f; Obj *o; } u; } V;
 
 typedef struct { Obj h; int64_t len; int64_t nchars; int32_t ascii; char data[]; } Str;
@@ -125,6 +138,9 @@ static inline V mk_imm(int ctor, V x) { V r = {T_IMM, ctor | (x.tag << 24), {.i 
 static __thread jmp_buf *rt_worker_jb;
 /* scoped tasks (28b): on a task's thread, an error is recorded and unwinds the task */
 static __thread jmp_buf *rt_task_jb;
+/* inside `attempt_from`: an error is kept as text and unwinds to it. A limit clears it first, so it ends the program */
+static jmp_buf *rt_attempt_jb;
+static char *rt_attempt_err;
 static void rt_task_error(const char *text);
 static int rt_tasks_pending(void);
 static void rt_main_error(const char *text);
@@ -188,6 +204,11 @@ static void rt_error(int line, int col, const char *msg) {
     col &= 0xffff;
     char w[600], st[4096];
     rt_where(w, sizeof w, line);
+    if (rt_attempt_jb) {
+        size_t n = strlen(w) + strlen(msg) + 64;
+        rt_attempt_err = malloc(n);
+        if (rt_attempt_err) { snprintf(rt_attempt_err, n, "%s:%d: runtime error: %s", w, col, msg); longjmp(*rt_attempt_jb, 1); }
+    }
     rt_stack_text(st, sizeof st, depth, line, col);
     if (rt_task_jb || rt_tasks_pending()) {
         char t[5120];
@@ -233,6 +254,7 @@ static int64_t rt_max_depth = 20000;
 static double rt_max_time = -1;
 static void rt_error(int line, int col, const char *msg);
 static void rt_oom(void) {
+    rt_attempt_jb = NULL;
     if (rt_max_mem >= 0) {
         char m[96]; snprintf(m, sizeof m, "memory limit reached (--max-mem=%lld)", (long long)rt_max_mem);
         rt_error(0, 0, m);
@@ -242,6 +264,7 @@ static void rt_oom(void) {
 /* a call's depth or step budget ran out (the check is one predictable branch per call) */
 static void rt_call_limit(int64_t dp, int line, int col);
 static void rt_steps_out(int line, int col) {
+    rt_attempt_jb = NULL;
     rt_errorf(line, col, "step limit reached (--max-steps=%lld)", (long long)rt_max_steps);
 }
 #define STEP_LOOP(l, c) do { if (__builtin_expect(--rt_steps < 0, 0)) rt_steps_out(l, c); } while (0)
@@ -259,6 +282,7 @@ static void *rt_alloc(size_t n) {
         if (p) pool_free[c] = *(void **)p;
         else if (!(p = malloc(c << 4))) rt_oom();
         ((Obj *)p)->cls = (int32_t)c;
+        rt_link((Obj *)p);
         trine_live++;
         return p;
     }
@@ -266,6 +290,7 @@ static void *rt_alloc(size_t n) {
     p = malloc(n);
     if (!p) rt_oom();
     ((Obj *)p)->cls = 0;
+    rt_link((Obj *)p);
     trine_live++;
     return p;
 }
@@ -301,6 +326,7 @@ static inline void buf_free(void *p, int32_t cls) {
 }
 /* release an object's own cell (not its children) */
 static inline void rt_free(Obj *o) {
+    rt_unlink(o);
 #ifndef TRINE_NO_POOL
     int32_t c = o->cls;
     if (c > 0 && c <= POOL_MAX / 16) {
@@ -603,7 +629,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from", "attempt_from"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -1008,14 +1034,13 @@ static V rt_add_own(V a, V b, int line, int col) {
             Str *m = malloc(need * 2);
             if (!m) rt_oom();
             memcpy(m, x, sizeof(Str) + x->len + 1);
-            m->h.cls = 0;
             rt_free(&x->h);
+            m->h.cls = 0;
+            rt_link(&m->h);
             x = m;
             goto append;
         }
-        if (rt_usable_size(x) < need) x = realloc(x, need * 2);
-        if (!x) rt_oom();
-        if (!x) rt_oom();
+        if (rt_usable_size(x) < need) { x = realloc(x, need * 2); if (!x) rt_oom(); rt_moved(&x->h); }
     append:
         memcpy(x->data + x->len, y->data, y->len);
         x->len += y->len; x->data[x->len] = 0;
@@ -1082,7 +1107,7 @@ static void rt_out(const char *p, int64_t n) {
 static V rt_print(V v) {
     Buf b = {0}; fmt_display(&b, v); buf_s(&b, "\n");
     if (rt_max_output >= 0) {
-        if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
+        if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_attempt_jb = NULL; rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
         rt_emitted += b.n;
     }
     rt_out(b.p, b.n); free(b.p);
@@ -1164,7 +1189,7 @@ static uint64_t rt_hash(V v) {
 static Map *map_new(int kind) {
     Map *m = calloc(1, sizeof(Map));
     if (!m) { fprintf(stderr, "out of memory\n"); exit(1); }
-    m->h.rc = 1; m->h.kind = kind; trine_live++;
+    m->h.rc = 1; m->h.kind = kind; trine_live++; rt_link(&m->h);
     return m;
 }
 static void map_free_parts(Map *m) {
@@ -2386,7 +2411,7 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
     case 97: if (n == 1) {                                                                         /* eprint */
                 Buf b = {0}; fmt_display(&b, a[0]); buf_s(&b, "\n");
                 if (rt_max_output >= 0) {
-                    if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
+                    if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_attempt_jb = NULL; rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
                     rt_emitted += b.n;
                 }
                 fflush(stdout); fwrite(b.p, 1, b.n, stderr); fflush(stderr); free(b.p);
@@ -2947,6 +2972,9 @@ static void *par_worker(void *p) {
 }
 #define PAR_MIN_CHUNK 1024
 static int par_threads(int64_t n) {
+#ifdef TRINE_SERVE
+    (void)n; return 1; /* (one thread: a failed request frees what it made, all on one list) */
+#endif
     static int ncpu = 0;
     if (!ncpu) { int c = rt_ncpu(); ncpu = c < 1 ? 1 : c > 64 ? 64 : c; }
     const char *e = getenv("TRINE_THREADS");
@@ -3102,7 +3130,7 @@ static void *rt_task_main(void *arg) {
 }
 
 static int rt_tasks_parallel(void) {
-#if defined(TRINE_COUNT_STEPS) || defined(TRINE_NO_THREADS)
+#if defined(TRINE_COUNT_STEPS) || defined(TRINE_NO_THREADS) || defined(TRINE_SERVE)
     return 0; /* run each task at its spawn: the meaning, exactly */
 #else
     return rt_max_output < 0 && rt_task_threads != 1;
@@ -3140,6 +3168,7 @@ static void rt_task_start(Task *t) {
         my_seg = mine;
         if (t->failed) rt_fail_all();
 }
+static V rt_attempt(int64_t dp, V f, int line, int col);
 static V rt_spawn(int64_t dp, V f, int line, int col) {
     Task *t = rt_task_new(dp);
     if (rt_tasks_parallel()) {
@@ -3276,6 +3305,7 @@ static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
         else if (f.aux == 54 && n == 2) r = rt_par_map(dp, args[0], args[1], line, col);
         else if (f.aux == 66 && n == 2) r = rt_sort_by(dp, args[0], args[1], line, col);
         else if (f.aux == 57 && n == 1) r = rt_spawn(dp, args[0], line, col);
+        else if (f.aux == 112 && n == 1) r = rt_attempt(dp, args[0], line, col);
         else if (f.aux == 58 && n == 1) r = rt_wait(args[0], line, col);
         else r = rt_builtin(f.aux, args, n, line, col);
         for (int i = 0; i < n; i++) drop(args[i]);
@@ -3295,6 +3325,51 @@ static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
     }
     rt_error(line, col, "this value is not a function");
     return r;
+}
+/* ---- a failure that doesn't end the program ----
+   `attempt_from(f)` runs f and gives `Err(text)` if it fails: the library's server uses it, so that
+   one bad request doesn't stop the others. An error jumps out of f's C frames, so the values they
+   held would never be dropped. Everything made since the attempt began is therefore freed here,
+   each value's own memory only: references aren't followed, so it doesn't matter if a value was
+   half built. Nothing older can point at any of it (f can't change what it was given), and what is
+   older only ends up with counts that are too high, which keeps it alive. */
+static V rt_attempt(int64_t dp, V f, int line, int col) {
+#if !defined(TRINE_SERVE)
+    (void)dp; (void)f;
+    rt_error(line, col, "bad arguments to attempt_from");
+    return UNIT;
+#else
+    Obj *mark = malloc(sizeof(Obj)); /* (not in this frame: an outer attempt may find it after a jump) */
+    if (!mark) rt_oom();
+    mark->rc = -1; mark->kind = K_MARK; mark->cls = 0;
+    rt_link(mark);
+    jmp_buf jb, *outer = rt_attempt_jb;
+    V r;
+    if (!setjmp(jb)) {
+        rt_attempt_jb = &jb;
+        r = rt_call_value(dp, f, NULL, 0, line, col);
+        rt_attempt_jb = outer;
+        rt_unlink(mark); free(mark);
+        return cap_ok(r);
+    }
+    rt_attempt_jb = outer;
+    while (rt_all != mark) {
+        Obj *o = rt_all;
+        switch (o->kind) {
+        case K_MARK: rt_unlink(o); free(o); continue;
+        case K_LIST: buf_free(((List *)o)->d, ((List *)o)->dcls); break;
+        case K_MAP: case K_SET: { Map *m = (Map *)o; free(m->k); free(m->v); free(m->hs); free(m->alive); free(m->ix); break; }
+        case K_CAP: { Cap *c = (Cap *)o; if (c->py) py_close(c); cap_close_io(c); free(c->root); free(c->shown); break; }
+        default: break;
+        }
+        trine_live--;
+        rt_free(o);
+    }
+    rt_unlink(mark); free(mark);
+    r = cap_wrap(trine_ctor_err, str_v(rt_attempt_err, (int64_t)strlen(rt_attempt_err)));
+    free(rt_attempt_err); rt_attempt_err = NULL;
+    return r;
+#endif
 }
 static void rt_call_limit(int64_t dp, int line, int col) {
     if (dp >= TRINE_MAX_DEPTH) rt_error(line, col, STACK_MSG);

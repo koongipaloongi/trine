@@ -429,6 +429,11 @@ impl Debug {
         Ok(())
     }
 
+    /// The program goes on after a failure (a web app does), so the next one is worth a pause too
+    pub fn survived(&mut self) {
+        self.failed = false;
+    }
+
     /// The program failed: pause once, where it happened, with every call still there
     pub fn failed(&mut self, e: &Error, scopes: &Scopes) -> Result<(), Error> {
         if self.failed || e.msg.starts_with(crate::interp::EXIT) || e.msg == crate::interp::TIER_UP {
@@ -440,7 +445,7 @@ impl Debug {
                 f.at = e.span;
             }
         }
-        // (however the front end goes on, the program ends with its own error)
+        // (however the front end goes on, the program ends with its own error, unless it survives it)
         let _ = self.pause(Why::Failed(e.msg.clone()), scopes);
         Ok(())
     }

@@ -34,6 +34,14 @@ test "links can't run scripts":
   for good in ["/a:b", "https://trine-lang.org/x", "mailto:a@b.c", "?a:b", "#a:b", "page", ""]:
     assert_eq(html(tag("a", {"href": good}, [])), f"<a href=\"{good}\"></a>")
 
+test "a very long link is no trouble":
+  let long = join(["é" for _ in range(100000)], "")
+  assert_eq(len(html(tag("a", {"href": long}, []))), 100015)
+
+test "control characters aren't part of an address":
+  for bad in ["/%00", "/%0a", "/%1b[31m", "/%7f", "/%c2%9b31m"]:
+    assert_eq(fake_request("GET", bad).path, bad)
+
 test "forms":
   let r = fake_form("/x", {}).with(body: "a=1&a=2&b=&c&d=x+y%2B&=z&&e=1=2")
   assert_eq(form(r, "a"), Some("1"))

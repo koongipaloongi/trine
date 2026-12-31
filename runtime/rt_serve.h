@@ -38,7 +38,10 @@ typedef struct { rt_sock_t s; int port, n; int64_t ids, away; SvConn c[SV_CONNS]
 static volatile LONG sv_stop;
 static BOOL WINAPI sv_interrupt(DWORD k) { (void)k; return !InterlockedExchange(&sv_stop, 1); }
 static int64_t sv_now(void) { return (int64_t)GetTickCount64(); }
-static int sv_nonblock(rt_sock_t s) { u_long on = 1; return ioctlsocket(s, FIONBIO, &on) == 0; }
+static int sv_nonblock(rt_sock_t s) {
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0); /* (a program the app runs would hold the port) */
+    u_long on = 1; return ioctlsocket(s, FIONBIO, &on) == 0;
+}
 #else
 static volatile sig_atomic_t sv_stop;
 static void sv_interrupt(int k) { (void)k; if (sv_stop) _exit(130); sv_stop = 1; }

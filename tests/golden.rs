@@ -5038,3 +5038,36 @@ fn listening_needs_permission() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A program that the app starts doesn't get the server's port or its visitors' connections
+#[cfg(windows)]
+#[test]
+fn a_started_program_does_not_hold_the_port() {
+    use std::io::{BufRead, Write};
+    let dir = std::env::temp_dir().join(format!("trine-hold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    std::fs::write(&f, "fn page(sys: Sys, req: Request) -> Result[Response, Str]:\n  let r = run(sys, [\"ping\", \"-n\", \"8\", \"127.0.0.1\"])?\n  Ok(text_response(r[1]))\n\nfn go(sys: Sys) -> Result[Unit, Str]: serve(listen(sys, 0)?, fn(req) => page(sys, req))\n\nfn main(sys): print(go(sys))\n").unwrap();
+    let mut servers = vec![Command::new(env!("CARGO_BIN_EXE_trine"))];
+    servers[0].args(["run", f.to_str().unwrap(), "--vm"]);
+    if has_cc() {
+        let exe = dir.join("a.exe");
+        let r = trine(&["build", f.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+        assert!(r.0, "{}", r.2);
+        servers.push(Command::new(exe));
+    }
+    for mut c in servers {
+        let mut p = c.args(["--allow-listen=0", "--allow-run=ping"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut first = String::new();
+        std::io::BufReader::new(p.stderr.take().unwrap()).read_line(&mut first).unwrap();
+        let port: u16 = first.split("127.0.0.1:").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        p.kill().unwrap();
+        p.wait().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_secs(1)).is_err(), "{:?}: something still listens", c);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

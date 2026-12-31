@@ -54,8 +54,14 @@ fn web_answer(l: Listener, id: Int, head: Str, body: Str, handler: (Request) -> 
 
 # the visitor learns only that it failed; why is for the error output
 fn web_failed(req: Request, why: Str) -> Response:
-  eprint(f"{req.method} {req.path}: {why}")
+  eprint(web_line(f"{req.method} {req.path}: {why}"))
   web_text(500, "Something went wrong.")
+
+# on one line and without control characters, which a visitor could use to fake a line of the log
+fn web_line(s: Str) -> Str:
+  join([if web_control(c): " " else: c for c in chars(s)], "")
+
+fn web_control(c: Str) -> Bool: ord(c) < 32 or (ord(c) > 126 and ord(c) < 160)
 
 fn web_send(l: Listener, id: Int, only_head: Bool, r: Response):
   match r.file:
@@ -172,10 +178,11 @@ fn tag(name: Str, attributes: Map[Str, Str], inside: List[Html]) -> Html:
 
 # an address that runs a script (`javascript:...`, however it is spelt) becomes `#`
 fn web_link(s: Str) -> Str:
-  let l = lower(join([c for c in chars(s) if ord(c) > 32 and ord(c) != 127], ""))
-  for i in range(len(l)):
-    if l[i] in ["/", "?", "#"]: return s
-    if l[i] == ":": return if l[0:i] in ["http", "https", "mailto", "tel"]: s else: "#"
+  var before = []
+  for c in chars(s): # (not `s[i]`, which counts from the start each time: a visitor's text may be long)
+    if c in ["/", "?", "#"]: return s
+    if c == ":": return if lower(join(before, "")) in ["http", "https", "mailto", "tel"]: s else: "#"
+    if ord(c) > 32 and ord(c) != 127: before = push(before, c)
   s
 
 fn html_page(title: Str, body: List[Html]) -> Response:
@@ -272,7 +279,7 @@ fn web_target(target: Str) -> Option[(Str, Map[Str, Str])]:
   let end = find(target, "?") ?? len(target)
   let path = web_decode(target[0:end], false)?
   for c in chars(path):
-    if ord(c) < 32 or ord(c) == 127: return None
+    if web_control(c): return None
   var query = {}
   if end < len(target):
     for (k, v) in web_fields(target[end + 1:])?:

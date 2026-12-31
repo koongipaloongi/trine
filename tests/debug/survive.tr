@@ -1,0 +1,15 @@
+# a failure that the program survives, as a web app does: the debugger pauses at each one
+fn bad(n: Int) -> Int:
+  let zero = 0
+  n / zero
+
+fn go(n: Int):
+  match attempt_from(fn() => bad(n)):
+    Ok(v) => print(v)
+    Err(why) => print("survived", n)
+
+fn main():
+  let kept = 7
+  go(1)
+  go(2)
+  print("end", kept)

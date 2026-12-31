@@ -1150,6 +1150,9 @@ impl Interp {
                             self.scopes.truncate(scopes);
                             self.handlers.truncate(handlers);
                             self.escaping = None;
+                            if let Some(d) = &mut self.debug {
+                                d.survived();
+                            }
                             Ok(result(Err(text)))
                         }
                         None => Err(Ctrl::Err(e)),

@@ -30,8 +30,12 @@ fn same(a: Span, b: Span) -> bool {
     a.line == b.line && a.col == b.col
 }
 
-/// Every type error of `prog`, by position, given the first. `again` checks a changed program.
-pub fn type_errors(prog: &Program, first: Error, limit: Duration, again: &dyn Fn(&Program) -> Option<Error>) -> Vec<Error> {
+/// Every type error of `prog`, by position, given the first. `again` checks a changed program;
+/// it isn't started when one as long as the `last` check would end after `limit`.
+pub fn type_errors(prog: &Program, first: Error, limit: Duration, mut last: Duration, again: &dyn Fn(&Program) -> Option<Error>) -> Vec<Error> {
+    if last > limit {
+        return vec![first];
+    }
     let start = Instant::now();
     let mut p = prog.clone();
     let mut found: Vec<Error> = Vec::new();
@@ -51,10 +55,12 @@ pub fn type_errors(prog: &Program, first: Error, limit: Duration, again: &dyn Fn
         if !again_unknown && !seen && (found.is_empty() || !undecided(&e)) {
             found.push(e.clone());
         }
-        if found.len() >= MOST || start.elapsed() > limit || !take_out(&mut p, at, e.span, &mut hollow) {
+        if found.len() >= MOST || start.elapsed() + last > limit || !take_out(&mut p, at, e.span, &mut hollow) {
             break;
         }
+        let t = Instant::now();
         next = again(&p);
+        last = t.elapsed();
     }
     // the main file first, then the modules, each from the top
     found.sort_by_key(|e| (e.span.line, e.span.col));
@@ -319,5 +325,30 @@ pub fn report(prog: &Program, first: Error, path: &str, src: &str) -> String {
 }
 
 pub fn all(prog: &Program, first: Error) -> Vec<Error> {
-    type_errors(prog, first, Duration::from_secs(2), &|p| crate::types::check_holes(p, None))
+    type_errors(prog, first, Duration::from_secs(2), Duration::ZERO, &|p| crate::types::check_holes(p, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checks_made(limit: Duration, last: Duration) -> usize {
+        let src = "fn main():\n  print(a)\n  print(b)\n";
+        let prog = crate::parser::parse(crate::lexer::lex(src).unwrap(), src).unwrap();
+        let made = std::cell::Cell::new(0);
+        let first = Error::new(Span { line: 2, col: 9 }, "unknown name `a`");
+        type_errors(&prog, first, limit, last, &|_| {
+            made.set(made.get() + 1);
+            None
+        });
+        made.get()
+    }
+
+    /// The editor's time per keystroke: a further check starts only if one as long as the last fits.
+    #[test]
+    fn a_check_that_would_not_fit_is_not_started() {
+        let ms = Duration::from_millis;
+        assert_eq!(checks_made(ms(30), ms(40)), 0);
+        assert_eq!(checks_made(ms(10_000), ms(1)), 1);
+    }
 }

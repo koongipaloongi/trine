@@ -19,7 +19,7 @@ contribute in CONTRIBUTING.md.
     reviewed it. A second look by its authors before 1.2.1 found that a C library a program
     names was loaded without `--allow-c` (docs/SECURITY.md, "A second look").
 - Tests: 106 integration (105 on Linux and macOS) (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
-  escapes, tutorial) + 3 unit; conformance 136 programs on 6 tiers (7 with WASI); fuzzing
+  escapes, tutorial) + 4 unit; conformance 136 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
   run 2026-11-30 on a 2-core Xeon: native Trine ≈ 1.04× C, 0.97× Rust, CPython 22× slower.

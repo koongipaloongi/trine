@@ -7,6 +7,8 @@
   Errors inside an imported file are shown on line 1, naming the file and position.
 - **Hover**: the inferred type of the variable under the cursor (the nearest `let`/`var`/`for`
   binding above it), of a function (`fn area : (Shape) -> Float`), or what a constructor builds.
+  In a large project the editor may show one type error at a time, to keep up with typing;
+  `trine check` always lists them all.
 - **Inlay hints**: `: Type` after every unannotated `let`/`var`/`for` name, and the full
   signature at the end of every function header that leaves a type out.
 

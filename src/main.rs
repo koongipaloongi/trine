@@ -10,6 +10,7 @@ mod every;
 mod fuzz;
 mod graph;
 mod hash;
+mod help;
 mod hygiene;
 mod interp;
 mod lastuse;
@@ -18,6 +19,7 @@ mod ir;
 mod irvm;
 mod perceus;
 mod runcache;
+mod reach;
 mod records;
 mod sched;
 mod sysio;
@@ -86,6 +88,7 @@ packages:
   trine new <dir>                  a package at the latest edition
   trine update [names...]          re-resolve git dependencies and rewrite trine.lock
   trine version                    the compiler's version and the editions it knows
+  trine help [command or code]     more about a command, or what an error code means
 internals (output not stable):
   trine ir <file.tr>  trine rc <file.tr>  trine bounds <file.tr>  trine tokens <file.tr>
   trine fuzz [--cases N] [--seed S] [--native]  trine toolchain
@@ -211,6 +214,10 @@ fn debug_options(args: &mut Vec<String>) -> Result<(), String> {
 }
 
 fn real_main(args: Vec<String>) -> Result<(), String> {
+    if let Some(topic) = help::asked(&args) {
+        println!("{}", help::show(topic, USAGE)?);
+        return Ok(());
+    }
     if args.first().map(|a| a.as_str()) == Some("fuzz") {
         return fuzz_main(&args[1..]);
     }

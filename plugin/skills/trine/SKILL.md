@@ -291,7 +291,9 @@ All of these return `Result`/`Option`: failures are values. Limits for untrusted
 | `trine lint f.tr` | warnings: unused variables/functions, `var` never reassigned (fixable with `trine fix`) |
 | `trine doc f.tr` | Markdown reference with every function's inferred type |
 | `trine caps f.tr` | which functions can reach the outside world |
-| `trine test [files or dirs]` | runs the `test "name":` blocks (`assert(c)`, `assert_eq(a, b)` inside); output shown for failures, with the call stack |
+| `trine test [files or dirs]` | runs the `test "name":` blocks (`assert(c)`, `assert_eq(a, b)` inside); output shown for failures, with the call stack. Inside one, `fake_dir({"a.txt": "hi"})` is a pretend `Dir` and `fake_sys(fake_world().with(files: {}, env: {}, args: [], input: "", now: 0.0))` a pretend `Sys`, to pass to the code under test |
+| `trine help CODE` | what an error code means and how to fix it; `trine help test` explains a command |
+| `trine debug f.tr` | step through a program: `break 12 if n > 3`, `continue`, `next`, `step`, `vars`, `print e`; reads commands from standard input |
 | `trine hints f.tr` | where native code borrows, shares, may copy, and still checks bounds |
 | `trine build f.tr -o exe` | native executable |
 | `trine bounds f.tr` | which index and overflow checks are proven unnecessary |

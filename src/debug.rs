@@ -52,7 +52,7 @@ pub struct Frame {
     at: Span,
     scopes: Scopes,
     /// the last line it stopped on (or could have), and the statement
-    last: Option<(u32, usize)>,
+    last: Option<(u32, Vec<usize>)>,
     /// a call the compiler added
     hidden: bool,
 }
@@ -388,12 +388,14 @@ impl Debug {
         let depth = self.frames.len();
         let Some(f) = self.frames.last_mut() else { return Ok(()) };
         f.at = at;
-        if let Some((line, last)) = f.last {
-            if line == at.line && last != id && !asked {
+        // one stop for all that is on a line, until a statement comes round again (a loop's next pass)
+        if let Some((line, seen)) = &mut f.last {
+            if *line == at.line && !seen.contains(&id) && !asked {
+                seen.push(id);
                 return Ok(());
             }
         }
-        f.last = Some((at.line, id));
+        f.last = Some((at.line, vec![id]));
         let mut why = match self.mode {
             Mode::Entry => Some(Why::Entry),
             Mode::Into => Some(Why::Step),
@@ -725,6 +727,9 @@ mod tests {
     fn a_one_line_loop_body_pauses_every_time() {
         let src = "fn main():\n  for i in range(0, 3):\n    print(i)\n  for s in [\"a\", \"b\"]:\n    print(s)\n";
         assert_eq!(trace(src, &[], Next::Over), "main:2 main:3 main:3 main:3 main:4 main:5 main:5");
+        // the whole loop on one line: once for each pass, and an `if` or a match is still one stop
+        let src = "fn main():\n  var t = 0\n  for i in range(3): t += i\n  if t > 1: print(t) else: print(0)\n  print(t)\n";
+        assert_eq!(trace(src, &[], Next::Over), "main:2 main:3 main:3 main:3 main:4 main:5");
     }
 
     #[test]

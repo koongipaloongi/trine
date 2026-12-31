@@ -162,6 +162,15 @@ fn run_file(path: &str, engine: Engine, filter: Option<&str>) -> Result<Vec<Outc
         .collect();
     tests.sort();
     let mut out = Vec::new();
+    // the tests' pretend files (`fake_sys`, `fake_dir`), a folder each, gone when they are done
+    let root = crate::sysio::temp_folder("test")?;
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _remove = Remove(root.clone());
     match engine {
         Engine::Native => {
             *crate::cgen::TEST_ENTRY.lock().unwrap() = Some(tests.iter().map(|(_, f, _)| f.clone()).collect());
@@ -169,7 +178,8 @@ fn run_file(path: &str, engine: Engine, filter: Option<&str>) -> Result<Vec<Outc
             *crate::cgen::TEST_ENTRY.lock().unwrap() = None;
             let (exe, _) = built?;
             for (k, (_, _, name)) in tests.iter().enumerate() {
-                let o = std::process::Command::new(&exe).env("TRINE_TEST", k.to_string()).env("TRINE_LEAKCHECK", "1").args(crate::sysio::to_cli(crate::sysio::grants())).output().map_err(|e| format!("can't run {}: {}", exe.display(), e))?;
+                std::fs::create_dir(root.join(k.to_string())).map_err(|e| e.to_string())?;
+                let o = std::process::Command::new(&exe).env("TRINE_TEST", k.to_string()).env("TRINE_LEAKCHECK", "1").env("TRINE_FAKE_ROOT", root.join(k.to_string())).args(crate::sysio::to_cli(crate::sysio::grants())).output().map_err(|e| format!("can't run {}: {}", exe.display(), e))?;
                 let err = String::from_utf8_lossy(&o.stderr).into_owned();
                 out.push(Outcome {
                     name: name.clone(),
@@ -183,6 +193,8 @@ fn run_file(path: &str, engine: Engine, filter: Option<&str>) -> Result<Vec<Outc
         Engine::Vm | Engine::Interp => {
             let ir = (engine == Engine::Vm).then(|| crate::perceus::prepare(&crate::ir::lower_checked(prog, exec), crate::perceus::Strategy::Perceus { borrow: true, reuse: false }));
             for (_, fname, name) in &tests {
+                crate::sysio::fake_root(Some(root.join(out.len().to_string())));
+                std::fs::create_dir(root.join(out.len().to_string())).map_err(|e| e.to_string())?;
                 crate::interp::capture_output(true);
                 crate::interp::start_clock();
                 let r = match &ir {
@@ -191,6 +203,7 @@ fn run_file(path: &str, engine: Engine, filter: Option<&str>) -> Result<Vec<Outc
                 };
                 let output = crate::interp::take_output();
                 crate::interp::capture_output(false);
+                crate::sysio::fake_root(None);
                 out.push(Outcome { name: name.clone(), ok: r.is_ok(), output, error: r.err().map(|e| e.render(path, &src)).unwrap_or_default() });
             }
         }

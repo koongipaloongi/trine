@@ -336,6 +336,13 @@ static int rt_getcwd(char *out, size_t n) {
     return 1;
 #endif
 }
+static int rt_mkdir(const char *p) {
+#if defined(RT_WIN32)
+    return CreateDirectoryA(p, NULL) != 0;
+#else
+    return mkdir(p, 0700) == 0;
+#endif
+}
 static int rt_is_dir(const char *p) {
 #if defined(RT_WIN32)
     DWORD a = GetFileAttributesA(p);

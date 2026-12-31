@@ -87,6 +87,11 @@ for line in stdin_lines(sys):
 `enumerate(xs)` is `[(0, x0), (1, x1), ...]`; `zip(xs, ys)` pairs elements up to the shorter
 list.
 
+## A pretend world for tests (`fake.tr`)
+
+`fake_dir(files)`, `fake_world()` and `fake_sys(world)` give a `test` block a `Dir` or a `Sys` of its
+own, with nothing real behind it: testing.md.
+
 ## Examples
 
 `examples/json_library.tr`, `examples/time_library.tr`, and three small tools in

@@ -219,7 +219,7 @@ value (in place when not shared). Records are single-variant types with named fi
 
 ### 3.6 Capabilities
 
-`main(sys)` receives the only `Sys`; no expression can create one. Outside-world operations
+`main(sys)` receives the only `Sys`; no expression can create one (a `test` block can make a pretend one, testing.md). Outside-world operations
 take a capability: `args env read_line read_all now seed dir run run_input net tcp_connect http py_start`
 (`net(sys)` gives a `Net`: http and tcp_connect take a `Sys` or a `Net`)
 take `Sys`; `read_file write_file append_file list_dir subdir readonly open_lines python` take
@@ -424,6 +424,7 @@ tcp_close http python py_call` (§3.6; types and messages in capabilities.md).
 `http(sys, method, url, headers, body)` gives `(status, headers, body)` with header names in
 lower case. Output: `eprint(x)` prints to standard error; `exit(code)` ends the program with
 status `code` (0 to 255). Randomness: `random random_below` (pure SplitMix64 on a seed; predictable) and `seed(sys)` (the OS's cryptographic source).
+In `test` blocks only: `fake_sys fake_dir fake_world` (testing.md), over `fake_sys_from fake_dir_from`.
 Placeholders: `todo(msg)` type-checks as anything and fails when run.
 
 ### 5.1 The library

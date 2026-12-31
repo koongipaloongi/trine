@@ -603,7 +603,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -1666,6 +1666,76 @@ static void rt_parse_grants(int argc, char **argv) {
 
 /* ids 31..40: args env read_line read_all dir read_file write_file list_dir subdir readonly */
 static V rt_m2_builtin(int id, V *a, int n, int line, int col);
+/* ---- a test's pretend world (sysio.rs `fake`): fake_sys_from(files, env, args, input, now) and
+   fake_dir_from(files). `trine test` gives each test an empty folder in TRINE_FAKE_ROOT and
+   removes it afterwards. A fake Sys replaces the grants, so the checks below refuse the rest. */
+static char *fk_root; /* the folder a fake Sys reaches; NULL: there is no fake Sys */
+static Map *fk_env;
+static Str *fk_input;
+static int64_t fk_at;
+static double fk_now;
+/* (one step, so that `ok` is read after cap_resolve has set it) */
+static void fk_resolve(const char *root, const char *name, char *p, int line, int col) {
+    int ok;
+    V e = cap_resolve(root, name, 1, p, &ok);
+    if (!ok) rt_errorf(line, col, "a pretend file: %s", AS_STR(((Ctor *)e.u.o)->f[0])->data);
+}
+static char *fk_folder(V files, int line, int col) {
+    static int made;
+    const char *top = getenv("TRINE_FAKE_ROOT");
+    char p[PATH_MAX], root[PATH_MAX];
+    if (!top || !*top) rt_errorf(line, col, "fake_sys and fake_dir work only under `trine test`");
+    snprintf(p, sizeof p, "%s/%d", top, ++made);
+    if (!rt_mkdir(p) || !rt_realpath(p, root)) rt_errorf(line, col, "can't create a pretend folder");
+    Map *m = AS_MAP(files);
+    for (int64_t i = 0; i < m->n; i++) {
+        if (!m->alive[i]) continue;
+        char *name = strdup(AS_STR(m->k[i])->data);
+        Str *text = AS_STR(m->v[i]);
+        for (char *q = name; *q; q++) {
+            if (*q != '/') continue;
+            *q = 0;
+            fk_resolve(root, name, p, line, col);
+            if (!is_dir(p) && !rt_mkdir(p)) rt_errorf(line, col, "a pretend file: can't write '%s'", AS_STR(m->k[i])->data);
+            *q = '/';
+        }
+        fk_resolve(root, name, p, line, col);
+        if (is_dir(p)) rt_errorf(line, col, "a pretend file: '%s' is a directory", name);
+        int fd = cap_open(p, 1); int64_t off = 0;
+        while (fd >= 0 && off < text->len) { ssize_t k = rt_fd_write(fd, text->data + off, (size_t)(text->len - off)); if (k <= 0) break; off += k; }
+        if (fd >= 0) rt_fd_close(fd);
+        if (fd < 0 || off < text->len) rt_errorf(line, col, "a pretend file: can't write '%s'", name);
+        free(name);
+    }
+    return strdup(root);
+}
+static V rt_fake(int id, V *a, int n, int line, int col) {
+    if (id == 111) { char *r = fk_folder(a[0], line, col); V d = mk_obj(cap_new(0, 1, r, "fake")); free(r); return d; }
+    if (fk_root) rt_errorf(line, col, "a test can have only one fake_sys");
+    fk_root = fk_folder(a[0], line, col);
+    (void)n;
+    static char *grant[1]; grant[0] = fk_root;
+    g_read = g_write = grant; g_nread = g_nwrite = 1;
+    g_nenv = 0; g_nnet = g_nrun = -1; rt_allow_c = rt_allow_python = 0;
+    fk_env = AS_MAP(cpy(a[1]));
+    List *l = AS_LIST(a[2]);
+    g_args = calloc((size_t)l->len + 1, sizeof(char *)); g_nargs = (int)l->len;
+    for (int64_t i = 0; i < l->len; i++) { V x = list_get(l, i); g_args[i] = strdup(AS_STR(x)->data); }
+    fk_input = AS_STR(cpy(a[3])); fk_at = 0;
+    fk_now = a[4].u.f;
+    return mk_obj(cap_new(1, 0, NULL, NULL));
+}
+/* the next line of the pretend input, or all that is left of it */
+static V fk_read(int all) {
+    int64_t left = fk_input->len - fk_at; const char *p = fk_input->data + fk_at;
+    if (all) { fk_at = fk_input->len; return str_v(p, left); }
+    if (left == 0) return cap_none();
+    const char *e = memchr(p, '\n', (size_t)left);
+    int64_t k = e ? e - p : left;
+    fk_at += k + (e != NULL);
+    if (e && k > 0 && p[k - 1] == '\r') k--;
+    return cap_some(str_v(p, k));
+}
 static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
     rt_effect_barrier(); /* tasks spawned before an effect must have succeeded (28b) */
     int sys = n >= 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys;
@@ -1678,11 +1748,16 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 for (int i = 0; i < g_nenv && !allowed; i++) allowed = !strcmp(g_env[i], name);
                 if (g_nenv < 0) allowed = 0;
                 if (!allowed) return cap_errf("no permission to read $%s (run with --allow-env=%s)", name, name);
+                if (fk_root) {
+                    for (int64_t i = 0; i < fk_env->n; i++) if (fk_env->alive[i] && !strcmp(AS_STR(fk_env->k[i])->data, name)) return cap_ok(cpy(fk_env->v[i]));
+                    return cap_errf("$%s is not set", name);
+                }
                 const char *v = getenv(name);
                 if (!v || !utf8_valid(v, (int64_t)strlen(v))) return cap_errf("$%s is not set", name);
                 return cap_ok(str_v(v, (int64_t)strlen(v)));
             } break;
     case 33: if (sys && n == 1) {
+                if (fk_root) return fk_read(0);
                 fflush(stdout);
                 char *ln = NULL; size_t cap = 0;
                 ssize_t k = rt_getline(&ln, &cap, stdin);
@@ -1692,6 +1767,7 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 V s = str_v(ln, k); free(ln); return cap_some(s);
             } break;
     case 34: if (sys && n == 1) {
+                if (fk_root) return fk_read(1);
                 fflush(stdout);
                 Buf b = {0}; char t[1 << 16]; size_t k;
                 while ((k = fread(t, 1, sizeof t, stdin)) > 0) buf_put(&b, t, (int64_t)k);
@@ -1700,6 +1776,12 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
     case 35: if (sys && n == 2 && IS_OBJ(a[1], K_STR)) {
                 const char *p = AS_STR(a[1])->data;
                 char c[PATH_MAX];
+                if (fk_root) {
+                    int ok; V e = cap_resolve(fk_root, p, 0, c, &ok);
+                    if (!ok) return e;
+                    if (!is_dir(c)) return cap_errf("'%s' is not a directory", p);
+                    return cap_ok(mk_obj(cap_new(0, 1, c, p)));
+                }
                 if (!rt_realpath(p, c)) {
                     /* don't reveal whether an ungranted path exists */
                     char ab[2 * PATH_MAX + 2];
@@ -2561,10 +2643,12 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id == 47 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "not implemented: %s", AS_STR(a[0])->data);
     if (id == 85 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "%s", AS_STR(a[0])->data);
     if (id == 50 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* now */
-        return mk_float(rt_now());
+        return mk_float(fk_root ? fk_now : rt_now());
     }
+    if (id == 110 || id == 111) return rt_fake(id, a, n, line, col);
     if (id == 51 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* seed */
         uint64_t v = 0;
+        if (fk_root) return mk_int(1); /* a test gives the same result every time */
         /* never a guessable fallback such as the clock: a seed may be used as a secret */
         if (!rt_os_random(&v)) rt_errorf(line, col, "seed: the operating system gave no random bytes (Trine never falls back to a guessable seed)");
         return mk_int((int64_t)v);

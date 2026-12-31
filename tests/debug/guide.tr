@@ -1,0 +1,9 @@
+type Team = Team(name: Str, done: Int, all: Int)
+
+fn percent(done: Int, all: Int) -> Int:
+  done / all * 100
+
+fn main():
+  let teams = [Team("red", 4, 4), Team("blue", 3, 4)]
+  for t in teams:
+    print(f"{t.name}: {percent(t.done, t.all)}%")

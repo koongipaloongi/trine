@@ -433,7 +433,101 @@ pub fn set_grants(g: Grants) {
 }
 
 pub fn grants() -> &'static Grants {
-    GRANTS.get_or_init(Grants::default)
+    // SAFETY: null, or a Grants that `fake` leaked, which is never freed or changed
+    match unsafe { FAKED.load(std::sync::atomic::Ordering::Relaxed).as_ref() } {
+        Some(g) => g,
+        None => GRANTS.get_or_init(Grants::default),
+    }
+}
+
+// ---- a test's pretend world (std/fake.tr, docs/TESTING.md) ----
+//
+// `fake_sys` swaps what a Sys reaches: the grants become one temporary folder and nothing else,
+// so every check that refuses a real program refuses the test too. A test gets a Sys only from
+// `fake_sys`, so nothing real is reachable while one is in place.
+
+/// The grants while a test has a `fake_sys`
+static FAKED: std::sync::atomic::AtomicPtr<Grants> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+struct Fake {
+    /// where the pretend folders are made: `root/1`, `root/2`...
+    root: PathBuf,
+    made: usize,
+    /// of the test's `fake_sys`: its environment and the time
+    world: Option<(Vec<(String, String)>, f64)>,
+}
+static FAKE: std::sync::Mutex<Option<Fake>> = std::sync::Mutex::new(None);
+
+/// A temporary folder that only this process uses. The caller removes it.
+pub fn temp_folder(name: &str) -> Result<PathBuf, String> {
+    for n in 0..1000 {
+        let d = std::env::temp_dir().join(format!("trine-{}-{}-{}", name, std::process::id(), n));
+        // (creating it fails if anything is there already, so nobody can prepare it)
+        match std::fs::create_dir(&d) {
+            Ok(()) => return Ok(crate::modules::canonical(&d)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("can't create {}: {}", d.display(), e)),
+        }
+    }
+    Err("can't create a temporary folder".into())
+}
+
+/// A test starts (its pretend folders go in `root`) or, with None, is over
+pub fn fake_root(root: Option<PathBuf>) {
+    FAKED.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Relaxed);
+    *INPUT.lock().unwrap() = None;
+    *FAKE.lock().unwrap() = root.map(|root| Fake { root, made: 0, world: None });
+}
+
+/// `fake_sys_from(files, env, args, input, now)`, `fake_dir_from(files)`
+pub fn fake(args: &[Value]) -> Result<Value, String> {
+    let text = |v: &Value| if let Value::Str(s) = v { s.to_string() } else { String::new() };
+    let pairs = |v: &Value| if let Value::Map(m) = v { m.iter().map(|(k, v)| (text(k), text(v))).collect() } else { vec![] };
+    let mut lock = FAKE.lock().unwrap();
+    let f = lock.as_mut().ok_or("fake_sys and fake_dir work only under `trine test`")?;
+    if args.len() > 1 && f.world.is_some() {
+        return Err("a test can have only one fake_sys".into());
+    }
+    f.made += 1;
+    let root = f.root.join(f.made.to_string());
+    std::fs::create_dir(&root).map_err(|_| "can't create a pretend folder")?;
+    let root = std::fs::canonicalize(&root).map_err(|_| "can't create a pretend folder")?;
+    for (name, content) in pairs(&args[0]) {
+        fake_file(&root, &name, &content).map_err(|m| format!("a pretend file: {}", m))?;
+    }
+    let [_, env, argv, input, Value::Float(now)] = args else {
+        return Ok(Value::Cap(Rc::new(Cap::Dir { root, write: true, shown: "fake".into() })));
+    };
+    let argv = if let Value::List(xs) = argv { xs.iter().map(text).collect() } else { vec![] };
+    let real = GRANTS.get_or_init(Grants::default);
+    let g = Grants { read: vec![root.clone()], write: vec![root], env: Some(vec![]), args: argv, max_steps: real.max_steps, max_mem: real.max_mem, max_time: real.max_time, max_output: real.max_output, max_depth: real.max_depth, ..Grants::default() };
+    f.world = Some((pairs(env), *now));
+    set_input(text(input).into_bytes());
+    FAKED.store(Box::leak(Box::new(g)), std::sync::atomic::Ordering::Relaxed);
+    Ok(Value::Cap(Rc::new(Cap::Sys)))
+}
+
+/// One file of a pretend folder, with the folders in its name (checked as any name in a Dir is)
+fn fake_file(root: &Path, name: &str, content: &str) -> Result<(), String> {
+    for (i, _) in name.match_indices('/') {
+        let d = resolve(root, &name[..i], true)?;
+        if !d.is_dir() {
+            std::fs::create_dir(&d).map_err(|_| format!("can't write '{}'", name))?;
+        }
+    }
+    let p = resolve(root, name, true)?;
+    if p.is_dir() {
+        return Err(format!("'{}' is a directory", name));
+    }
+    std::fs::write(&p, content).map_err(|_| format!("can't write '{}'", name))
+}
+
+/// The pretend world's (time, environment), while a test has one
+fn faked<T>(f: impl Fn(&[(String, String)], f64) -> T) -> Option<T> {
+    if FAKED.load(std::sync::atomic::Ordering::Relaxed).is_null() {
+        return None;
+    }
+    FAKE.lock().unwrap().as_ref().and_then(|x| x.world.as_ref()).map(|(env, now)| f(env, *now))
 }
 
 thread_local! {
@@ -445,6 +539,9 @@ thread_local! {
 /// has none (never a guessable fallback such as the clock: a seed may be used as a secret)
 pub fn seed() -> Option<i64> {
     effect();
+    if faked(|_, _| ()).is_some() {
+        return Some(1); // (a test gives the same result every time)
+    }
     os_random().map(|v| v as i64)
 }
 
@@ -593,14 +690,21 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             if !allowed {
                 err(format!("no permission to read ${} (run with --allow-env={})", name, name))
             } else {
-                match std::env::var(&**name) {
-                    Ok(v) => ok(s(&v)),
-                    Err(_) => err(format!("${} is not set", name)),
+                let value = match faked(|env, _| env.iter().find(|(k, _)| k == &**name).map(|(_, v)| v.clone())) {
+                    Some(v) => v,
+                    None => std::env::var(&**name).ok(),
+                };
+                match value {
+                    Some(v) => ok(s(&v)),
+                    None => err(format!("${} is not set", name)),
                 }
             }
         }
         ("now", [Value::Cap(c)]) if matches!(**c, Cap::Sys) => {
             effect();
+            if let Some(t) = faked(|_, now| now) {
+                return Some(Value::Float(t));
+            }
             Value::Float(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0))
         }
         ("read_line", [Value::Cap(c)]) if matches!(**c, Cap::Sys) => {
@@ -637,6 +741,13 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
         }
         ("dir", [Value::Cap(c), Value::Str(p)]) if matches!(**c, Cap::Sys) => {
             effect();
+            if faked(|_, _| ()).is_some() {
+                return Some(match resolve(&grants().read[0], p, false) {
+                    Ok(c) if c.is_dir() => ok(Value::Cap(Rc::new(Cap::Dir { root: c, write: true, shown: p.to_string() }))),
+                    Ok(_) => err(format!("'{}' is not a directory", p)),
+                    Err(m) => err(m),
+                });
+            }
             let denied = || err(format!("no permission for '{}' (run with --allow-read={} or --allow-write={})", p, p, p));
             match std::fs::canonicalize(&**p) {
                 Err(_) => {

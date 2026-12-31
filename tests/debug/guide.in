@@ -1,0 +1,7 @@
+break 4 if done < all
+continue
+vars
+where
+print done / all
+print done * 100 / all
+quit

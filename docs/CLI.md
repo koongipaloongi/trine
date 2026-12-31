@@ -139,13 +139,19 @@ writing. Stable.
 
 ### `trine update`
 
-`trine update [names...]`: re-resolve git dependencies and rewrite `trine.lock`
-(PACKAGES.md). Stable.
+`trine update [names...]`: re-resolve git dependencies and rewrite `trine.lock`, with a warning when
+a new version can reach more than the old one (PACKAGES.md). Stable.
 
 ### `trine version`
 
 `trine version` (or `--version`): the compiler's version, the language version and the editions
 it compiles. Stable.
+
+### `trine help`
+
+`trine help`: the summary. `trine help build` says more about a command, as `trine build --help`
+does, and `trine help unused-result` says what an error code means (codes are in `--json` output and in
+editors). Stable, except for the wording.
 
 ## Internal
 

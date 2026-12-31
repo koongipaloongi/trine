@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased (1.4.0)
+
+- **A step-through debugger.** `trine debug FILE` pauses a program on any line, shows its variables and the
+  calls it is in, and runs it one line at a time. When a program fails, it pauses there with everything still in
+  place. Breakpoints can have a condition (`break 12 if n > 3`). docs/DEBUGGING.md is the guide.
+- **Debugging in editors.** `trine dap` is the same debugger over the Debug Adapter Protocol, and there is a VS Code
+  extension with colours and breakpoints, attached to the release as a `.vsix` file.
+- **Pretend files, input and time for tests.** A `test` block can call `fake_dir({"a.txt": "hi"})` or
+  `fake_sys(fake_world().with(env: ..., now: ...))` and pass it to code that takes a `Dir` or a `Sys`. Nothing
+  real is reachable from one, and they work only in tests (new code: `test-only`).
+- **`trine update` warns when a package wants more.** When a new version uses the network, files, other programs
+  or C code and the one before didn't, the update says so, and where in the package it is.
+- **`trine help`.** `trine help test` or `trine test --help` explains a command, and `trine help unknown-name`
+  explains an error code.
+
 ## 1.3.0 (2026-12-31)
 
 Fixes for what trips people and AI models up when they write Trine: every mistake is listed at once,

@@ -12,7 +12,7 @@ tools/release_check.sh            # stops at the first failure
 2. `cargo test --release`: every golden, safety, engine, LSP, FFI, Python, self-hosting and
    spec test.
 3. `python3 tools/conform.py`: every example, error test and generated program agrees on all
-   six tiers (interpreter, VM, VM + reuse, native, native debug, release).
+   seven tiers (interpreter, debugger, VM, VM + reuse, native, native debug, release).
 4. `trine fuzz --cases 300` and `trine fuzz --native --cases 100`: no panics, hangs,
    disagreements, ownership or verifier bugs.
 5. `python3 tools/bench.py`: no confirmed slowdown against `bench/baseline.json`.

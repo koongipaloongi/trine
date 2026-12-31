@@ -4074,14 +4074,23 @@ fn debug_sessions() {
             std::fs::write(&want, &got).unwrap();
         }
         assert_eq!(got, std::fs::read_to_string(&want).unwrap_or_default().replace("\r\n", "\n"), "{}", name);
-        // apart from the debugger, it is `trine run --interp`
-        if name != "input" {
+        // apart from the debugger, it is `trine run --interp` (this session stops its program early)
+        if name != "input" && name != "guide" {
             let file = dir.join(format!("{}.tr", name));
             let (_, out, _) = trine(&["run", file.to_str().unwrap(), "--interp"]);
             assert_eq!(out, String::from_utf8_lossy(&o.stdout), "{}", name);
         }
     }
-    assert!(n >= 8);
+    assert!(n >= 9);
+    // the guide shows a real session (under another file name)
+    let guide = std::fs::read_to_string(root().join("docs/DEBUGGING.md")).unwrap().replace("\r\n", "\n");
+    let session = std::fs::read_to_string(dir.join("guide.out")).unwrap().replace("\r\n", "\n").replace("guide.tr", "teams.tr");
+    assert!(guide.contains(std::fs::read_to_string(dir.join("guide.tr")).unwrap().replace("\r\n", "\n").trim_end()));
+    let lines: Vec<&str> = session.lines().collect();
+    let shown = guide.split("```\nteams.tr:7 in main\n").nth(1).unwrap().split("```").next().unwrap();
+    for l in shown.lines() {
+        assert!(lines.contains(&l), "DEBUGGING.md shows `{}`, which `trine debug` doesn't say", l);
+    }
 }
 
 /// Time spent paused is free, and a running program is still stopped
@@ -4330,4 +4339,174 @@ fn vscode_extension_is_consistent() {
         Ok(o) => assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)),
         Err(_) => eprintln!("(no Node here: the extension's code wasn't run)"),
     }
+}
+
+const FAKES: &str = r#"
+fn report(sys: Sys, folder: Dir) -> Result[Str, Str]:
+  let data = dir(sys, "data")?
+  let rows = read_lines(data, "in/orders.csv")?
+  write_file(data, "out.txt", f"{len(rows)} rows")?
+  Ok(f"{len(rows)} {env(sys, "SHOP")?} {args(sys)} {now(sys)} {list_dir(folder)}")
+
+fn all_input(sys: Sys) -> List[Str]:
+  let first = read_line(sys) ?? "none"
+  [first, read_all(sys), read_line(sys) ?? "end"]
+
+test "a whole world":
+  let sys = fake_sys(fake_world().with(files: {"data/in/orders.csv": "a,1\nb,2\n"}, env: {"SHOP": "Ada's"}, args: ["-v", "x"], now: 86400.0))
+  assert_eq(report(sys, fake_dir({"b.txt": "", "a/c.txt": "é"})), Ok("2 Ada's [\"-v\", \"x\"] 86400.0 Ok([\"a\", \"b.txt\"])"))
+  let d = dir(sys, "data")
+  match d:
+    Ok(d) => assert_eq(read_file(d, "out.txt"), Ok("2 rows"))
+    Err(e) => assert(false, e)
+  assert_eq(seed(sys), seed(sys))
+
+test "input":
+  assert_eq(all_input(fake_sys(fake_world().with(input: "one\r\ntwo\nthree"))), ["one", "two\nthree", "end"])
+
+test "nothing of the last test is left, and nothing real is reachable":
+  let sys = fake_sys(fake_world())
+  assert_eq(read_line(sys), None)
+  assert_eq(args(sys), [])
+  assert_eq(env(sys, "PATH"), Err("$PATH is not set"))
+  print(dir(sys, "data"), dir(sys, "../.."), dir(sys, "/"), dir(sys, "C:/"))
+  assert_eq(http_get(sys, "http://127.0.0.1:9/"), Err("no permission to connect to 127.0.0.1:9 (run with --allow-net=127.0.0.1)"))
+  match tcp_connect(net(sys), "127.0.0.1", 9):
+    Ok(_) => assert(false, "connected")
+    Err(e) => assert(starts_with(e, "no permission"), e)
+  match run(sys, ["whoami"]):
+    Ok(_) => assert(false, "ran")
+    Err(e) => assert(starts_with(e, "no permission"), e)
+  match py_start(sys):
+    Ok(_) => assert(false, "started")
+    Err(e) => assert(starts_with(e, "running Python needs permission"), e)
+  print(read_file(fake_dir({}), "../1/x"))
+  todo("shown")
+
+test "a file outside": print(fake_dir({"../x": "1"}))
+test "a file in a file": print(fake_dir({"a": "1", "a/b": "2"}))
+test "two worlds":
+  let a = fake_sys(fake_world())
+  let b = fake_sys(fake_world())
+  print(args(a), args(b))
+"#;
+
+/// Pretend files, input, environment and clock in tests: the same on every engine, nothing real
+/// reachable even with every permission, and no folder left behind
+#[test]
+fn tests_can_have_a_pretend_world() {
+    let dir = std::env::temp_dir().join(format!("trine-fake-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
+    let file = dir.join("t.tr");
+    std::fs::write(&file, FAKES).unwrap();
+    let mut outs = vec![];
+    for engine in ["--interp", "--vm", "--native"] {
+        if engine == "--native" && !has_cc() {
+            continue;
+        }
+        let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+        c.current_dir(&dir).args(["test", "t.tr", "--allow-env", "--allow-net", "--allow-run", "--allow-python", "--allow-read=.", "--max-time=60"]);
+        if engine != "--vm" {
+            c.arg(engine);
+        }
+        for v in ["TMP", "TEMP", "TMPDIR"] {
+            c.env(v, dir.join("tmp"));
+        }
+        let o = c.output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        let out = out[..out.rfind(" (").unwrap()].to_string();
+        for want in [
+            "a whole world ... ok",
+            "input ... ok",
+            "not implemented: shown",
+            "Err(\"'data' doesn't exist\") Err(\"'../..' is outside the directory\")",
+            "Err(\"'../1/x' is outside the directory\")",
+            "a pretend file: '..' is outside the directory",
+            "a pretend file: can't write 'a/b'",
+            "a test can have only one fake_sys",
+            "2 passed, 4 failed",
+        ] {
+            assert!(out.contains(want), "{}: no `{}` in\n{}", engine, want, out);
+        }
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("trine-test-")).count(), 0, "{}", engine);
+        outs.push(out);
+    }
+    assert!(outs.windows(2).all(|w| w[0] == w[1]), "{}\n=====\n{}", outs[0], outs.last().unwrap());
+    // only in tests, and other people's names are still theirs
+    for (src, want) in [
+        ("fn main():\n  print(fake_dir({}))\n", "`fake_dir` works only in a `test` block"),
+        ("fn f(): fake_sys_from({}, {}, [], \"\", 0.0)\n\nfn main(): print(1)\n", "`fake_sys_from` works only in a `test` block"),
+        ("fn fake_dir(x: Int) -> Int: x\n\ntype World = World(n: Int)\n\nfn step(world: World): world.n\n\nfn main(): print(fake_dir(step(World(1))))\n", ""),
+    ] {
+        std::fs::write(&file, src).unwrap();
+        let (ok, _, err) = trine(&["check", file.to_str().unwrap()]);
+        assert!(ok == want.is_empty() && err.contains(want), "{}\n{}", src, err);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn help_explains_commands_and_codes() {
+    let (ok, all, _) = trine(&["help"]);
+    assert!(ok && all.contains("trine check <file.tr>") && all.contains("trine help <code>"));
+    assert_eq!(trine(&["--help"]).1, all);
+    let (ok, test, _) = trine(&["test", "--help"]);
+    assert!(ok && test.contains("--filter TEXT") && !test.contains('`'), "{}", test);
+    assert_eq!(trine(&["help", "test"]).1, test);
+    assert_eq!(trine(&["build", "x.tr", "-h"]).1, trine(&["help", "build"]).1);
+    let (ok, code, _) = trine(&["help", "unused-result"]);
+    assert!(ok && code.starts_with("unused-result: ") && code.contains("\nfix: "), "{}", code);
+    let (ok, _, err) = trine(&["help", "chekc"]);
+    assert!(!ok && err.contains("did you mean `check`?"), "{}", err);
+    assert!(!trine(&["help", "zzzzzzzz"]).0);
+    // every code and every command has a page
+    let fixes = std::fs::read_to_string(root().join("src/fixes.rs")).unwrap();
+    let codes: Vec<&str> = fixes.lines().filter_map(|l| l.trim().strip_prefix("(\"")?.split_once("\", \"").map(|(_, c)| c.trim_end_matches("\"),"))).filter(|c| c.chars().all(|c| c.is_ascii_lowercase() || c == '-')).collect();
+    let cli = std::fs::read_to_string(root().join("docs/CLI.md")).unwrap();
+    let commands = cli.lines().filter_map(|l| l.strip_prefix("### `trine ")).map(|l| l.trim_end_matches('`'));
+    for t in codes.into_iter().chain(commands) {
+        let (ok, out, err) = trine(&["help", t]);
+        assert!(ok && out.len() > 20, "{}: {}{}", t, out, err);
+    }
+    // the program's own `--help` is its own
+    let f = std::env::temp_dir().join(format!("trine-help-{}.tr", std::process::id()));
+    std::fs::write(&f, "fn main(sys: Sys):\n  print(args(sys))\n").unwrap();
+    assert_eq!(trine(&["run", f.to_str().unwrap(), "--interp", "--", "--help"]).1, "[\"--help\"]\n");
+    std::fs::remove_file(&f).ok();
+}
+
+/// `trine update` says when a package's new version can reach more than the one before
+#[test]
+fn update_warns_when_a_package_wants_more() {
+    let base = std::env::temp_dir().join(format!("trine-reach-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (pkg, app, home) = (base.join("pkg"), base.join("app"), base.join("home"));
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").current_dir(&pkg).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"]).args(args).output().unwrap().status.success(), "{:?}", args);
+    let release = |tag: &str, src: &str| {
+        std::fs::write(pkg.join("lib.tr"), src).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", tag]);
+        git(&["tag", tag]);
+    };
+    let p = pkg.to_string_lossy().replace('\\', "/");
+    let url = if p.starts_with('/') { format!("file://{}", p) } else { format!("file:///{}", p) };
+    let update = |rev: &str| {
+        std::fs::write(app.join("trine.toml"), format!("[package]\nname = \"app\"\n\n[dependencies]\nlib = {{ git = \"{}\", rev = \"{}\" }}\n", url, rev)).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&app).arg("update").env("TRINE_HOME", &home).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    git(&["init", "-q"]);
+    release("v1", "pub fn load(d: Dir): read_file(d, \"a\")\n");
+    release("v2", "pub fn load(d: Dir): read_file(d, \"b\")\n");
+    release("v3", "pub fn load(d: Dir): read_file(d, \"b\")\n\npub fn more(s: Sys): http_get(s, \"http://x/\")\n");
+    let out = update("v1");
+    assert!(out.contains("added     lib v1") && out.contains("can reach: files (`read_file` in lib.tr)") && !out.contains("WARNING"), "{}", out);
+    assert!(!update("v1").contains("reach"));
+    assert!(!update("v2").contains("WARNING"));
+    let out = update("v3");
+    assert!(out.contains("WARNING this version can also reach: the network (`http_get` in lib.tr)") && out.contains("nothing new has run yet"), "{}", out);
+    std::fs::remove_dir_all(&base).ok();
 }

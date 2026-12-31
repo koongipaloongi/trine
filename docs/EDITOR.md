@@ -31,7 +31,9 @@ end })
 
 ## VS Code
 
-Any generic LSP client extension works; point it at the command `trine lsp` for `*.tr` files.
+Trine's own extension gives colours and step-through debugging (DEBUGGING.md says how to install it).
+For errors as you type, any generic LSP client extension works; point it at the command `trine lsp` for `*.tr`
+files.
 
 ## Helix (`languages.toml`)
 

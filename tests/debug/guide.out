@@ -1,0 +1,22 @@
+red: 100%
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+guide.tr:7 in main
+>    7 |   let teams = [Team("red", 4, 4), Team("blue", 3, 4)]
+(debug) break 4 if done < all
+breakpoint 1 at guide.tr:4 if done < all
+(debug) continue
+breakpoint
+guide.tr:4 in percent
+>    4 |   done / all * 100
+(debug) vars
+all = 4
+done = 3
+(debug) where
+> percent at guide.tr:4
+  main at guide.tr:9
+(debug) print done / all
+0
+(debug) print done * 100 / all
+75
+(debug) quit

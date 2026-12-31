@@ -105,8 +105,15 @@ An error:
 | `generator-returns` | `return` with a value in a generator | needs a decision |
 | `type-too-large` | a type would have over 100,000 parts written out (it doubles, as `let b = (a, a)` repeated does); checking stops instead of taking exponential time | needs a decision |
 | `limit` | a `--max-*` resource limit was reached (runtime) | needs a decision |
-| `index-out-of-bounds`, `overflow`, `missing-key`, `todo`, `permission`, `no-main` | runtime | needs a decision |
-| `syntax`, `error`, `runtime` | everything else | needs a decision |
+| `index-out-of-bounds` | a list or string has no element at that position (runtime) | needs a decision (check the length first) |
+| `overflow` | an Int went past 64 bits (runtime) | needs a decision |
+| `missing-key` | a map has no such key (runtime) | needs a decision (`get(m, k)` gives an Option) |
+| `todo` | the program reached a `todo(...)` (runtime) | write that part |
+| `permission` | the program wasn't given what it asked for (runtime) | needs a decision (an `--allow-...` option: CAPABILITIES.md) |
+| `test-only` | `fake_sys` or `fake_dir` outside a `test` block | needs a decision (make it in the test, and pass it on) |
+| `no-main` | there is no `main` function to run | write one, or use `trine test` for its tests |
+| `syntax` | the text isn't Trine: a missing bracket, a wrong indentation | needs a decision |
+| `error`, `runtime` | everything else | needs a decision |
 | `var-never-reassigned` (warning, `trine lint`) | a `var` nobody assigns | certain: `let` |
 | `unused-variable` (warning) | a `let`/`var` never read | likely: rename to `_name` |
 | `unused-result` (warning, also from `trine check` and `trine run`) | a line only computes a value and drops it: `sort(xs)`, or `x == 1` meant as `x = 1` | likely: `xs = sort(xs)`; none for a comparison |

@@ -2064,6 +2064,7 @@ const LIBRARY: &[(&str, &str)] = &[
     ("time.tr", include_str!("std/time.tr")),
     ("io.tr", include_str!("std/io.tr")),
     ("python.tr", include_str!("std/python.tr")),
+    ("fake.tr", include_str!("std/fake.tr")),
 ];
 
 /// The names a library group defines (functions, types, constructors)
@@ -2261,6 +2262,21 @@ fn add_library(prog: &mut Program) -> PResult<()> {
         }
         prog.items.append(&mut new_items);
         if !changed {
+            // a pretend world is for tests: a program that ran with one would only look as if it worked
+            const FAKES: &[&str] = &["fake_sys", "fake_dir", "fake_sys_from", "fake_dir_from"];
+            if FAKES.iter().any(|n| used_names.contains(*n)) {
+                for i in &prog.items {
+                    let Item::Fn(f) = i else { continue };
+                    if f.span.line == 0 || test_name(&f.name).is_some() {
+                        continue;
+                    }
+                    let free = crate::graph::free_names(f);
+                    let mine = |n: &str| prog.items.iter().any(|i| matches!(i, Item::Fn(g) if g.name == n && g.span.line > 0));
+                    if let Some(n) = FAKES.iter().find(|n| free.contains(**n) && !mine(n)) {
+                        return Err(Error::new(f.span, format!("`{}` works only in a `test` block: make it there, and pass it to `{}`", n, f.name)));
+                    }
+                }
+            }
             break;
         }
     }

@@ -228,7 +228,7 @@ type-checked here and run in CI.
 | a small program could need any amount of memory or time to compile, before its limits began | with `--max-mem` or `--untrusted`, compiling is capped too (at the limit, but at least 512M), and with `--max-time` at 30 s or more |
 | a file named like a Windows device (`NUL`) was created by the interpreter and the VM, inside the granted folder, and refused by native code | refused by every engine |
 
-### Web apps and databases (1.5)
+### Web apps and databases (1.4)
 
 The server, the page functions and the database were attacked before their first release, on every
 engine: 60 ordinary and hostile requests that must get the same bytes everywhere (kept as a test),

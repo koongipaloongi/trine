@@ -45,7 +45,7 @@ RELEASED = {
     "1.0.9": "457c9e1906bbafb48f24cf08c3a5705a7d479188321c86866f37af03a67a46e8",  # `let _`, better guidance on types, JSON and branches
     "1.0.10": "199badd2a2a9b2e7bd680a8634da033354f435f09e4a004c1f9e7dfbb137f184",  # every mistake at once
     "1.0.11": "2170b5e38444c97ac2deb0af75ef9eba1eed689539872c94b3b62b74fe100c11",  # Trine 1.4: pretend files for tests, trine help and trine debug
-    "1.0.12": "ec5a6b562a3ef2e2e6293049548ca6e35e8f86ace04383e7ce72a3d3fa5fec06",  # Trine 1.5: databases and web apps
+    "1.0.12": "ec5a6b562a3ef2e2e6293049548ca6e35e8f86ace04383e7ce72a3d3fa5fec06",  # Trine 1.4: databases and web apps
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)

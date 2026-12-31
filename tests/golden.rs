@@ -4291,3 +4291,43 @@ fn dap_refuses_bad_requests() {
     d.until("time limit reached");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The VS Code extension: its keywords are the lexer's, its version is Trine's, its package has
+/// every file and is the same each time, and its code works (in Node, with a stand-in for VS Code)
+#[test]
+fn vscode_extension_is_consistent() {
+    let dir = root().join("editors/vscode");
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    let lexer = read(&root().join("src/lexer.rs"));
+    let grammar = read(&dir.join("trine.tmLanguage.json"));
+    let listed: Vec<&str> = ["\\\\b(fn|", "\\\\b(true|"].iter().flat_map(|k| { let r = grammar.split(k).nth(1).unwrap(); k[4..].split('|').chain(r[..r.find(')').unwrap()].split('|')) }).filter(|w| !w.is_empty()).collect();
+    let mut words: Vec<&str> = lexer.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" => Tok::").map(|(w, _)| w)).filter(|w| w.chars().all(|c| c.is_ascii_lowercase())).collect();
+    words.sort();
+    let mut have = listed.clone();
+    have.sort();
+    assert!(words.len() > 20);
+    assert_eq!(have, words);
+    let package = read(&dir.join("package.json"));
+    assert!(package.contains(&format!("\"version\": \"{}\"", env!("CARGO_PKG_VERSION"))), "editors/vscode/package.json has another version than Cargo.toml");
+    for f in package.split("\"./").skip(1).map(|r| r.split('"').next().unwrap()) {
+        assert!(dir.join(f).exists(), "{}", f);
+    }
+    let tmp = std::env::temp_dir().join(format!("trine-vsix-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let build = |name: &str| {
+        let o = Command::new("python3").arg(root().join("tools/vsix.py")).arg(tmp.join(name)).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        std::fs::read(tmp.join(name)).unwrap()
+    };
+    let (a, b) = (build("a.vsix"), build("b.vsix"));
+    assert!(a == b && a.starts_with(b"PK"));
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let name = format!("extension/{}", e.unwrap().file_name().to_str().unwrap());
+        assert!(a.windows(name.len()).any(|w| w == name.as_bytes()), "{} is not in the package", name);
+    }
+    std::fs::remove_dir_all(&tmp).ok();
+    match Command::new("node").arg(root().join("tools/vscode_check.js")).arg(env!("CARGO_BIN_EXE_trine")).output() {
+        Ok(o) => assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)),
+        Err(_) => eprintln!("(no Node here: the extension's code wasn't run)"),
+    }
+}

@@ -12,7 +12,7 @@ step "2. tests"
 cargo test --release 2>&1 | grep -E '^test result|FAILED|panicked'
 cargo test --release >/dev/null 2>&1
 
-step "3. conformance (6 tiers)"
+step "3. conformance (7 tiers)"
 python3 tools/conform.py | tail -1
 
 step "4. fuzzing"

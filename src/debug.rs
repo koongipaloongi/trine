@@ -612,6 +612,27 @@ fn write(v: &Value, max: usize, out: &mut String) -> bool {
     }
 }
 
+/// Steps into everything and looks at every variable of every call: `tools/conform.py` checks that
+/// a program can't tell (TRINE_DEBUG_WALK=1 with `trine debug`). After 100,000 stops it lets the
+/// program run on, still under the debugger.
+#[derive(Default)]
+pub struct Walk(u32);
+
+impl Front for Walk {
+    fn paused(&mut self, _: &Why, view: &View, _: &mut Control) -> Next {
+        for i in 0..view.depth().min(20) {
+            for (_, v) in view.vars(i) {
+                std::hint::black_box((short(&v, 60), view.children(&v, 10).len()));
+            }
+        }
+        self.0 += 1;
+        if self.0 > 100_000 {
+            return Next::Continue;
+        }
+        Next::Into
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

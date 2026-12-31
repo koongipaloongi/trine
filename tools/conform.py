@@ -5,6 +5,8 @@ Runs each program on the reference interpreter and on every other tier, and requ
 stdout, the same exit status, and (for programs that fail) the same first error line:
 
   interp          the tree-walking interpreter (the reference)
+  debug           the interpreter under the debugger, stepping into every line and looking at
+                  every variable (TRINE_DEBUG_WALK)
   vm              the ownership-IR VM (Perceus + borrowing)
   vm-no-reuse     the VM without takes and drop-reuse (`--vm` has them by default, as native does)
   native          compiled C, -O2 (what `trine run` caches)
@@ -27,9 +29,9 @@ TRINE = os.path.join(ROOT, "target", "release", "trine.exe" if os.name == "nt" e
 ENV = dict(os.environ, TRINE_NO_CACHE="1")
 
 
-def run(args, cwd=ROOT, timeout=120):
+def run(args, cwd=ROOT, timeout=120, env=ENV):
     try:
-        p = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", env=ENV, cwd=cwd, timeout=timeout)
+        p = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", env=env, cwd=cwd, timeout=timeout)
         return p.returncode, p.stdout, first_error(p.stderr)
     except subprocess.TimeoutExpired:
         return "timeout", "", ""
@@ -54,6 +56,7 @@ def expected(path):
 
 def tiers(path, tmp):
     yield "interp", run([TRINE, "run", path, "--interp"])
+    yield "debug", run([TRINE, "debug", path], env=dict(ENV, TRINE_DEBUG_WALK="1"))
     yield "vm", run([TRINE, "run", path, "--vm"])
     yield "vm-no-reuse", run([TRINE, "run", path, "--vm", "--no-reuse"])
     yield "native", run([TRINE, "run", path, "--native"])

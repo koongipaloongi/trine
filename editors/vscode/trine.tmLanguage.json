@@ -1,0 +1,38 @@
+{
+  "name": "Trine",
+  "scopeName": "source.trine",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "name": "comment.line.number-sign.trine", "match": "#.*$" },
+        {
+          "name": "string.interpolated.trine",
+          "begin": "\\bf\"",
+          "end": "\"|$",
+          "patterns": [
+            { "name": "constant.character.escape.trine", "match": "\\\\.|\\{\\{|\\}\\}" },
+            { "name": "meta.embedded.trine", "begin": "\\{", "end": "\\}|$", "patterns": [{ "include": "#code" }] }
+          ]
+        },
+        {
+          "name": "string.quoted.double.trine",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [{ "name": "constant.character.escape.trine", "match": "\\\\." }]
+        },
+        {
+          "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "keyword.trine" }, "2": { "name": "entity.name.function.trine" } }
+        },
+        { "name": "keyword.trine", "match": "\\b(fn|let|var|if|elif|else|while|for|in|return|break|continue|match|type|trait|impl|where|and|or|not)\\b" },
+        { "name": "constant.language.trine", "match": "\\b(true|false)\\b" },
+        { "name": "keyword.other.trine", "match": "^\\s*(import|pub|extern|async|test|yield|requires|ensures)\\b(?!\\s*[(=.,)])" },
+        { "name": "keyword.other.trine", "match": "\\byields\\b" },
+        { "name": "constant.numeric.trine", "match": "\\b[0-9][0-9_]*(\\.[0-9]+)?([eE][+-]?[0-9]+)?\\b" },
+        { "name": "entity.name.type.trine", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" },
+        { "name": "entity.name.function.call.trine", "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\()" }
+      ]
+    }
+  }
+}

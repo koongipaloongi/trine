@@ -637,7 +637,8 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         }
         "debug" => {
             prepare_run(path)?;
-            let editor = dap::front();
+            let walk = || std::env::var_os("TRINE_DEBUG_WALK").map(|_| Box::new(debug::Walk::default()) as Box<dyn debug::Front>);
+            let editor = dap::front().or_else(walk);
             let terminal = editor.is_none();
             let mut it = interp::Interp::new(prog);
             it.debug(debug::Debug::new(&source, path, editor.unwrap_or_else(|| Box::new(debug_cli::Terminal::new()))));

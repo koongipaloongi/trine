@@ -1,0 +1,6 @@
+import "tools.tr"
+
+fn go() -> Int:
+  tools.cancel_order(1042).total_cents
+
+print(f"ANSWER: {go()}")

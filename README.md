@@ -7,6 +7,10 @@ and tools you grant them.**
 
 ![Trine at a glance. The old choice: code that is easy to write runs slowly, and fast code is hard to write; you can't have both. The Trine compiler checks every index. The result: close to C and Rust's speed, and no memory corruption.](assets/trine-at-a-glance.jpg)
 
+![A 20-second demo. A word-counting script also opens a private password file. Python runs it and the password is printed. The same trick in Trine, run with access to the notes folder only, still counts the words, but the theft fails with: BLOCKED: '../private/passwords.txt' is outside the directory.](assets/trine-demo.gif)
+
+*Try it yourself: [the full scripts, with a made-up password file](examples/demo).*
+
 A script usually runs with everything you can do: every file you can open, every site you can
 reach. That is a lot of trust to give code you didn't write, whether it came from a colleague, a
 package or an AI. A Trine program starts with no access to your files, the network or other

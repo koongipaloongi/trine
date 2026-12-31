@@ -5,12 +5,14 @@
 //! - `var-never-reassigned`: a `var` nobody assigns to (fix: `let`, certain)
 //! - `unused-variable`: a `let`/`var` never read (fix: rename to `_name`, likely)
 //! - `unused-function`: a function nothing calls (no fix: delete it or call it)
+//! - `unused-result`: `sort(xs)` on a line of its own, or a comparison there: nothing happens
+//!   (fix: `xs = sort(xs)`, likely). Also shown by `trine check` and `trine run`
 //! - `contract-copies`: an `ensures` that keeps a list alive which the body updates (no fix: a
 //!   cheaper condition, such as one about its length)
 
-use crate::ast::{Block, Expr, ExprKind, FnDef, Item, Pattern, Program, Span, Stmt};
+use crate::ast::{BinOp, Block, Expr, ExprKind, FnDef, Item, Pattern, Program, Span, Stmt};
 use crate::error::Error;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 struct Decl {
     name: String,
@@ -20,13 +22,23 @@ struct Decl {
     writes: usize,
 }
 
-struct W {
+struct W<'a> {
     decls: Vec<Decl>,
     /// name -> Some(decl index) for a let/var; None for other bindings (parameters, patterns)
     scopes: Vec<HashMap<String, Option<usize>>>,
+    /// functions the program defines: a `sort` of its own may do anything
+    own: &'a HashSet<&'a str>,
+    /// is the value of the expression visited next used?
+    wanted: bool,
+    out: Vec<Error>,
 }
 
-impl W {
+/// Built-in functions that only compute a changed copy of their first argument
+const CHANGED: &[&str] = &["push", "add", "remove", "truncate", "sort", "sort_by", "reverse", "replace", "trim", "lower", "upper", "union", "intersection", "difference"];
+/// ... and others that only compute a value
+const COMPUTED: &[&str] = &["len", "str", "sum", "min", "max", "abs", "sqrt", "float", "int", "floor", "ceil", "round", "join", "split", "keys", "values", "get", "range", "set", "starts_with", "ends_with", "find", "to_json", "parse_json", "parse_int", "parse_float"];
+
+impl W<'_> {
     fn find(&self, name: &str) -> Option<usize> {
         for s in self.scopes.iter().rev() {
             if let Some(d) = s.get(name) {
@@ -46,12 +58,50 @@ impl W {
             _ => {}
         }
     }
-    fn block(&mut self, b: &Block) {
+    /// `wanted`: the block's last expression is a value someone uses
+    fn block(&mut self, b: &Block, wanted: bool) {
         self.scopes.push(HashMap::new());
-        for s in b {
+        for (i, s) in b.iter().enumerate() {
+            self.wanted = wanted && i + 1 == b.len() || !matches!(s, Stmt::Expr(_));
             self.stmt(s);
         }
         self.scopes.pop();
+    }
+    /// An expression whose value nobody uses: a mistake if computing it was all it did
+    fn thrown_away(&mut self, e: &Expr) {
+        let warn = |m: String| Error::new(e.span, m).kind("warning");
+        match &e.kind {
+            ExprKind::Call(f, args) => {
+                let ExprKind::Var(name) = &f.kind else { return };
+                if self.own.contains(name.as_str()) || self.scopes.iter().any(|s| s.contains_key(name)) {
+                    return;
+                }
+                if CHANGED.contains(&name.as_str()) {
+                    let to = match args.first().map(|a| &a.kind) {
+                        Some(ExprKind::Var(x)) if !x.starts_with('#') => {
+                            if let Some(d) = self.find(x) {
+                                self.decls[d].writes += 1; // meant to change: not a `let`
+                            }
+                            format!("leaves `{}` as it was: write `{} = {}({}{})`", x, x, name, x, if args.len() > 1 { ", ..." } else { "" })
+                        }
+                        _ => "leaves the old one as it was: its result isn't used".into(),
+                    };
+                    self.out.push(warn(format!("`{}` gives a new value and {}", name, to)));
+                } else if COMPUTED.contains(&name.as_str()) {
+                    self.out.push(warn(format!("this `{}` does nothing: its result isn't used", name)));
+                }
+            }
+            ExprKind::Binary(op, ..) => {
+                let (what, hint) = match op {
+                    BinOp::Eq => ("comparison", " (to change a variable, write `=`)"),
+                    BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::In => ("comparison", ""),
+                    BinOp::And | BinOp::Or => return, // (`ready or start()`)
+                    _ => ("calculation", ""),
+                };
+                self.out.push(warn(format!("this {} does nothing: its result isn't used{}", what, hint)));
+            }
+            _ => {}
+        }
     }
     fn stmt(&mut self, s: &Stmt) {
         match s {
@@ -75,13 +125,13 @@ impl W {
             }
             Stmt::While { cond, body, .. } => {
                 self.expr(cond);
-                self.block(body);
+                self.block(body, false);
             }
             Stmt::For { var, iter, body, .. } => {
                 self.expr(iter);
                 self.scopes.push(HashMap::new());
                 self.bind_other(var);
-                self.block(body);
+                self.block(body, false);
                 self.scopes.pop();
             }
             Stmt::Return { value, .. } => {
@@ -94,6 +144,10 @@ impl W {
         }
     }
     fn expr(&mut self, e: &Expr) {
+        let wanted = std::mem::replace(&mut self.wanted, true);
+        if !wanted {
+            self.thrown_away(e);
+        }
         match &e.kind {
             ExprKind::Var(n) => {
                 if let Some(d) = self.find(n) {
@@ -121,10 +175,10 @@ impl W {
             ExprKind::If(arms, els) => {
                 for (c, b) in arms {
                     self.expr(c);
-                    self.block(b);
+                    self.block(b, wanted);
                 }
                 if let Some(b) = els {
-                    self.block(b);
+                    self.block(b, wanted);
                 }
             }
             ExprKind::Match(s, arms) => {
@@ -132,7 +186,7 @@ impl W {
                 for a in arms {
                     self.scopes.push(HashMap::new());
                     self.pattern(&a.pattern);
-                    self.block(&a.body);
+                    self.block(&a.body, wanted);
                     self.scopes.pop();
                 }
             }
@@ -151,11 +205,13 @@ impl W {
     }
 }
 
-fn function(f: &FnDef, out: &mut Vec<Error>) {
-    let mut w = W { decls: vec![], scopes: vec![f.params.iter().map(|p| (p.name.clone(), None)).collect()] };
-    w.block(&f.body);
+fn function(f: &FnDef, own: &HashSet<&str>, out: &mut Vec<Error>) {
+    let mut w = W { decls: vec![], scopes: vec![f.params.iter().map(|p| (p.name.clone(), None)).collect()], own, wanted: true, out: vec![] };
+    // (`main` and tests give nothing back)
+    w.block(&f.body, f.name != "main" && crate::parser::test_name(&f.name).is_none());
+    out.append(&mut w.out);
     for d in &w.decls {
-        if d.name.starts_with('_') {
+        if d.name.starts_with(['_', '#']) {        // (`#`: `let _ = e`)
             continue;
         }
         if d.reads == 0 {
@@ -246,16 +302,25 @@ fn each_stmt(b: &Block, f: &mut dyn FnMut(&Stmt)) {
 /// Lint only the main file (the language server shows the open file's warnings)
 pub static ONLY_MAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The warnings worth showing whenever a program is checked or run: a line that does nothing
+pub fn does_nothing(prog: &Program) -> Vec<Error> {
+    lint(prog).into_iter().filter(|w| crate::fixes::code(w) == "unused-result").collect()
+}
+
 pub fn lint(prog: &Program) -> Vec<Error> {
     let mut out = Vec::new();
     let mut used = std::collections::BTreeSet::new();
     let only_main = ONLY_MAIN.load(std::sync::atomic::Ordering::Relaxed);
+    // (asked once per file: finding out reads the disk, and the editor lints at every keystroke)
+    let mut ours: HashMap<u32, bool> = HashMap::new();
+    let mut in_project = |line: u32| *ours.entry(line / crate::modules::LINE_BASE).or_insert_with(|| crate::modules::line_in_project(line.max(1)));
+    let own: HashSet<&str> = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(f) } else { None }).filter(|f| f.span.line > 0 && in_project(f.span.line)).map(|f| f.name.as_str()).collect();
     for it in &prog.items {
         match it {
             // (modules can't call the main file's functions)
             Item::Fn(f) if only_main && f.span.line >= crate::modules::LINE_BASE => {}
             Item::Fn(f) => {
-                function(f, &mut out);
+                function(f, &own, &mut out);
                 contract_copies(f, &mut out);
                 // a recursive call doesn't make a function used
                 used.extend(crate::graph::free_names(f).into_iter().filter(|n| *n != f.name));

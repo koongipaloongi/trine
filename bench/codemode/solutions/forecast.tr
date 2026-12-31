@@ -1,0 +1,36 @@
+import "tools.tr"
+
+fn all_orders(n: Net, status: Str) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, status, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn all_stock(n: Net) -> Result[List[tools.StockItem], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_stock(n, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[Int, Str]:
+  let pending = all_orders(n, "pending")?
+  var added = 0
+  for i in all_stock(n)?:
+    let need = sum([o.total_cents / i.price_cents for o in pending if o.sku == i.sku], 0)
+    let left = i.quantity - need
+    if left < i.reorder_at:
+      let more = 2 * i.reorder_at - left
+      tools.set_stock(n, i.sku, i.quantity + more)?
+      added += more
+  Ok(added)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

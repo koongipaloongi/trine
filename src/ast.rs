@@ -141,6 +141,8 @@ pub enum Stmt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
     Add, Sub, Mul, Div, Mod,
+    /// `a // b` on Ints: what `/` does there (`records::desugar` makes it a `Div`)
+    FloorDiv,
     Eq, Ne, Lt, Le, Gt, Ge,
     And, Or,
     /// `x in c`: membership in a Map's keys, a Set, a List, or a substring of a Str

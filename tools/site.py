@@ -38,7 +38,7 @@ ORDER = [
     ("docs/SELFHOST.md", "Self-hosting"), ("docs/RELEASE.md", "Release checklist"), ("ROADMAP.md", "Roadmap"),
     ("docs/BET1.md", "Bet 1: reference counting"), ("docs/BET2.md", "Bet 2: bounds checks"),
     ("docs/BET3.md", "Bet 3: schedules"), ("docs/BET4.md", "Bet 4: the hashed store"), ("docs/LIBRARY.md", "The library"),
-    ("docs/FAQ.md", "Questions"), ("docs/MATURITY.md", "Maturity"), ("docs/CODEMODE.md", "Plan: code mode"),
+    ("docs/FAQ.md", "Questions"), ("docs/MATURITY.md", "Maturity"), ("docs/CODEMODE.md", "Code mode (stopped)"),
 ]
 # links to repository files that aren't pages of the site go to GitHub
 REPO = "https://github.com/koongipaloongi/trine/blob/main/"
@@ -101,7 +101,8 @@ def inline(text, links, src_path):
             if not any(os.path.exists(os.path.join(ROOT, d, name)) for d in ("", "docs")):
                 links.append((src_path, "docs/" + name))  # a page that doesn't exist: reported as dead
             return name
-        p = re.sub(r"\b[A-Z0-9_]+\.md\b", bare, p)
+        # (bench/codemode/PILOT.md is a file of the repository, not a page here)
+        p = re.sub(r"(?<!codemode/)\b[A-Z0-9_]+\.md\b", bare, p)
         out.append(p)
     return "".join(out)
 

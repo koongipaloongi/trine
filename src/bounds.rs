@@ -1110,7 +1110,7 @@ impl<'a> An<'a> {
                                 SV::Bool(if matches!(op, Ne) { not(&a) } else { a })
                             }
                         },
-                        And | Or | In => self.obj(Kind::Unknown), // lowered to branches / a builtin; not produced
+                        And | Or | In | FloorDiv => self.obj(Kind::Unknown), // lowered to branches / a builtin; not produced
                     };
                     st.env.insert(*dst, v);
                 }

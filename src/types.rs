@@ -186,6 +186,10 @@ pub struct TypeInfo {
     /// `s * n` / `xs * n`: repetition of a Str or List (lowered to a loop)
     /// (true: a Str)
     pub repeats: HashMap<usize, bool>,
+    /// `p[1]` where p is a tuple (keyed by the Index expression): (its number of parts, which one)
+    pub tuple_parts: HashMap<usize, (usize, usize)>,
+    /// the program has a `//` (lowered to `/`)
+    pub floor_div: bool,
     /// `p.x` / `p.with(..)` (keyed by that expression): the record type it resolved to.
     pub records: HashMap<usize, String>,
     /// A trait method used at a known type: the impl function to call directly (`show@Shape`).
@@ -214,7 +218,7 @@ impl TypeInfo {
     /// Does the program use syntax that `records::desugar` lowers (record access/update, loops
     /// over maps and sets)?
     pub fn needs_lowering(&self) -> bool {
-        !self.records.is_empty() || !self.iters.is_empty() || !self.repeats.is_empty() || self.contracts
+        !self.records.is_empty() || !self.iters.is_empty() || !self.repeats.is_empty() || !self.tuple_parts.is_empty() || self.floor_div || self.contracts
     }
 }
 
@@ -242,6 +246,8 @@ struct Checker {
     tries: Vec<(usize, &'static str)>,
     /// `s * n` / `xs * n` repetitions (by expression)
     repeats: Vec<(usize, bool)>,
+    tuple_parts: Vec<(usize, (usize, usize))>,
+    floor_div: bool,
     /// `a * b` with `a` not yet known: (a, b, span, b's span, at)
     deferred_mul: Vec<(Type, Type, Span, Span, usize)>,
     deferred_try: Vec<(Type, Type, Type, Span, usize)>,
@@ -264,7 +270,7 @@ struct Checker {
     givens: Vec<(Type, String)>,
     /// references to top-level functions and methods: (expression, instantiated type, name)
     rec_inst: Vec<(usize, Type, String)>,
-    deferred_index: Vec<(Type, Type, Span, Type)>, // (base, element, span, index)
+    deferred_index: Vec<(Type, Type, Span, Type, Place)>, // (base, element, span, index, which)
     /// `x in c`, `remove(c, x)`, `for x in c`: (container, element, span, kind, at)
     deferred_member: Vec<(Type, Type, Span, &'static str, usize)>,
     /// `for` loops over a Map or Set (keyed by the loop's iterable): what to iterate instead
@@ -314,6 +320,18 @@ pub const TYPE_SIZE_LIMIT: u64 = 100_000;
 
 fn terr(span: Span, msg: impl Into<String>) -> Error {
     Error::new(span, msg).kind("type error")
+}
+
+/// What an index that isn't settled yet is for: read at this expression, with this number if it is
+/// written out, or assigned to.
+#[derive(Clone, Copy)]
+enum Place {
+    Read(usize, Option<i64>),
+    Assigned,
+}
+
+fn tuple_assign(span: Span) -> Error {
+    terr(span, "a tuple can't be changed in place: build a new one, such as `p = (x, p[1])`")
 }
 
 pub fn edit_distance(a: &str, b: &str) -> usize {
@@ -392,6 +410,31 @@ impl Checker {
         cur
     }
 
+    /// The type of one part of a tuple whose parts have the types `parts`, noted for `records::desugar`.
+    fn tuple_part(&mut self, parts: &[Type], place: Place, span: Span) -> TResult<Type> {
+        let n = parts.len();
+        match place {
+            Place::Assigned => Err(tuple_assign(span)),
+            Place::Read(_, None) => Err(terr(span, "a tuple's part is chosen by a number written in the program, such as `p[0]`: its parts can have different types")),
+            Place::Read(at, Some(k)) if k >= 0 && (k as usize) < n => {
+                self.tuple_parts.push((at, (n, k as usize)));
+                Ok(parts[k as usize].clone())
+            }
+            Place::Read(_, Some(k)) => Err(terr(span, format!("a tuple of {} parts has no part {}: they are numbered from 0", n, k))),
+        }
+    }
+
+    /// Branches or arms of different types. When one gives nothing (Unit) and the other a value,
+    /// the value was probably not wanted: point at it and say how to ignore it.
+    fn branches_differ(&self, at: Span, first_at: Span, msg: String, this: &Type, other: &Type) -> Error {
+        let unit = |t: &Type| matches!(self.shallow(t), Type::Con(n, _) if n == "Unit");
+        match (unit(this), unit(other)) {
+            (false, true) => terr(at, format!("{} (if this value isn't needed, write `let _ = ` before it)", msg)),
+            (true, false) => terr(first_at, format!("{} (if the value here isn't needed, write `let _ = ` before it)", msg)),
+            _ => terr(at, msg),
+        }
+    }
+
     fn occurs(&self, v: u32, t: &Type) -> bool {
         match self.shallow(t) {
             Type::Var(w) => v == w,
@@ -416,7 +459,13 @@ impl Checker {
                     return Err(terr(span, format!("expected a function taking {} argument(s), found one taking {}", a2.len() - 1, a1.len() - 1)));
                 }
                 if n1 != n2 || a1.len() != a2.len() {
-                    return Err(terr(span, format!("expected {}, found {}", self.show(&b), self.show(&a))));
+                    // (`fn second(p): p[1]` is taken to index a list, unless its type says otherwise)
+                    let hint = if n2 == "List" && crate::parser::tuple_size(n1).is_some() {
+                        format!(" (a function that indexes a tuple needs its type written, such as `p: {}`)", self.show(&a))
+                    } else {
+                        String::new()
+                    };
+                    return Err(terr(span, format!("expected {}, found {}{}", self.show(&b), self.show(&a), hint)));
                 }
                 if Rc::ptr_eq(a1, a2) {
                     return Ok(()); // same shared arguments: nothing to do
@@ -769,7 +818,16 @@ impl Checker {
                         }
                         return Ok(tvars[n].clone());
                     }
-                    _ => return Err(terr(span, format!("unknown type `{}`", n))),
+                    _ => {
+                        // the same name in an imported file (`Order` for `tools.Order`), else a near miss
+                        let tail = format!(".{}", n);
+                        let builtin = ["Int", "Float", "Bool", "Str", "Unit", "List", "Map", "Set", "Sys", "Net", "Dir"];
+                        let known = self.adts.keys().map(|k| k.as_str()).filter(|k| !k.contains(['#', '<'])).chain(builtin);
+                        let mut near: Vec<(usize, &str)> = known.map(|k| (if k.ends_with(&tail) { 0 } else { edit_distance(n, k) }, k)).filter(|(d, _)| *d <= 2 && *d < n.len()).collect();
+                        near.sort();
+                        let hint = near.first().map_or(String::new(), |(_, k)| format!(" — did you mean `{}`?", k));
+                        return Err(terr(span, format!("unknown type `{}`{}", n, hint)));
+                    }
                 };
                 if args.len() != arity {
                     return Err(terr(span, format!("type `{}` takes {} type argument(s), got {}", n, arity, args.len())));
@@ -890,7 +948,8 @@ impl Checker {
                                 self.deferred.push((it, "Key".into(), *span));
                             }
                             // not known yet: decided with the other index constraints
-                            Type::Var(_) => self.deferred_index.push((local_ty.clone(), vt, ix.span, it)),
+                            Type::Con(n, _) if crate::parser::tuple_size(&n).is_some() => return Err(tuple_assign(ix.span)),
+                            Type::Var(_) => self.deferred_index.push((local_ty.clone(), vt, ix.span, it, Place::Assigned)),
                             _ => {
                                 self.unify(&it, &con("Int"), ix.span)?;
                                 self.unify(&local_ty, &list(vt), value.span)?;
@@ -1080,6 +1139,16 @@ impl Checker {
                         self.deferred_mul.push((lt.clone(), rt, sp, r.span, addr(e)));
                         Ok(lt)
                     }
+                    BinOp::FloorDiv => {
+                        for (t, at) in [(&lt, l.span), (&rt, r.span)] {
+                            if matches!(self.resolve(t), Type::Con(n, _) if n == "Float") {
+                                return Err(terr(sp, "`//` divides Ints: for Floats, write `floor(a / b)`"));
+                            }
+                            self.unify(t, &con("Int"), at)?;
+                        }
+                        self.floor_div = true;
+                        Ok(con("Int"))
+                    }
                     _ => {
                         self.unify(&rt, &lt, r.span)?;
                         self.deferred.push((lt.clone(), "Num".into(), sp));
@@ -1159,6 +1228,7 @@ impl Checker {
             ExprKind::Index(b, i) => {
                 let bt = self.expr(b)?;
                 let it = self.expr(i)?;
+                let place = Place::Read(addr(e), if let ExprKind::Int(k) = i.kind { Some(k) } else { None });
                 self.rec_index.push((addr(e), bt.clone()));
                 match self.resolve(&bt) {
                     Type::Con(n, _) if n == "Str" => {
@@ -1170,11 +1240,12 @@ impl Checker {
                         self.deferred.push((it, "Key".into(), sp));
                         Ok(a[1].clone())
                     }
+                    Type::Con(n, a) if crate::parser::tuple_size(&n).is_some() => self.tuple_part(&a, place, i.span),
                     Type::Var(_) => {
                         // Not known yet: decide once the base type is known (List[a] -> a, Str -> Str,
                         // Map[k, v] -> v).
                         let r = self.fresh();
-                        self.deferred_index.push((bt, r.clone(), b.span, it));
+                        self.deferred_index.push((bt, r.clone(), i.span, it, place));
                         Ok(r)
                     }
                     _ => {
@@ -1187,15 +1258,19 @@ impl Checker {
             }
             ExprKind::If(branches, els) => {
                 let result = self.fresh();
-                for (c, b) in branches {
+                let mut first_at = sp;
+                for (i, (c, b)) in branches.iter().enumerate() {
                     let ct = self.expr(c)?;
                     self.unify(&ct, &con("Bool"), c.span)?;
                     let bt = self.block(b)?;
                     if els.is_some() {
                         let at = b.last().map_or(sp, stmt_span);
                         self.unify(&bt, &result, at).map_err(|_| {
-                            terr(at, format!("`if` branches have different types: this one is {}, another is {}", self.show(&bt), self.show(&result)))
+                            self.branches_differ(at, first_at, format!("`if` branches have different types: this one is {}, another is {}", self.show(&bt), self.show(&result)), &bt, &result)
                         })?;
+                        if i == 0 {
+                            first_at = at;
+                        }
                     }
                 }
                 // `if false: [] else: e` is how the parser makes a list pattern's value a List (#15)
@@ -1208,7 +1283,7 @@ impl Checker {
                             if list_pattern {
                                 return terr(sp, format!("a list pattern takes a List apart, found {}", self.show(&bt)));
                             }
-                            terr(at, format!("`if` branches have different types: `else` is {}, but the others are {}", self.show(&bt), self.show(&result)))
+                            self.branches_differ(at, first_at, format!("`if` branches have different types: `else` is {}, but the others are {}", self.show(&bt), self.show(&result)), &bt, &result)
                         })?;
                         Ok(result)
                     }
@@ -1218,14 +1293,16 @@ impl Checker {
             ExprKind::Match(scrut, arms) => {
                 let st = self.expr(scrut)?;
                 let result = self.fresh();
+                let mut first_at = None;
                 for arm in arms {
                     self.scopes.push(HashMap::new());
                     self.pattern(&arm.pattern, &st, arm.span)?;
                     let bt = self.block(&arm.body)?;
                     let at = arm.body.last().map_or(arm.span, stmt_span);
                     self.unify(&bt, &result, at).map_err(|_| {
-                        terr(at, format!("match arms have different types: this one is {}, earlier ones are {}", self.show(&bt), self.show(&result)))
+                        self.branches_differ(at, first_at.unwrap_or(at), format!("match arms have different types: this one is {}, earlier ones are {}", self.show(&bt), self.show(&result)), &bt, &result)
                     })?;
+                    first_at.get_or_insert(at);
                     self.scopes.pop();
                 }
                 self.check_exhaustive(&st, arms, sp)?;
@@ -1587,7 +1664,7 @@ impl Checker {
             let mul_progress = self.deferred_mul.len() < mul_before;
             let before = pending.len();
             let mut still = Vec::new();
-            for (base, r, span, it) in pending {
+            for (base, r, span, it, place) in pending {
                 match self.resolve(&base) {
                     Type::Con(n, _) if n == "Str" => {
                         self.unify(&it, &con("Int"), span)?;
@@ -1603,7 +1680,11 @@ impl Checker {
                         self.unify(&base, &map_t(it.clone(), r), span)?;
                         self.deferred.push((it, "Key".into(), span));
                     }
-                    Type::Var(_) => still.push((base, r, span, it)),
+                    Type::Con(n, a) if crate::parser::tuple_size(&n).is_some() => {
+                        let t = self.tuple_part(&a, place, span)?;
+                        self.unify(&r, &t, span)?
+                    }
+                    Type::Var(_) => still.push((base, r, span, it, place)),
                     _ => {
                         self.unify(&it, &con("Int"), span)?;
                         self.unify(&base, &list(r), span)?
@@ -1623,7 +1704,7 @@ impl Checker {
                     self.solve_mul(&m, true)?;
                 }
                 // No progress: default the rest to lists.
-                for (base, r, span, it) in still {
+                for (base, r, span, it, _) in still {
                     self.unify(&it, &con("Int"), span)?;
                     self.unify(&base, &list(r), span)?;
                 }
@@ -1936,7 +2017,7 @@ thread_local! {
 pub fn check_incremental(prog: &Program, key: u64) -> Result<Checked, Error> {
     let reuse = MODULE_TYPES.with(|m| m.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, s)| s.clone()));
     let fresh = reuse.is_none();
-    let r = check_with(prog, reuse);
+    let r = check_with(prog, reuse, false);
     if let Ok(c) = &r {
         if fresh {
             MODULE_TYPES.with(|m| *m.borrow_mut() = Some((key, c.module_schemes.clone())));
@@ -1946,7 +2027,14 @@ pub fn check_incremental(prog: &Program, key: u64) -> Result<Checked, Error> {
 }
 
 pub fn check(prog: &Program) -> Result<Checked, Error> {
-    check_with(prog, None)
+    check_with(prog, None, false)
+}
+
+/// The first error of a program with holes (every.rs). `key`: reuse the modules' types, as
+/// `check_incremental` does, but never record any: a hole's type is no function's type.
+pub fn check_holes(prog: &Program, key: Option<u64>) -> Option<Error> {
+    let reuse = key.and_then(|key| MODULE_TYPES.with(|m| m.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, s)| s.clone())));
+    check_with(prog, reuse, true).err()
 }
 
 /// a function whose type depends only on module code
@@ -1954,7 +2042,7 @@ fn reusable(f: &FnDef) -> bool {
     f.span.line >= crate::modules::LINE_BASE && matches!(f.origin, FnOrigin::User | FnOrigin::Impl { .. })
 }
 
-fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<Checked, Error> {
+fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>, holes: bool) -> Result<Checked, Error> {
     CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let uses_spawn = mentions(prog, "spawn");
     let mut c = Checker {
@@ -1963,6 +2051,8 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
         adt_params: HashMap::new(),
         tries: vec![],
         repeats: vec![],
+        tuple_parts: vec![],
+        floor_div: false,
         deferred_mul: vec![],
         deferred_try: vec![],
         deferred_field: vec![],
@@ -2004,6 +2094,12 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
         rec_pats: vec![],
         rec_fns: vec![],
     };
+
+    if holes {
+        let t = c.fresh();
+        let s = c.generalize(&t);
+        c.globals.insert(crate::every::HOLE.into(), s);
+    }
 
     // 1. type definitions: names first (so types can be recursive), then fields
     let mut fns: Vec<&FnDef> = Vec::new();
@@ -2446,6 +2542,8 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>) -> Result<
         info.tries.insert(*a, k);
     }
     info.repeats.extend(c.repeats.iter().copied());
+    info.tuple_parts.extend(c.tuple_parts.iter().copied());
+    info.floor_div = c.floor_div;
     for (a, adt) in &c.records {
         info.records.insert(*a, adt.clone());
     }

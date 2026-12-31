@@ -400,11 +400,17 @@ fn analyze(path: &str, text: &str) -> (Vec<J>, Option<Analysis>) {
     }
     lap("lint");
     // 32d: the modules' types are reused while the modules are unchanged
+    let before = t0.elapsed();
     let checked = crate::types::check_incremental(&prog, crate::modules::modules_fingerprint());
+    let took = t0.elapsed() - before;
     lap("check");
     match checked {
         Err(e) => {
-            diag_from(&e.render(path, text), &mut diags);
+            // a check is repeated for each further error. Someone may be typing: only while one more
+            // as long as this one still fits in 40 ms, counted from the keystroke
+            let key = crate::modules::modules_fingerprint();
+            let errors = crate::every::type_errors(&prog, e, std::time::Duration::from_millis(40).saturating_sub(t0.elapsed()), took, &|p| crate::types::check_holes(p, Some(key)));
+            diag_from(&crate::every::render(&errors, path, text), &mut diags);
             (diags, None)
         }
         Ok(c) => {

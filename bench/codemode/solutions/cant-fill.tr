@@ -1,0 +1,38 @@
+import "tools.tr"
+
+fn all_orders(n: Net, status: Str) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, status, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn all_stock(n: Net) -> Result[List[tools.StockItem], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_stock(n, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[List[Int], Str]:
+  let stock = all_stock(n)?
+  let price = {i.sku: i.price_cents for i in stock}
+  var have = {i.sku: i.quantity for i in stock}
+  var ids = []
+  for o in sort_by(all_orders(n, "pending")?, fn(o) => (o.placed, o.id)):
+    let units = o.total_cents / price[o.sku]
+    if units <= have[o.sku]:
+      have[o.sku] = have[o.sku] - units
+    else:
+      tools.cancel_order(n, o.id)?
+      ids = push(ids, o.id)
+  Ok(sort(ids))
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

@@ -1,0 +1,21 @@
+import "tools.tr"
+
+fn all_orders(status: Str) -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(status, next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> Int:
+  var paid = 0
+  for o in all_orders("delivered"):
+    let cents = o.total_cents * 15 / 100 - o.refunded_cents
+    if o.placed < "2026-11-01" and cents > 0:
+      tools.refund_order(o.id, cents)
+      paid += cents
+  paid
+
+print(f"ANSWER: {go()}")

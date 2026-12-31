@@ -1,0 +1,31 @@
+import "tools.tr"
+
+fn all_customers(n: Net) -> Result[List[tools.Customer], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_customers(n, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn pending(n: Net) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, "pending", next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[List[Int], Str]:
+  let sam = [c.id for c in all_customers(n)? if c.email == "s.lee@example.net"]
+  let ids = [o.id for o in pending(n)? if o.customer_id in sam]
+  for id in ids:
+    tools.cancel_order(n, id)?
+  Ok(ids)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

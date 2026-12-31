@@ -33,4 +33,10 @@ step "7. docs site and gallery"
 python3 tools/site.py "${TMPDIR:-/tmp}/trine-site"
 python3 tools/gallery.py --check
 
+step "8. the compiler as WebAssembly (the playground; needs rustup target wasm32-wasip1 and pip's wasmtime)"
+RUSTFLAGS="-C link-arg=-zstack-size=268435456" cargo build --release --target wasm32-wasip1 2>&1 | tail -1
+out=$(python3 tools/playground_check.py target/wasm32-wasip1/release/trine.wasm 2>&1) || { echo "$out"; exit 1; }
+echo "$out" | tail -1
+node playground/test_node.mjs target/wasm32-wasip1/release/trine.wasm
+
 printf '\nautomated checks passed; now the by-hand items in docs/RELEASE.md\n'

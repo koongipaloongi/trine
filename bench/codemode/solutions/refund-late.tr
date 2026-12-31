@@ -1,0 +1,21 @@
+import "tools.tr"
+
+fn late_orders(n: Net) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, "late", next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[Int, Str]:
+  let old = [o for o in late_orders(n)? if o.placed < "2026-11-01"]
+  for o in old:
+    tools.refund_order(n, o.id, o.total_cents - o.refunded_cents)?
+  Ok(len(old))
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

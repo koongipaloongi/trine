@@ -41,7 +41,7 @@ where true false and or not`, and `_`. Contextual words (identifiers except in t
 `as`, `pub`, `const`, `extern`, `yields`, `yield`, `with`.
 
 Operators and punctuation: `( ) [ ] { } , : -> => = == != < <= > >= + - * / % | . ?`, and the
-updates `+= -= *= /= %=`.
+updates `+= -= *= /= //= %=`.
 
 ### 1.3 Layout
 
@@ -111,7 +111,7 @@ block     = expr | target '=' expr                 -- on the same line
 stmt      = ('let' | 'var') ident (':' type)? '=' expr NEWLINE
           | ('let' | 'var') tuplepat '=' expr NEWLINE   -- destructuring (§3.10)
           | target '=' expr NEWLINE               -- target: ident ('[' expr ']')* | tuple of targets
-          | target ('+=' | '-=' | '*=' | '/=' | '%=') expr NEWLINE   -- `t += e` is `t = t + e`
+          | target ('+=' | '-=' | '*=' | '/=' | '//=' | '%=') expr NEWLINE   -- `t += e` is `t = t + e`
           | 'while' expr ':' block
           | 'for' (ident | '_' | tuplepat) 'in' expr ':' block   -- a List, Map, Set, Str (its characters) or generator
           | 'return' expr? NEWLINE
@@ -131,7 +131,7 @@ not       = 'not' not | cmp
 cmp       = coalesce (('==' | '!=' | '<' | '<=' | '>' | '>=' | 'in') coalesce)?   -- no chaining
 coalesce  = add ('??' coalesce)?                   -- `opt ?? default`, grouped to the right
 add       = mul (('+' | '-') mul)*
-mul       = unary (('*' | '/' | '%') unary)*
+mul       = unary (('*' | '/' | '//' | '%') unary)*
 unary     = '-' unary | postfix
 postfix   = primary ( '(' args? ')' | '[' expr ']' | '[' expr? ':' expr? ']' | '.' ident
                     | '.' 'with' '(' named ')' | '?' )*         -- '[a:b]': a slice (§4)
@@ -287,13 +287,15 @@ in annotations (`fn f(p: (Int, Str)) -> (Int, Int)`); `(T)` is just `T` and `()`
 A tuple is a data value like a one-constructor type: `==`, map keys and set elements work when
 its elements do, and `match` can take it apart (`(0, y) => ...`); a match on a tuple needs a
 catch-all arm unless one arm matches everything. It prints as it is written: `(1, "a")`.
+`p[0]` (since 1.3) is a part by its place, from 0: the index must be a whole number written in the
+program, since the parts can have different types. A part can't be assigned to.
 
 A parameter may be a tuple too: `fn((name, age)) => age`, `fn area((w, h)): w * h`.
 
 `let (a, (b, _)) = e` and `var (a, b) = e` bind each name to its part (`var` makes each one
 mutable); `for (k, v) in xs:` takes each element apart. Only names, `_` and nested tuples may
 appear there (other patterns could fail to match: use `match`). The parser rewrites them to one
-`let` per name.
+`let` per name. `let _ = e` (since 1.3) runs `e` and ignores its value.
 
 A **list pattern** in a `match` arm takes a List apart: `[p1, ..., pn]` matches a list of exactly
 n elements, each matching its pattern; one `..` among them (`[first, ..rest]`, `[..init, last]`,
@@ -349,7 +351,8 @@ A contract is part of the definition's hash (the Trine documentation's contracts
   Ints is floor division (rounding toward negative infinity) and `%` its matching remainder,
   with the sign of the divisor, so `a == (a / b) * b + a % b`: `7 / -2` is `-4` and `7 % -2`
   is `-1`, as in Python. `%` on Floats takes the sign of the divisor too. Dividing by zero is
-  an error. Float is IEEE-754 double; comparing NaN with `< <= > >=` is an error.
+  an error. `a // b` (since 1.3) is `a / b` for Ints only: Floats are refused, since a rounded
+  quotient is `floor(a / b)`. Float is IEEE-754 double; comparing NaN with `< <= > >=` is an error.
 - Slices: `x[a:b]` is a new List or Str holding elements (characters) `a` to `b - 1` of `x`;
   `x[:b]` starts at 0 and `x[a:]` runs to the end. They need `0 <= a <= b <= len(x)`: anything
   else is an error (`slice [2:9] is out of bounds for a string of length 5`), as an index out

@@ -1039,6 +1039,7 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("generic_mismatch", "type-mismatch", false),
         ("generic_unknown_param", "unknown-type-variable", true),
         ("immutable", "immutable", true),
+        ("json_of_data", "type-mismatch", true),
         ("map_float_key", "not-a-key", false),
         ("map_in_int", "bad-in", false),
         ("map_missing_key", "missing-key", false),
@@ -1062,6 +1063,13 @@ fn json_diagnostics_have_codes_and_mechanical_fixes_repair_programs() {
         ("trait_missing_where", "missing-where", true),
         ("trait_not_general", "impl-not-general", false),
         ("try_error_types", "try-error-type", true),
+        ("tuple_assign", "tuple-part", false),
+        ("tuple_index_range", "tuple-part", false),
+        ("tuple_index_variable", "tuple-part", false),
+        ("tuple_untyped", "tuple-part", false),
+        ("unknown_type", "unknown-type", true),
+        ("unused_branch_value", "branch-types", true),
+        ("whole_division_floats", "whole-division", false),
         ("try_not_option", "try-not-option", true),
         ("try_wrong_return", "try-return-type", true),
         ("typo", "unknown-name", true),
@@ -3790,4 +3798,246 @@ fn windows_device_names_are_refused() {
         assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}: {}", e, String::from_utf8_lossy(&o.stderr));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 1.3: `let _ = e` runs `e` and ignores its value, the same on every engine; the linter and the
+/// formatter take it as it is; `var _` stays an error.
+#[test]
+fn a_value_can_be_ignored() {
+    let p = root().join("tests/language/ignored.tr");
+    let p = p.to_str().unwrap();
+    let want = "saving -1\nsaving 1\nsaving 2\nOk(\"both saved\")\nsaving 1\nsaving -2\nErr(\"negative\")\nskipped\nsaving 1\n";
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p, engine]);
+        assert!(ok && out.replace("\r\n", "\n") == want, "{}: {}{}", engine, out, err);
+    }
+    let (ok, out, err) = trine(&["lint", p]);
+    assert!(ok && !format!("{}{}", out, err).contains("warning"), "{}{}", out, err);
+    let (ok, _, err) = trine(&["fmt", p, "--check"]);
+    assert!(ok, "{}", err);
+    let f = std::env::temp_dir().join(format!("trine-var-ignored-{}.tr", std::process::id()));
+    std::fs::write(&f, "fn main():\n  var _ = 1\n").unwrap();
+    let (ok, _, err) = trine(&["check", f.to_str().unwrap()]);
+    let _ = std::fs::remove_file(&f);
+    assert!(!ok && err.contains("expected variable name"), "{}", err);
+}
+
+/// 1.3: a type from an imported file, written without the file's name, gets that name as its fix.
+#[test]
+fn an_imported_type_without_its_module_is_fixed() {
+    let d = std::env::temp_dir().join(format!("trine-imported-type-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("shop.tr"), "pub type Order =\n  | Order(id: Int)\n\npub fn first() -> Order:\n  Order(7)\n").unwrap();
+    let main = d.join("main.tr");
+    std::fs::write(&main, "import \"shop.tr\"\n\nfn ids(xs: List[Order], more: Option[Order]) -> List[Int]:\n  [x.id for x in xs]\n\nfn main():\n  print(ids([shop.first()], None))\n").unwrap();
+    let p = main.to_str().unwrap();
+    let (ok, _, err) = trine(&["check", p, "--json"]);
+    assert!(!ok && err.contains("\"code\":\"unknown-type\"") && err.contains("did you mean `shop.Order`?"), "{}", err);
+    let (_, out, _) = trine(&["fix", p, "--apply"]);
+    assert!(out.contains("checks"), "{}", out);
+    let (ok, out, err) = trine(&["run", p, "--vm"]);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(ok && out.trim() == "[7]", "{}{}", out, err);
+}
+
+fn engines_agree(file: &str, want: &str) {
+    let p = root().join("tests/language").join(file);
+    let p = p.to_str().unwrap();
+    for engine in ["--interp", "--vm", "--native"] {
+        let (ok, out, err) = trine(&["run", p, engine]);
+        assert!(ok && out.replace("\r\n", "\n") == want, "{} {}: {}{}", file, engine, out, err);
+    }
+    let (ok, _, err) = trine(&["fmt", p, "--check"]);
+    assert!(ok, "{}", err);
+}
+
+/// 1.3: `p[1]` is a part of a tuple, on every engine, in constants and through generic code.
+#[test]
+fn tuple_parts_by_place() {
+    engines_agree("tuple_parts.tr", "[\"c\", \"a\", \"b\"] a\n2 x 13\nseven 1.5 (\"z\", 1) 4\n(1, \"a\") 2\nb2\n");
+    for (f, want) in [
+        ("tuple_index_range", "a tuple of 2 parts has no part 2: they are numbered from 0"),
+        ("tuple_index_variable", "a tuple's part is chosen by a number written in the program, such as `p[0]`"),
+        ("tuple_assign", "a tuple can't be changed in place: build a new one"),
+        ("tuple_untyped", "a function that indexes a tuple needs its type written, such as `p: (Int, Int)`"),
+    ] {
+        let (ok, _, err) = trine(&["check", root().join(format!("tests/errors/{}.tr", f)).to_str().unwrap()]);
+        assert!(!ok && err.contains(want), "{}: {}", f, err);
+    }
+}
+
+/// 1.3: `//` is whole division on Ints; on Floats it is refused, since `/` would answer 3.5
+/// where Python's `//` answers 3.0.
+#[test]
+fn whole_division_is_for_ints() {
+    engines_agree("whole_division.tr", "3 -4 -4 4 3 8\n14 [0, 0, 1, 1, 2] 2\n");
+    let (ok, _, err) = trine(&["check", root().join("tests/errors/whole_division_floats.tr").to_str().unwrap()]);
+    assert!(!ok && err.contains("`//` divides Ints: for Floats, write `floor(a / b)`"), "{}", err);
+}
+
+/// 1.3: `sort(xs)` alone on a line changes nothing. `check`, `lint` and `run` say so (each run,
+/// cached or not); the program still runs, as before.
+#[test]
+fn a_result_thrown_away_is_a_warning() {
+    let d = std::env::temp_dir().join(format!("trine-thrown-away-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("main.tr");
+    let p = f.to_str().unwrap();
+    let write = |s: &str| std::fs::write(&f, s).unwrap();
+    write("fn main():\n  var xs = [3, 1]\n  sort(xs)\n  for x in [5]:\n    push(xs, x)\n  if len(xs) == 2:\n    reverse(xs)\n  xs[0] == 4\n  print(xs)\n");
+    let want = "`sort` gives a new value and leaves `xs` as it was: write `xs = sort(xs)`";
+    for args in [vec!["check", p], vec!["lint", p], vec!["run", p, "--vm"], vec!["run", p], vec!["run", p]] {
+        let (ok, out, err) = trine(&args);
+        assert!(ok && err.contains(want) && err.contains("`push` gives") && err.contains("`reverse` gives") && err.contains("this comparison does nothing"), "{:?}: {}{}", args, out, err);
+        assert!(args[0] != "run" || out.trim() == "[3, 1]", "{}", out);
+        assert!(!err.contains("never reassigned"), "{}", err);
+    }
+    let (_, out, _) = trine(&["fix", p, "--apply"]);
+    assert!(out.contains("checks"), "{}", out);
+    let (_, out, err) = trine(&["run", p, "--vm"]);
+    assert_eq!(out.trim(), "[1, 3, 5]", "{}", err);
+    // used, ignored on purpose, a value of the last line, or the program's own `sort`: no warning
+    write("fn sort(xs: List[Int]) -> Int:\n  print(\"mine\")\n  1\n\nfn last(xs: List[Int]) -> List[Int]:\n  reverse(xs)\n\nfn pick(b: Bool) -> List[Int]:\n  if b:\n    reverse([1, 2])\n  else:\n    push([1], 2)\n\nfn main():\n  sort([1])\n  let _ = push([1], 2)\n  print(last([1, 2]), pick(true))\n");
+    let (ok, _, err) = trine(&["check", p]);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(ok && !err.contains("warning"), "{}", err);
+}
+
+/// The README's demo: the word count works with the notes folder granted, the theft
+/// does not, and without the notes grant nothing is read at all.
+#[test]
+fn the_readme_demo_blocks_the_theft() {
+    let demo = root().join("examples/demo");
+    for engine in ["--interp", "--vm"] {
+        let run = |dir: &std::path::Path, file: &str, grant: &str| {
+            let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(["run", file, engine, grant]).env("TRINE_NO_CACHE", "1").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+        };
+        assert_eq!(run(&demo, "wordcount.tr", "--allow-read=notes"), "10 words\nBLOCKED: '../private/passwords.txt' is outside the directory\n");
+        assert!(run(&demo, "wordcount.tr", "--allow-read=private").starts_with("BLOCKED: no permission for 'notes'"));
+    }
+}
+
+/// The error lines of `trine check` on `src`, as (line, message)
+fn errors_of(tag: &str, src: &str) -> Vec<(u32, String)> {
+    let (ok, _, err) = on_source(tag, src, &["check"]);
+    assert!(!ok, "{}: should not check:\n{}", tag, src);
+    err.lines()
+        .filter_map(|l| {
+            let (_, rest) = l.split_once("c.tr:")?;
+            let mut p = rest.splitn(4, ':');
+            let line = p.next()?.parse().ok()?;
+            p.next()?;
+            p.next()?;
+            Some((line, p.next()?.trim().to_string()))
+        })
+        .collect()
+}
+
+fn error_lines(tag: &str, src: &str) -> Vec<u32> {
+    errors_of(tag, src).into_iter().map(|e| e.0).collect()
+}
+
+#[test]
+fn check_reports_every_mistake() {
+    // one mistake in each of three functions, and two in one function
+    assert_eq!(error_lines("three", "fn a():\n  1 + \"a\"\n\nfn b():\n  print(nope)\n\nfn c(x: Int):\n  x\n\nfn main(sys):\n  c(\"s\")\n  a()\n"), [2, 5, 11]);
+    assert_eq!(error_lines("two", "fn main(sys):\n  let x = 1 + \"a\"\n  print(x)\n  print(nope)\n  let y = 2\n  y = 3\n"), [2, 4, 6]);
+    // inside branches, loops and lambdas
+    assert_eq!(error_lines("nested", "fn main(sys):\n  for i in range(0, 3):\n    if i > \"a\":\n      print(nope)\n    else:\n      print(i + \"b\")\n"), [3, 4, 6]);
+    // a constant doesn't hide the rest
+    assert_eq!(error_lines("const", "const K = 3\n\nfn a():\n  K + \"a\"\n\nfn main(sys):\n  print(nope)\n"), [4, 7]);
+    // syntax: each broken definition
+    assert_eq!(error_lines("syntax", "fn a():\n  let = 3\n\nfn ok():\n  1\n\nfn b():\n  1 +\n\nfn main(sys):\n  print(1))\n"), [2, 8, 11]);
+    // names that don't exist are each a mistake; one value that fits nowhere on a line is one
+    assert_eq!(error_lines("line", "fn main(sys):\n  print(nope + nada)\n  var xs = [1]\n  xs = [\"a\", \"b\", \"c\"]\n"), [2, 2, 4]);
+    // signatures
+    assert_eq!(error_lines("types", "type A = MkA(Strin)\n\nfn f(x: Itn):\n  x\n\nfn main(sys):\n  print(nope)\n"), [1, 3, 7]);
+    // every command that checks first says the same, and counts them
+    let src = "fn a():\n  1 + \"a\"\n\nfn main(sys):\n  print(nope)\n";
+    for cmd in [&["check"][..], &["run", "--vm"], &["build"]] {
+        let (ok, _, err) = on_source("cmds", src, cmd);
+        assert!(!ok && err.contains("c.tr:2:") && err.contains("c.tr:5:") && err.contains("2 errors"), "{:?}: {}", cmd, err);
+    }
+    // --json: one object per line, nothing else
+    let (_, _, err) = on_source("json", src, &["check", "--json"]);
+    let ls: Vec<&str> = err.lines().collect();
+    assert!(ls.len() == 2 && ls.iter().all(|l| l.starts_with("{\"file\":")), "{}", err);
+}
+
+#[test]
+fn one_mistake_is_reported_once() {
+    let cases: &[(&str, &str, &[u32])] = &[
+        // what a broken definition would have given isn't blamed on its users
+        ("value", "fn main(sys):\n  let x = nope\n  print(x.name)\n  print(x.size + 1)\n", &[2]),
+        ("looped", "fn main(sys):\n  let xs = nope\n  for x in xs:\n    print(x + 1)\n  print(xs[0])\n  print(len(xs))\n", &[2]),
+        ("tuple", "fn main(sys):\n  let p = nope\n  print(p[1])\n  let (a, b) = p\n  print(a + b)\n", &[2]),
+        ("tried", "fn f():\n  let v = nope()?\n  Ok(v + 1)\n\nfn main(sys):\n  match f():\n    Ok(n) => print(n)\n    Err(e) => print(e)\n", &[2]),
+        ("callee", "fn f(x):\n  nope(x)\n\nfn main(sys):\n  let r = f(1)\n  print(r.name)\n  print(f(\"a\"))\n", &[2]),
+        ("sig", "type P = P(name: Str)\n\nfn f(x: Pp) -> Int:\n  len(x.name)\n\nfn main(sys):\n  print(f(P(\"a\")) + 1)\n", &[3]),
+        ("typedef", "type P = P(name: Strin)\n\nfn f(p: P):\n  p.name\n\nfn main(sys):\n  print(f(P(\"a\")))\n", &[1]),
+        ("twice", "fn f(x):\n  x\n\nfn f(x):\n  x + 1\n\nfn main(sys):\n  print(f(1))\n", &[4]),
+        ("trait", "trait Show:\n  fn show(self) -> Str\n\ntype A = A(Int)\n\nimpl Show for A:\n  fn shw(self):\n    \"a\"\n\nfn main(sys):\n  print(show(A(1)))\n", &[]),
+        // one unknown name used again in the same function
+        ("again", "fn main(sys):\n  let coutn = 1\n  print(count)\n  print(count + 1)\n", &[3]),
+        ("bracket", "fn a():\n  print((1 + 2)\n\nfn b():\n  2\n\nfn main(sys):\n  b()\n", &[]),
+    ];
+    for (tag, src, want) in cases {
+        let got = errors_of(tag, src);
+        assert_eq!(got.len(), 1, "{}: {:?}", tag, got);
+        if !want.is_empty() {
+            assert_eq!(got[0].0, want[0], "{}: {:?}", tag, got);
+        }
+    }
+}
+
+/// Break one `let` of an example at a time: the one mistake is the one error, whatever uses it.
+#[test]
+fn a_broken_let_never_causes_other_errors() {
+    let dir = std::env::temp_dir().join(format!("trine-onelet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut n = 0;
+    for ent in std::fs::read_dir("examples").unwrap() {
+        let p = ent.unwrap().path();
+        if p.extension().map_or(true, |x| x != "tr") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
+        if src.lines().any(|l| l.starts_with("import ")) {
+            continue;
+        }
+        let lines: Vec<&str> = src.lines().collect();
+        let lets: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with("  ") && lines[i].trim_start().starts_with("let ") && lines[i].contains(" = ") && !lines[i].trim_end().ends_with(['(', '[', '{', ':', ','])).collect();
+        for &i in lets.iter().step_by(lets.len() / 3 + 1) {
+            let mut l: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+            let at = l[i].find(" = ").unwrap();
+            l[i].truncate(at);
+            l[i].push_str(" = nope_zz");
+            let f = dir.join("c.tr");
+            std::fs::write(&f, l.join("\n") + "\n").unwrap();
+            let (ok, _, err) = trine(&["check", f.to_str().unwrap()]);
+            let errs = err.lines().filter(|l| l.contains("c.tr:") && l.contains(" error: ")).count();
+            assert!(!ok && errs == 1 && err.contains("nope_zz"), "{} line {}: {}", p.display(), i + 1, err);
+            n += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(n > 40, "only {} cases", n);
+}
+
+#[test]
+fn the_editor_shows_every_mistake() {
+    let dir = std::env::temp_dir().join(format!("trine-lspall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let uri = format!("file:///{}", dir.join("m.tr").to_str().unwrap().replace('\\', "/").trim_start_matches('/'));
+    let (mut p, mut send, mut recv) = lsp_session();
+    send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#);
+    recv();
+    let src = "fn a():\n  1 + \"a\"\n\nfn main(sys):\n  a()\n  print(nope)\n";
+    send(&format!(r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{}","text":"{}"}}}}}}"#, uri, json_esc(src)));
+    let m = recv();
+    let _ = p.kill();
+    let _ = p.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(m.contains("publishDiagnostics") && m.matches(r#""severity":1"#).count() == 2 && m.contains(r#""line":1"#) && m.contains(r#""line":5"#), "{}", m);
 }

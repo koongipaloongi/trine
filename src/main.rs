@@ -6,6 +6,7 @@ mod bounds;
 mod cgen;
 mod collections;
 mod error;
+mod every;
 mod fuzz;
 mod graph;
 mod hash;
@@ -58,7 +59,7 @@ trine — easy by default, safe by proof, fast by schedule (docs/CLI.md)
 programs:
   trine run <file.tr> [-- args]    run (a cached native build if there is one, else the interpreter)
       --interp | --vm | --native [--debug]   choose the engine;  --stats: the cost lens
-  trine check <file.tr>            type-check; print every function's inferred type
+  trine check <file.tr>            type-check: every error, or each function's inferred type
   trine build <file.tr> [-o exe]   compile to a native executable
       --debug | --release | --pgo | --target T | --emit-c out.c
   trine test [files or dirs]       run the `test \"name\":` blocks  (--filter T, --interp, --native)
@@ -364,15 +365,25 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             None => msg,
         }
     })?;
-    let checked = types::check(&prog).map_err(|mut e| {
+    let checked = types::check(&prog).map_err(|e| {
+        let mut errors = every::all(&prog, e);
         // after a merge, a call may use a name the other branch renamed: the store remembers
-        if let Some(old) = e.msg.strip_prefix("unknown name `").and_then(|r| r.split('`').next()) {
-            if let Some(h) = hash::rename_hint(&root, &hash::store_defs(&prog, &root, &HashMap::new()).0, old) {
-                e.msg = format!("unknown name `{}` — {}", old, h);
+        for e in &mut errors {
+            if let Some(old) = e.msg.strip_prefix("unknown name `").and_then(|r| r.split('`').next()) {
+                if let Some(h) = hash::rename_hint(&root, &hash::store_defs(&prog, &root, &HashMap::new()).0, old) {
+                    e.msg = format!("unknown name `{}` — {}", old, h);
+                }
             }
         }
-        e.render(path, &src)
+        every::render(&errors, path, &src)
     })?;
+    let mut run_key = run_key;
+    if matches!(cmd, "check" | "run") {
+        for w in lint::does_nothing(&prog) {
+            eprintln!("{}", w.render(path, &src));
+            run_key = None; // (a cached program runs without being read, so it couldn't say this again)
+        }
+    }
     if matches!(cmd, "check" | "build") && std::env::var_os("TRINE_NO_STORE").is_none() {
         let types: HashMap<String, String> = checked.fn_types.iter().cloned().collect();
         let (defs, types) = hash::store_defs(&prog, &root, &types);
@@ -711,17 +722,19 @@ fn doc_file(path: &std::path::Path, k: u32, src: &str, items: &[&ast::Item], che
     s
 }
 
-/// The first error in `src` (syntax or type), if any.
-fn first_error(src: &str) -> Option<error::Error> {
+/// The first error of a program and the files it imports: the one `trine check` lists first. `Err`: one found while putting the files
+/// together (a missing file, a private name), already rendered.
+fn first_error(path: &str, src: &str) -> Result<Option<error::Error>, String> {
     let toks = match lexer::lex(src) {
         Ok(t) => t,
-        Err(e) => return Some(e),
+        Err(e) => return Ok(Some(e)),
     };
-    let prog = match parser::parse(toks, src) {
-        Ok(p) => p,
-        Err(e) => return Some(e),
-    };
-    types::check(&prog).err()
+    if let Err(e) = parser::parse(toks, src) {
+        return Ok(Some(e));
+    }
+    modules::reset();
+    let (_, prog) = modules::load_src(path, src.to_string())?;
+    Ok(types::check(&prog).err().map(|e| every::all(&prog, e).remove(0)))
 }
 
 /// `trine fix file.tr [--apply]`: show the fixes for the program's errors; with `--apply`, apply
@@ -735,7 +748,7 @@ fn fix_command(path: &str, apply: bool) -> Result<(), String> {
     };
     for _ in 0..20 {
         // errors first; once the program checks, the lint warnings that have fixes
-        let e = match first_error(&src) {
+        let e = match first_error(path, &src)? {
             Some(e) => e,
             None => {
                 let prog = parser::parse(lexer::lex(&src).map_err(|e| e.render(path, &src))?, &src).map_err(|e| e.render(path, &src))?;

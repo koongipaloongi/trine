@@ -1,0 +1,9 @@
+import "tools.tr"
+
+fn go(n: Net) -> Result[Int, Str]:
+  Ok(tools.cancel_order(n, 1042)?.total_cents)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

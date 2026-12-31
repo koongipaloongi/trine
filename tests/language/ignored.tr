@@ -1,0 +1,23 @@
+# `let _ = e` runs e and ignores its value (1.3)
+
+fn save(x: Int) -> Result[Int, Str]:
+  print("saving", x)
+  if x < 0: Err("negative") else: Ok(x)
+
+fn both(a: Int, b: Int) -> Result[Str, Str]:
+  let _ = save(a)?
+  let _ = save(b)?
+  Ok("both saved")
+
+fn main():
+  let _ = save(-1)
+  let _: List[Int] = []
+  print(both(1, 2))
+  print(both(1, -2))
+  for i in range(2):
+    if i == 0:
+      print("skipped")
+    else:
+      let _ = save(i)
+  let f = fn(x) => x + 1
+  let _ = f(1)

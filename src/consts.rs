@@ -126,12 +126,13 @@ fn literal(v: &crate::interp::Value, sp: Span) -> Result<Expr, String> {
     })
 }
 
-/// Evaluate the constants of a completed, checked program and put their values in place.
-pub fn fold(prog: &mut Program, consts: &HashSet<String>) -> Result<(), Error> {
+/// Evaluate the constants of a completed program and put their values in place. The errors: every
+/// type error, or the one constant that couldn't be computed.
+pub fn fold(prog: &mut Program, consts: &HashSet<String>) -> Result<(), Vec<Error>> {
     if consts.is_empty() {
         return Ok(());
     }
-    let checked = crate::types::check(prog)?;
+    let checked = crate::types::check(prog).map_err(|e| crate::every::all(prog, e))?;
     let mut values: HashMap<String, Expr> = HashMap::new();
     // (the interpreter runs everything as written but contracts)
     let snapshot = if checked.info.contracts { crate::records::desugar(prog, &checked.info) } else { prog.clone() };
@@ -148,11 +149,11 @@ pub fn fold(prog: &mut Program, consts: &HashSet<String>) -> Result<(), Error> {
         crate::interp::const_budget(false);
         let printed = crate::interp::take_output();
         crate::interp::capture_output(false);
-        let v = r.map_err(|e| Error::new(e.span, format!("while computing `{}` at compile time: {}", f.name, e.msg)))?;
+        let v = r.map_err(|e| Error::new(e.span, format!("while computing `{}` at compile time: {}", f.name, e.msg))).map_err(|e| vec![e])?;
         if !printed.is_empty() {
-            return Err(Error::new(f.span, format!("`{}` prints while it's computed: constants are computed at compile time, so they can't print", f.name)));
+            return Err(vec![Error::new(f.span, format!("`{}` prints while it's computed: constants are computed at compile time, so they can't print", f.name))]);
         }
-        values.insert(f.name.clone(), literal(&v, f.span).map_err(|m| Error::new(f.span, format!("`{}`: {}", f.name, m)))?);
+        values.insert(f.name.clone(), literal(&v, f.span).map_err(|m| Error::new(f.span, format!("`{}`: {}", f.name, m))).map_err(|e| vec![e])?);
     }
     each_fn(prog, &mut |e| {
         if let ExprKind::Call(g, args) = &e.kind {

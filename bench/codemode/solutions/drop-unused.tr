@@ -1,0 +1,40 @@
+import "tools.tr"
+
+fn all_customers(n: Net) -> Result[List[tools.Customer], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_customers(n, next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn all_orders(n: Net) -> Result[List[tools.Order], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(n, "", next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn all_tickets(n: Net) -> Result[List[tools.Ticket], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets(n, "", next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn go(n: Net) -> Result[List[Int], Str]:
+  let used = set([o.customer_id for o in all_orders(n)?] + [t.customer_id for t in all_tickets(n)?])
+  let gone = [c.id for c in all_customers(n)? if c.tier == "basic" and not (c.id in used)]
+  for id in gone:
+    tools.delete_customer(n, id)?
+  Ok(gone)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

@@ -1,0 +1,23 @@
+import "tools.tr"
+
+fn open_tickets() -> List[Ticket]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets("open", next ?? 1)
+    all += p.items
+    next = p.next_page
+  all
+
+fn close(id: Int) -> Bool:
+  for _ in range(5):
+    match try tools.close_ticket(id):
+      Ok(_) => return true
+      Err(e) => print(e)
+  false
+
+var left = []
+for t in open_tickets():
+  if t.subject == "Damaged box" and not close(t.id):
+    left = push(left, t.id)
+print(f"ANSWER: {left}")

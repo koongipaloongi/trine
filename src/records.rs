@@ -384,6 +384,7 @@ impl De<'_> {
             ExprKind::List(xs) => ExprKind::List(xs.iter().map(|x| self.expr(x)).collect()),
             ExprKind::Map(ps) => ExprKind::Map(ps.iter().map(|(k, v)| (self.expr(k), self.expr(v))).collect()),
             ExprKind::Binary(BinOp::Mul, x, y) if self.ti.repeats.contains_key(&crate::types::addr(e)) => return self.repeat(e, x, y),
+            ExprKind::Binary(BinOp::FloorDiv, x, y) => ExprKind::Binary(BinOp::Div, b(self.expr(x)), b(self.expr(y))),
             ExprKind::Binary(op, x, y) => ExprKind::Binary(*op, b(self.expr(x)), b(self.expr(y))),
             ExprKind::Unary(op, x) => ExprKind::Unary(*op, b(self.expr(x))),
             ExprKind::Try(x) if !self.exit.is_empty() => {
@@ -407,6 +408,14 @@ impl De<'_> {
                 )
             }
             ExprKind::Try(x) => ExprKind::Try(b(self.expr(x))),
+            // `p[1]` of a tuple: `match p: (_, #x) => #x`
+            ExprKind::Index(x, _) if self.ti.tuple_parts.contains_key(&crate::types::addr(e)) => {
+                let (n, k) = self.ti.tuple_parts[&crate::types::addr(e)];
+                let part = self.name("p");
+                let pats = (0..n).map(|i| if i == k { Pattern::Bind(part.clone()) } else { Pattern::Wildcard }).collect();
+                let body = vec![Stmt::Expr(Expr { kind: ExprKind::Var(part), span: sp })];
+                ExprKind::Match(b(self.expr(x)), vec![Arm { pattern: Pattern::Ctor(format!("#T{}", n), pats, sp), body, span: sp }])
+            }
             ExprKind::Index(x, y) => ExprKind::Index(b(self.expr(x)), b(self.expr(y))),
             ExprKind::Call(c, args) => ExprKind::Call(b(self.expr(c)), args.iter().map(|a| self.expr(a)).collect()),
             ExprKind::CallNamed(..) => unreachable!("named arguments are resolved at parse time"),

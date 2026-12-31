@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.0 (2026-12-31)
+
+Fixes for what trips people and AI models up when they write Trine: every mistake is listed at once,
+three forms that used to be errors now work, a line that does nothing is a warning, and more errors come with a fix. Programs written for 1.2 run
+as before.
+
+- **Every mistake at once.** `trine check`, `run`, `build` and `test` used to stop at the first error. They now
+  list every one, from the top of the file, with a count; so do `--json` (one object per line) and the editor.
+  What only follows from another mistake is left out, and a line gives one error.
+- **`let _ = e`** runs `e` and ignores its value.
+- **`sort(xs)` alone on a line does nothing, and Trine now says so.** `sort`, `push`, `reverse` and the like
+  return a new value. `check`, `run`, `lint` and the editor warn when it's thrown away, or when a line is only
+  a comparison or a calculation, and `trine fix` writes `xs = sort(xs)`. Such programs still run as before; `run` prints
+  the warning to standard error.
+- **`p[1]`** is a part of a tuple.
+- **`a // b`** divides Ints and rounds down, as `/` already does on them. Floats are refused.
+- **A type from an imported file, without the file's name** (`Order` for `shop.Order`): the error says the
+  full name, and `trine fix` writes it. A misspelled type gets the nearest one.
+- **Plain data given to `to_json`:** `trine fix` builds the `Json` value for lists, maps, numbers and text.
+- **An `if` or `match` where one branch gives nothing and another a value:** the error points at the value
+  and says how to ignore it.
+- **`trine fix` follows imports.** It used to read one file alone, so it called every imported name unknown.
+- New codes: `unknown-type`, `branch-types`, `tuple-part`, `whole-division`, and the warning `unused-result`.
+- The language card says what `to_json` takes and that `sum` of an empty list needs a start value.
+
 ## 1.2.1 (2026-12-25)
 
 Security fixes. Updating is recommended for everyone, above all on Windows. The language doesn't

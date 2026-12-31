@@ -1,0 +1,5 @@
+fn second(p):
+  p[1]
+
+fn main():
+  print(second((1, 2)))

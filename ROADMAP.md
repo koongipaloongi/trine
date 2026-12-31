@@ -157,23 +157,28 @@ and M5 together, M3, M4, M7, M8, M9 and M10. Platform rule from now on: a featur
 until it passes on every target in CI, or is explicitly marked unavailable there with a clear
 error (for example `python()` in the browser).
 
-## After 1.0: code mode (proposed 2026-12-06)
+## After 1.0: code mode (proposed 2026-12-06, stopped 2026-12-26)
 
-The area to own next: the language AI agents write tool-calling programs in ("code mode"),
+**Stopped at C1's gate.** In a pilot on 20 practice tasks, Claude Haiku 5.5 got 50 of 50 runs right in
+Trine, 50 of 50 in TypeScript and 49 of 50 in JavaScript, and Trine cost about three to four times as
+much. That leaves no way to pass, so the full test wasn't paid for (bench/codemode/PILOT.md). C2–C8
+won't be built unless something changes that.
+
+The idea was: the language AI agents write tool-calling programs in ("code mode"),
 today served by JavaScript isolates and a Python subset. The case, the competition, the risks
 and each step's done-when are in docs/CODEMODE.md. **C1 is a go / no-go gate:** nothing after
 it starts unless Trine code mode measurably beats JavaScript code mode.
 
 | step | status |
 |---|---|
-| C1 benchmark: plain tools vs JavaScript vs Trine code mode (success, rounds, tokens) | [ ] needs model API access |
-| C2 the `Tools` capability | [ ] |
-| C3 JSON Schema / MCP tool descriptions → Trine types | [ ] |
-| C4 embedding library (Rust and C; check + run in-process under 5 ms) | [ ] |
-| C5 pausing at a tool call and resuming (async hosts, approvals) | [ ] |
-| C6 Python and npm packages | [ ] |
-| C7 adapters: Pydantic AI, Mastra, TanStack AI, MCP SDKs | [ ] |
-| C8 launch, with the independent security review | [ ] |
+| C1 benchmark: plain tools vs JavaScript vs Trine code mode (success, rounds, tokens) | stopped after a pilot: Trine did as well, for more |
+| C2 the `Tools` capability | not planned |
+| C3 JSON Schema / MCP tool descriptions → Trine types | not planned |
+| C4 embedding library (Rust and C; check + run in-process under 5 ms) | not planned |
+| C5 pausing at a tool call and resuming (async hosts, approvals) | not planned |
+| C6 Python and npm packages | not planned |
+| C7 adapters: Pydantic AI, Mastra, TanStack AI, MCP SDKs | not planned |
+| C8 launch, with the independent security review | not planned |
 
 ## After 1.1: contracts (proposed 2026-12-25)
 
@@ -187,7 +192,7 @@ reading its body. Full formal verification (as in Anthropic's Rattle) is not the
 |---|---|---|
 | K1 run-time contracts | conditions can't have effects; a broken one is a runtime error saying whether the caller (`requires`) or the function (`ensures`) is at fault, the same on every engine; programs that use the two words as names keep working; conformance and the fuzzer cover them; SPEC.md says how they affect a definition's hash. Built for 1.2 (docs/CONTRACTS.md) | [x] |
 | K2 proved contracts | `requires` facts feed the bounds verifier, proved checks are removed, and `trine check` reports a call that is certain to break one; every proof passes the Z3 cross-check. Limits: the prover knows linear integer facts, so other conditions stay run-time checks. Starts only if K1 gets used | [ ] |
-| K3 contracts from tool schemas | limits in a JSON Schema (a minimum, a length) become contracts on the tool's function. Part of C3, so only if code mode goes ahead | [ ] |
+| K3 contracts from tool schemas | limits in a JSON Schema (a minimum, a length) become contracts on the tool's function. Part of C3 | not planned: code mode is stopped |
 
 ---
 
@@ -317,3 +322,10 @@ These run alongside every phase. Each step on the main track must leave them no 
 | 2026-12-25 | 1.1.0 released; the editor speed test | `editor_session_on_a_5k_line_project_stays_fast` failed once on the Intel Mac runner (95th percentile 139 ms, limit 100), on code that had passed there an hour before. Not a slowdown: on the development PC 1.0.0 and 1.1.0 measure the same, 31-35 ms idle and 54-79 ms with every core busy. With 40 keys the 95th percentile is the second-slowest one, so two stalls fail it. The test now takes the best of three tries; the limit is unchanged, and any other failure still fails at once |
 | 2026-12-25 | K1, 1.2.0 prepared | **Contracts** (`src/contracts.rs`, docs/CONTRACTS.md): `requires` and `ensures` lines at the top of a function's body, checked on every call on every engine, with the caller or the function named as the one at fault. The parser turns each into a hidden call, the type checker follows what a condition mentions to refuse side effects, and `records::desugar` puts the `ensures` checks at every exit. A review before the release found that a condition there could pick up the body's own names: `ensures result <= limit()` called a local `limit` instead, so a broken promise could pass on every engine. The body's bindings of such names are now renamed (`tests/contracts/hidden_names.tr`). Version raised to 1.2.0 (a minor release: only additions); MATURITY.md and FAQ.md re-dated; the plugin is 1.0.8 |
 | 2026-12-25 | 1.2.1 prepared: security | **C libraries load only with `--allow-c`.** Attacking the permissions and `--untrusted` before the public launch found that the library an `extern "name" fn` names was loaded, which runs its code, when a file was checked, opened in the editor or run without the grant. Also closed: mistyped limits and options were ignored, an empty `--allow-net=` allowed every host, `eprint` escaped `--max-output`, waiting escaped `--max-time`, compiling had no limits, and Windows device names differed between engines (docs/SECURITY.md, "A second look"). Four tests. |
+| 2026-12-26 | C1 pilot; code mode stopped | Built a rig (`bench/codemode/`): a mock shop with 11 tools, 20 tasks graded exactly, and a runner with a hard spending cap. JavaScript, type-checked TypeScript and Trine were compared on Haiku for $0.21. Trine matched them on success, nobody did damage, and Trine cost three to four times as much, so it can't reach the pass mark. The owner stopped the plan. What tripped the model in Trine is listed in `bench/codemode/PILOT.md`: `let _ =`, a type without its file's prefix, `to_json` of a plain list, `sum` of an empty list |
+| 2026-12-26 | 1.3 begins: fixes for what tripped the model | `let _ = e` ignores a value; an unknown type names the one meant (`shop.Order`) and `trine fix` writes it; plain data given to `to_json` gets a fix; an unwanted value in one branch is pointed at; `trine fix` follows imports. New codes `unknown-type`, `branch-types`; plugin 1.0.9 (not published) |
+| 2026-12-26 | Could Trine cost models less than TypeScript? Tested, not enough | A throwaway script form (statements at the top level, no `Net` to pass, failed tools stop the script) with a short guide, 120 runs on Haiku for 7 cents. Cost per 1,000 runs fell from $1.50 to $0.70 and "worked first time" rose from 52% to 80%, but TypeScript costs $0.44, so it stopped by its own rule (`bench/codemode/CHEAPER.md`). Found on the way: `sort(xs)` on its own line silently does nothing, tuples have no `p[1]`, and `//` isn't an operator |
+| 2026-12-26 | 1.3: a line that does nothing is a warning; `p[1]`; `//` | `sort(xs)` on its own line silently did nothing and cost a model a right answer. `check`, `run`, `lint` and the editor now warn (`unused-result`), with a fix; no false alarms on the repository's 273 programs. A tuple's part by its place is lowered to a `match` (`records::desugar`); `//` is Int-only, because Python's `7.0 // 2.0` is 3.0 and `/` gives 3.5 |
+| 2026-12-26 | 1.3.0 prepared | Windows: 101 integration + 3 unit tests; Ubuntu 24.04: 100 + 3; 136 programs on 6 tiers without a mismatch on both. Speed against 1.2.1 on 31 timings: no slowdown (`fbip` in the interpreter looked 11% slower once; 120 runs of each in random order gave the same times). Random programs on Ubuntu: 100 native ones clean; of 300 on the other engines none disagreed, but 16 took over the 5 s limit. That is the bounds prover reaching its work budget (`WORK_BUDGET`, after which checks simply stay); three of the 16 take as long on 1.2.1. Making it faster is open. The pull request then found that the playground's compiler crashed on programs with imports: the new warning runs on every `run` and asked for the package cache, and WASI has no temporary folder. Fixed, and the release check now runs that build |
+| 2026-12-30 | Every mistake at once | The checker stopped at the first error. `every.rs` puts a hole (a value of any type) where the error is and checks again: a hole only removes requirements, so it can't cause a conflict, and errors about types that can't be told are left out once there is one. A broken type, trait or impl goes with everything that uses it. Syntax errors: each top-level definition is parsed on its own. Tested by breaking real programs one place at a time. Limits: a lone error for mistakes in how files fit together, and types are checked only once the whole file parses |
+| 2026-12-31 | 1.3.0: everything finished goes in | Reporting every mistake at once and the README demo (`examples/demo`, checked by a test) join 1.3.0, instead of waiting for the next release. The plugin goes from 1.0.8 to 1.0.10 when this merges; the owner chose not to wait for the 1.0.8 appeal. |

@@ -1,0 +1,6 @@
+import "tools.tr"
+
+fn go() -> Str:
+  "\"" + tools.get_customer(7).tier + "\""
+
+print(f"ANSWER: {go()}")

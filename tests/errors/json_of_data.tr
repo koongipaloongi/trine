@@ -1,0 +1,5 @@
+fn main():
+  let ids = [3, 1]
+  let names = {"a": 1}
+  print(to_json(ids))
+  print(to_json(names))

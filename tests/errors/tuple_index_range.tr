@@ -1,0 +1,3 @@
+fn main():
+  let p = (1, "a")
+  print(p[2])

@@ -16,7 +16,7 @@ stdout, the same exit status, and (for programs that fail) the same first error 
 tests/contracts/*.tr also say how they end (`# fails: MESSAGE` on the first line, or nothing for a
 program that succeeds): a check left out of the shared lowering is missing on every engine alike.
 
-Programs: examples/*.tr, tests/errors/*.tr, tests/contracts/*.tr, and N generated programs (`trine fuzz --show`).
+Programs: examples/*.tr, tests/errors/*.tr, tests/contracts/*.tr, tests/language/*.tr, and N generated programs (`trine fuzz --show`).
 
 Usage: python3 tools/conform.py [--fuzz N] [--quick] [--wasi]   (exit status 1 on any mismatch)
 """
@@ -83,7 +83,7 @@ def main():
     if "--quick" in sys.argv:
         n_fuzz = 10
     tmp = tempfile.mkdtemp()
-    programs = sorted(glob.glob(os.path.join(ROOT, "examples", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "errors", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "contracts", "*.tr")))
+    programs = sorted(glob.glob(os.path.join(ROOT, "examples", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "errors", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "contracts", "*.tr"))) + sorted(glob.glob(os.path.join(ROOT, "tests", "language", "*.tr")))
     for seed in range(1, n_fuzz + 1):
         p = os.path.join(tmp, f"fuzz{seed}.tr")
         with open(p, "w") as f:

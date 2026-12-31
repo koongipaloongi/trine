@@ -1,0 +1,33 @@
+import "tools.tr"
+
+fn all_orders(status: Str) -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(status, next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn all_tickets(status: Str) -> List[tools.Ticket]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets(status, next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> Int:
+  let dead = set([o.id for o in all_orders("cancelled")])
+  var closed = 0
+  for t in all_tickets("open"):
+    match t.order_id:
+      Some(id) =>
+        if id in dead:
+          tools.close_ticket(t.id)
+          closed += 1
+      None => ()
+  closed
+
+print(f"ANSWER: {go()}")

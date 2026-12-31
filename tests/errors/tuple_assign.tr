@@ -1,0 +1,4 @@
+fn main():
+  var p = (1, 2)
+  p[0] = 5
+  print(p)

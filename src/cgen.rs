@@ -313,7 +313,7 @@ impl<'a> Gen<'a> {
                     BinOp::Add => (format!("rt_add({x}, {y}, {at})"), Repr::Any),
                     BinOp::Sub => (format!("rt_sub({x}, {y}, {at})"), Repr::Any),
                     BinOp::Mul => (format!("rt_mul({x}, {y}, {at})"), Repr::Any),
-                    BinOp::Div => (format!("rt_div({x}, {y}, {at})"), Repr::Any),
+                    BinOp::Div | BinOp::FloorDiv => (format!("rt_div({x}, {y}, {at})"), Repr::Any),
                     BinOp::Mod => (format!("rt_mod({x}, {y}, {at})"), Repr::Any),
                     BinOp::Eq => (format!("EQ_FAST({x}, {y}, {at})"), Repr::Bool),
                     BinOp::Ne => (format!("(!EQ_FAST({x}, {y}, {at}))"), Repr::Bool),

@@ -1,0 +1,35 @@
+import "tools.tr"
+
+fn all_orders(status: Str) -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(status, next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn all_stock() -> List[tools.StockItem]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_stock(next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> List[Int]:
+  let stock = all_stock()
+  let price = {i.sku: i.price_cents for i in stock}
+  var have = {i.sku: i.quantity for i in stock}
+  var ids = []
+  for o in sort_by(all_orders("pending"), fn(o) => (o.placed, o.id)):
+    let units = o.total_cents / price[o.sku]
+    if units <= have[o.sku]:
+      have[o.sku] = have[o.sku] - units
+    else:
+      tools.cancel_order(o.id)
+      ids = push(ids, o.id)
+  sort(ids)
+
+print(f"ANSWER: {go()}")

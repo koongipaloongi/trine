@@ -1,0 +1,32 @@
+import "tools.tr"
+
+fn all_orders(status: Str) -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(status, next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn all_customers() -> List[tools.Customer]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_customers(next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> Int:
+  let tier = {c.id: c.tier for c in all_customers()}
+  var paid = 0
+  for o in all_orders("late"):
+    let t = get(tier, o.customer_id) ?? "basic"
+    let share = if t == "gold": 20 elif t == "silver": 10 else: 5
+    let cents = min(o.total_cents * share / 100, o.total_cents - o.refunded_cents)
+    tools.refund_order(o.id, cents)
+    paid += cents
+  paid
+
+print(f"ANSWER: {go()}")

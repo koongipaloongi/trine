@@ -88,6 +88,9 @@ pub fn cache_home() -> PathBuf {
     if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         return PathBuf::from(h).join(".cache").join("trine");
     }
+    if cfg!(target_family = "wasm") {
+        return PathBuf::from("/tmp/trine-cache"); // (asking a WASI system for its temporary folder panics)
+    }
     std::env::temp_dir().join("trine-cache")
 }
 

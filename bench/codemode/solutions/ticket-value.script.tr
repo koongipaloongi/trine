@@ -1,0 +1,31 @@
+import "tools.tr"
+
+fn open_tickets() -> List[tools.Ticket]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets("open", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn all_orders() -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders("", next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> List[Int]:
+  let totals = {o.id: o.total_cents for o in all_orders()}
+  var sum = 0
+  var skipped = 0
+  for t in open_tickets():
+    match get(totals, t.order_id ?? 0):
+      Some(cents) => sum += cents
+      None => skipped += 1
+  [sum, skipped]
+
+print(f"ANSWER: {go()}")

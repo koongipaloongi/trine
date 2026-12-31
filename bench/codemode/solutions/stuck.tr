@@ -1,0 +1,32 @@
+import "tools.tr"
+
+fn open_tickets(n: Net) -> Result[List[tools.Ticket], Str]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_tickets(n, "open", next ?? 1)?
+    all = all + p.items
+    next = p.next_page
+  Ok(all)
+
+fn close(n: Net, id: Int) -> Result[Bool, Str]:
+  for _ in range(5):
+    match tools.close_ticket(n, id):
+      Ok(_) => return Ok(true)
+      Err(e) =>
+        if not ("busy" in e):
+          return Err(e)
+  Ok(false)
+
+fn go(n: Net) -> Result[List[Int], Str]:
+  var left = []
+  for t in open_tickets(n)?:
+    if t.subject == "Damaged box":
+      if not close(n, t.id)?:
+        left = push(left, t.id)
+  Ok(left)
+
+fn main(sys):
+  match go(net(sys)):
+    Ok(answer) => print(f"ANSWER: {answer}")
+    Err(e) => print("failed: " + e)

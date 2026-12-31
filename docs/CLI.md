@@ -34,6 +34,15 @@ Exit status: 0 on success; 1 on an error in the program (or a failed test); a pr
 `trine check <file.tr>`: type-check, print each function's inferred type and the number of
 tests. Stable.
 
+A program with mistakes gets every one of them, from the top of the file (at most 20 at a time,
+then the imported files' own). `run`, `build` and `test` list the same errors.
+
+- One line gives one error, unless it uses several names that don't exist.
+- What follows from a mistake isn't reported: a value that couldn't be typed fits anything.
+- Syntax errors come first: types are checked once the whole file can be read. A mistake in how
+  the files fit together (a missing import, a named argument that matches no field, an unknown C
+  function) is reported alone.
+
 ### `trine build`
 
 `trine build <file.tr> [-o exe]`: a native executable (NATIVE.md), which takes the same

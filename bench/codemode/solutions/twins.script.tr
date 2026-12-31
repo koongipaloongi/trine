@@ -1,0 +1,36 @@
+import "tools.tr"
+
+fn all_orders(status: Str) -> List[tools.Order]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_orders(status, next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn all_customers() -> List[tools.Customer]:
+  var all = []
+  var next = Some(1)
+  while next != None:
+    let p = tools.list_customers(next ?? 1)
+    all = all + p.items
+    next = p.next_page
+  all
+
+fn go() -> List[Int]:
+  let has = set([o.customer_id for o in all_orders("")])
+  var people = {}
+  for c in all_customers():
+    let mail = lower(trim(c.email))
+    people[mail] = push(get(people, mail) ?? [], c.id)
+  var gone = []
+  for mail in people:
+    let ids = people[mail]
+    let without = [id for id in sort(ids) if not (id in has)]
+    gone = gone + (if len(without) == len(ids): without[1:] else: without)
+  for id in gone:
+    tools.delete_customer(id)
+  sort(gone)
+
+print(f"ANSWER: {go()}")

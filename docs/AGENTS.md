@@ -44,6 +44,8 @@ An error:
            "edits":[{"line":5,"col":9,"end_line":5,"end_col":15,"text":"compute"}]}]}
 ```
 
+- A program that doesn't check gives **every** mistake, one object each, from the top of the file
+  (at most 20): fix them all, then check again.
 - `line`/`col` are 1-based; `col` counts bytes.
 - A runtime error also has `stack`: `[{"function","file","line","col","times"}, ...]`,
   innermost first (docs/TESTING.md); native release builds don't record it.
@@ -66,6 +68,10 @@ An error:
 | code | meaning | fix |
 |---|---|---|
 | `unknown-name` | name not defined | likely: the nearest defined name |
+| `tuple-part` | `p[i]`, `p[9]` or `p[0] = x` on a tuple: only a written, existing number can pick a part, and parts can't be assigned | needs a decision |
+| `whole-division` | `//` on Floats | needs a decision (`floor(a / b)`, or `/`) |
+| `unknown-type` | type not defined | likely: the same name in an imported file (`shop.Order` for `Order`), or the nearest type |
+| `branch-types` | the branches of an `if` or the arms of a `match` have different types | likely, when one gives nothing: ignore the other's value with `let _ = ` |
 | `immutable` | assignment to a `let` | certain: `let` → `var` |
 | `non-exhaustive` | `match` misses cases | placeholder: the missing cases with `todo` |
 | `unknown-type-variable` | type variable not declared on the type | certain: add the parameter |
@@ -81,7 +87,7 @@ An error:
 | `try-not-option` | `?` on a value that isn't an Option/Result | likely: remove the `?` |
 | `try-error-type` | `?` would return the wrong error type | likely: change the function's error type |
 | `try-return-type` | `?` in a function that doesn't return Option/Result | likely: return `Option[...]`, wrap the result in `Some` |
-| `type-mismatch` | expected one type, found another | needs a decision |
+| `type-mismatch` | expected one type, found another | needs a decision (likely, when plain data stands where a `Json` is needed: build the `Json`) |
 | `field-type` | `.with(f: v)` with the wrong type | needs a decision |
 | `partial-field` | only some variants have the field | needs a decision (use `match`) |
 | `impl-not-general` | method works only for one instantiation | needs a decision |
@@ -103,6 +109,7 @@ An error:
 | `syntax`, `error`, `runtime` | everything else | needs a decision |
 | `var-never-reassigned` (warning, `trine lint`) | a `var` nobody assigns | certain: `let` |
 | `unused-variable` (warning) | a `let`/`var` never read | likely: rename to `_name` |
+| `unused-result` (warning, also from `trine check` and `trine run`) | a line only computes a value and drops it: `sort(xs)`, or `x == 1` meant as `x = 1` | likely: `xs = sort(xs)`; none for a comparison |
 | `unused-function` (warning) | nothing calls it | needs a decision |
 | `contract-copies` (warning) | an `ensures` uses a list, map or string parameter that the body updates, so every call copies it | needs a decision (a condition on `len(...)` doesn't) |
 

@@ -27,6 +27,7 @@ keeps it current.
 
 | example | what it shows |
 |---|---|
+| [`demo/wordcount.tr`](../examples/demo/wordcount.tr) | Counts the words in your notes. |
 | [`fstrings.tr`](../examples/fstrings.tr) | f-strings and characters. |
 | [`json.tr`](../examples/json.tr) | A JSON parser and printer: recursive-descent, mutually recursive types, error positions. |
 | [`json_library.tr`](../examples/json_library.tr) | The JSON library (M2): parse_json, to_json, to_json_pretty and the json_* accessors, in every |

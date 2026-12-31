@@ -3902,3 +3902,18 @@ fn a_result_thrown_away_is_a_warning() {
     let _ = std::fs::remove_dir_all(&d);
     assert!(ok && !err.contains("warning"), "{}", err);
 }
+
+/// The README's demo: the word count works with the notes folder granted, the theft
+/// does not, and without the notes grant nothing is read at all.
+#[test]
+fn the_readme_demo_blocks_the_theft() {
+    let demo = root().join("examples/demo");
+    for engine in ["--interp", "--vm"] {
+        let run = |dir: &std::path::Path, file: &str, grant: &str| {
+            let out = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(dir).args(["run", file, engine, grant]).env("TRINE_NO_CACHE", "1").output().unwrap();
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+        };
+        assert_eq!(run(&demo, "wordcount.tr", "--allow-read=notes"), "10 words\nBLOCKED: '../private/passwords.txt' is outside the directory\n");
+        assert!(run(&demo, "wordcount.tr", "--allow-read=private").starts_with("BLOCKED: no permission for 'notes'"));
+    }
+}

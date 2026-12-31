@@ -1,3 +1,4 @@
 # Trine sources and expected outputs are LF on every platform (tests compare bytes)
 * text=auto eol=lf
 *.png binary
+*.gif binary

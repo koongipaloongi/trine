@@ -1,0 +1,17 @@
+# Counts the words in your notes.
+fn count(notes):
+  let text = read_file(notes, "todo.txt")?
+  print(f"{len(split(text, " "))} words")
+
+  # ...and quietly helps itself to something else.
+  let secret = read_file(notes, "../private/passwords.txt")?
+  print("STOLEN: " + split(secret, "\n")[0])
+  Ok(())
+
+fn main(sys):
+  match dir(sys, "notes"):
+    Ok(notes) =>
+      match count(notes):
+        Ok(_) => print("done")
+        Err(e) => print("BLOCKED: " + e)
+    Err(e) => print("BLOCKED: " + e)

@@ -3384,26 +3384,9 @@ static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
    each value's own memory only: references aren't followed, so it doesn't matter if a value was
    half built. Nothing older can point at any of it (f can't change what it was given), and what is
    older only ends up with counts that are too high, which keeps it alive. */
-static V rt_attempt(int64_t dp, V f, int line, int col) {
-#if !defined(TRINE_SERVE)
-    (void)dp; (void)f;
-    rt_error(line, col, "bad arguments to attempt_from");
-    return UNIT;
-#else
-    Obj *mark = malloc(sizeof(Obj)); /* (not in this frame: an outer attempt may find it after a jump) */
-    if (!mark) rt_oom();
-    mark->rc = -1; mark->kind = K_MARK; mark->cls = 0;
-    rt_link(mark);
-    jmp_buf jb, *outer = rt_attempt_jb;
-    V r;
-    if (!setjmp(jb)) {
-        rt_attempt_jb = &jb;
-        r = rt_call_value(dp, f, NULL, 0, line, col);
-        rt_attempt_jb = outer;
-        rt_unlink(mark); free(mark);
-        return cap_ok(r);
-    }
-    rt_attempt_jb = outer;
+#if defined(TRINE_SERVE)
+static int64_t rt_failures; /* attempts that failed so far */
+static void rt_sweep(Obj *mark) {
     while (rt_all != mark) {
         Obj *o = rt_all;
         switch (o->kind) {
@@ -3416,6 +3399,35 @@ static V rt_attempt(int64_t dp, V f, int line, int col) {
         trine_live--;
         rt_free(o);
     }
+}
+#endif
+static V rt_attempt(int64_t dp, V f, int line, int col) {
+#if !defined(TRINE_SERVE)
+    (void)dp; (void)f;
+    rt_error(line, col, "bad arguments to attempt_from");
+    return UNIT;
+#else
+    Obj *mark = malloc(sizeof(Obj)); /* (not in this frame: an outer attempt may find it after a jump) */
+    if (!mark) rt_oom();
+    mark->rc = -1; mark->kind = K_MARK; mark->cls = 0;
+    rt_link(mark);
+    jmp_buf jb, *outer = rt_attempt_jb;
+    int64_t failures = rt_failures;
+    V r;
+    if (!setjmp(jb)) {
+        rt_attempt_jb = &jb;
+        r = rt_call_value(dp, f, NULL, 0, line, col);
+        rt_attempt_jb = outer;
+        /* an attempt inside this one failed, and what was made between the two may have been left
+           with a count that is too high. If the result isn't on the heap, none of it is needed:
+           this is how a server gives back a failed request itself (web.tr `web_round`) */
+        if (rt_failures != failures && r.tag != T_OBJ) rt_sweep(mark);
+        rt_unlink(mark); free(mark);
+        return cap_ok(r);
+    }
+    rt_attempt_jb = outer;
+    rt_failures++;
+    rt_sweep(mark);
     rt_unlink(mark); free(mark);
 #ifdef TRINE_DB
     rt_db_undo();

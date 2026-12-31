@@ -65,6 +65,7 @@ keeps it current.
 | example | what it shows |
 |---|---|
 | [`capabilities.tr`](../examples/capabilities.tr) | Capability-gated I/O: a program can only touch what it is handed. |
+| [`tools/approvals.tr`](../examples/tools/approvals.tr) | A small approval tool: people ask for something to be bought, and someone approves or declines it. |
 | [`tools/log_analyzer.tr`](../examples/tools/log_analyzer.tr) | A log analyzer (M2): web server access logs (the Common Log Format) from standard input or a |
 | [`tools/todo.tr`](../examples/tools/todo.tr) | A command-line tool (M2): a to-do list kept as JSON in a directory you grant. |
 

@@ -138,10 +138,12 @@ program must be granted by name.
 --allow-run           run any program
 --allow-net=H,H:P     connect to these hosts (any port, or port P)
 --allow-net           connect to any host
+--allow-listen=P      answer on port P, to this computer only (docs/WEB.md)
+--allow-listen=0.0.0.0:P  answer on port P, to the network
 -- ARGS...            program arguments (after `--`, nothing is a grant)
 ```
 
-Not available in WebAssembly builds: processes and the network (the operations give an `Err`
+Not available in WebAssembly builds: processes, databases and the network (the operations give an `Err`
 saying so).
 
 Grants work identically in all three engines and through the run cache (`trine run` passes

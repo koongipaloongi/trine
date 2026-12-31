@@ -389,6 +389,7 @@ mod real {
         pub fn next(&mut self, most: usize) -> Option<(i64, Vec<u8>, Vec<u8>)> {
             let away = self.left.elapsed();
             self.conns.iter_mut().for_each(|c| c.until += away);
+            self.conns.retain(|c| c.stage != Stage::Handed); // (never answered: the program is past it)
             loop {
                 let stopping = STOP.load(Ordering::SeqCst);
                 if stopping {

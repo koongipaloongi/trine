@@ -1,0 +1,37 @@
+fn page(d: Dir, db: Db, req: Request) -> Result[Response, Str]:
+  match (req.method, req.path):
+    ("GET", "/") =>
+      let rows = query(db, "select title from todo order by id", [])?
+      Ok(html_page("To do", [
+        tag("ul", {}, [tag("li", {"title": row_str(r, "title") ?? ""}, [text(row_str(r, "title") ?? "")]) for r in rows]),
+        tag("form", {"method": "post"}, [tag("input", {"name": "title"}, []), tag("button", {}, [text("Add")])])]))
+    ("POST", "/") =>
+      execute(db, "insert into todo(title) values (?)", [DStr(form(req, "title") ?? "")])?
+      Ok(redirect("/"))
+    ("GET", "/crash") => Ok(text_response(str(1 / (len(req.path) - 6))))
+    ("GET", "/err") => Err("secret detail")
+    ("GET", "/undo") => transaction(db, fn() => broken(db))
+    ("GET", "/echo") => Ok(text_response(f"{req.query} {cookie(req, "a")} {header(req, "X-Y")}"))
+    ("POST", "/echo") => Ok(text_response(req.body))
+    ("GET", "/split") => Ok(redirect(get(req.query, "to") ?? "/"))
+    ("GET", "/cookie") => Ok(set_cookie(text_response("ok"), "a", "x; y=é"))
+    ("GET", "/json") => Ok(json_response(JObj({"a": JArr([JNum(1.0), JNull])})))
+    ("GET", "/big") => Ok(text_response("abcdefghij" * 300000))
+    ("GET", p) => if starts_with(p, "/files/"): Ok(send_file(d, p[7:])) else: Ok(not_found())
+    _ => Ok(not_found())
+
+fn broken(db: Db) -> Result[Response, Str]:
+  execute(db, "delete from todo", [])?
+  Ok(text_response(str([1][len("ab")])))
+
+fn start(sys: Sys) -> Result[Unit, Str]:
+  let db = open_db(dir(sys, "data")?, "todo.db")?
+  execute(db, "create table if not exists todo(id integer primary key, title text)", [])?
+  let l = listen(sys, 0)?
+  let files = dir(sys, "files")?
+  serve(l, fn(req) => page(files, db, req))
+
+fn main(sys):
+  match start(sys):
+    Ok(_) => print("stopped")
+    Err(e) => print(e)

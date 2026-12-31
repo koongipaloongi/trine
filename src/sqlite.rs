@@ -111,7 +111,7 @@ mod real {
 
     thread_local! { static OPEN: std::cell::RefCell<Vec<P>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
-    const REFUSED: &str = "Trine's databases don't allow this: `attach`, `pragma`, `vacuum into`, extensions and tables outside the file are refused";
+    const REFUSED: &str = "Trine's databases don't allow this: `attach`, `pragma`, `vacuum`, extensions and tables outside the file are refused";
 
     pub struct Database(P);
 

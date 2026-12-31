@@ -25,10 +25,19 @@ fn serve(l: Listener, handler: (Request) -> Result[Response, Str]) -> Result[Uni
   eprint(f"listening on http://127.0.0.1:{l.port}" + (if l.network: " and to the network" else: "") + " (Ctrl-C stops it)")
   var going = true
   while going:
-    match web_next(l.handle, l.max_body):
-      None => going = false
-      Some((id, head, body)) => web_answer(l, id, head, body, handler)
+    # (inside one attempt, so that a compiled server gives back everything a failed request used)
+    match attempt_from(fn() => web_round(l, handler)):
+      Ok(more) => going = more
+      Err(why) => eprint(why)
   Ok(())
+
+# the next request, answered; false after Ctrl-C
+fn web_round(l: Listener, handler: (Request) -> Result[Response, Str]) -> Bool:
+  match web_next(l.handle, l.max_body):
+    None => false
+    Some((id, head, body)) =>
+      web_answer(l, id, head, body, handler)
+      true
 
 fn web_answer(l: Listener, id: Int, head: Str, body: Str, handler: (Request) -> Result[Response, Str]):
   match web_request(head, body, l.network):

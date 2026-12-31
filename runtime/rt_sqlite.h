@@ -105,7 +105,7 @@ static V rt_db_open(Cap *d, const char *name) {
 static V sq_error(Cap *c) {
     const char *m = sq.errmsg(c->db);
     if (!strncmp(m, "not authorized", 14) || !strcmp(m, "authorization denied"))
-        m = "Trine's databases don't allow this: `attach`, `pragma`, `vacuum into`, extensions and tables outside the file are refused";
+        m = "Trine's databases don't allow this: `attach`, `pragma`, `vacuum`, extensions and tables outside the file are refused";
     return cap_errf("%s", m);
 }
 static V sq_fail(Cap *c, void *st) { V e = sq_error(c); if (st) sq.finalize(st); return e; }

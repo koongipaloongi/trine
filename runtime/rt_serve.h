@@ -204,7 +204,7 @@ static V rt_web_next(Cap *cap, int64_t most) {
     Sv *v = cap->sv;
     fflush(stdout);
     int64_t away = sv_now() - v->away;
-    for (int i = 0; i < v->n; i++) v->c[i].until += away;
+    for (int i = v->n - 1; i >= 0; i--) { v->c[i].until += away; if (v->c[i].stage == SV_HANDED) sv_drop(v, i); /* (never answered) */ }
     static sv_pollfd ps[SV_CONNS + 1];
     for (;;) {
         int stopping = sv_stop;

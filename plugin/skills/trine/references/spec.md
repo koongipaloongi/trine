@@ -425,6 +425,9 @@ tcp_close http python py_call` (§3.6; types and messages in capabilities.md).
 lower case. Output: `eprint(x)` prints to standard error; `exit(code)` ends the program with
 status `code` (0 to 255). Randomness: `random random_below` (pure SplitMix64 on a seed; predictable) and `seed(sys)` (the OS's cryptographic source).
 In `test` blocks only: `fake_sys fake_dir fake_world` (testing.md), over `fake_sys_from fake_dir_from`.
+Web apps and databases (the Trine documentation's web page, the Trine documentation's database page) are library functions over `web_listen web_next
+web_reply web_file attempt_from` and `db_open db_run`, which programs don't call themselves. The SQL
+argument of `query` and `execute` must be a string literal or a `const`.
 Placeholders: `todo(msg)` type-checks as anything and fails when run.
 
 ### 5.1 The library

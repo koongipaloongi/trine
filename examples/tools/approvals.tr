@@ -1,0 +1,94 @@
+# A small approval tool: people ask for something to be bought, and someone approves or declines it.
+#
+#   trine run examples/tools/approvals.tr --allow-listen=8080 --allow-write=data
+#
+# then open http://127.0.0.1:8080. What is entered is kept in data/approvals.db (docs/WEB.md).
+
+fn home(db: Db, note: Str) -> Result[Response, Str]:
+  let rows = query(db, "select id, who, what, cents, state from request order by state = 'waiting' desc, id desc limit 200", [])?
+  Ok(html_page("Approvals", [
+    raw_html("<style>body{font:16px system-ui;max-width:46rem;margin:2rem auto;padding:0 1rem}td,th{padding:.4rem;text-align:left}form{display:inline}</style>"),
+    tag("h1", {}, [text("Approvals")]),
+    tag("p", {}, [text(note)]),
+    tag("form", {"method": "post", "action": "/ask"}, [
+      field("who", "Your name"), field("what", "What to buy"), field("cost", "Cost, like 49.90"),
+      tag("button", {}, [text("Ask")])]),
+    tag("table", {}, [request_row(r) for r in rows])]))
+
+fn field(name: Str, label: Str) -> Html:
+  tag("input", {"name": name, "placeholder": label, "aria-label": label, "required": ""}, [])
+
+fn request_row(r: Row) -> Html:
+  let state = row_str(r, "state") ?? ""
+  let id = str(row_int(r, "id") ?? 0)
+  let cells = [row_str(r, "who") ?? "", row_str(r, "what") ?? "", money(row_int(r, "cents") ?? 0), state]
+  let buttons = if state == "waiting": [decide(id, "approved", "Approve"), decide(id, "declined", "Decline")] else: []
+  tag("tr", {}, [tag("td", {}, [text(c)]) for c in cells] + [tag("td", {}, buttons)])
+
+fn decide(id: Str, state: Str, label: Str) -> Html:
+  tag("form", {"method": "post", "action": "/decide"}, [
+    tag("input", {"type": "hidden", "name": "id", "value": id}, []),
+    tag("button", {"name": "state", "value": state}, [text(label)])])
+
+fn money(cents: Int) -> Str:
+  format_float(float(cents) / 100.0, 2)
+
+# "49.90" -> 4990; None if it isn't an amount above zero
+fn cents(s: Str) -> Option[Int]:
+  let x = parse_float(trim(s))?
+  if x > 0.0 and x < 1000000.0: Some(round(x * 100.0)) else: None
+
+fn ask(db: Db, req: Request) -> Result[Response, Str]:
+  let who = trim(form(req, "who") ?? "")
+  let what = trim(form(req, "what") ?? "")
+  match cents(form(req, "cost") ?? ""):
+    Some(c) =>
+      if who == "" or what == "": return home(db, "Please fill in your name and what to buy.")
+      execute(db, "insert into request(who, what, cents, state) values (?, ?, ?, 'waiting')", [DStr(who), DStr(what), DInt(c)])?
+      Ok(redirect("/"))
+    None => home(db, "The cost must be an amount, like 49.90.")
+
+# decided once: a second click, or a second person, changes nothing
+fn decided(db: Db, req: Request) -> Result[Response, Str]:
+  let state = form(req, "state") ?? ""
+  let id = parse_int(form(req, "id") ?? "") ?? 0
+  if not (state in ["approved", "declined"]): return home(db, "Choose Approve or Decline.")
+  let changed = execute(db, "update request set state = ? where id = ? and state = 'waiting'", [DStr(state), DInt(id)])?
+  if changed == 0: home(db, "That one was already decided.") else: Ok(redirect("/"))
+
+fn page(db: Db, req: Request) -> Result[Response, Str]:
+  match (req.method, req.path):
+    ("GET", "/") => home(db, "")
+    ("POST", "/ask") => ask(db, req)
+    ("POST", "/decide") => decided(db, req)
+    _ => Ok(not_found())
+
+fn prepare(d: Dir) -> Result[Db, Str]:
+  let db = open_db(d, "approvals.db")?
+  execute(db, "create table if not exists request(id integer primary key, who text, what text, cents integer, state text)", [])?
+  Ok(db)
+
+fn start(sys: Sys) -> Result[Unit, Str]:
+  let db = prepare(dir(sys, "data")?)?
+  serve(listen(sys, 8080)?, fn(req) => page(db, req))
+
+fn main(sys):
+  match start(sys):
+    Ok(_) => print("stopped")
+    Err(why) => print(why)
+
+fn try_out(db: Db, req: Request) -> Str:
+  match page(db, req):
+    Ok(r) => str(r.status) + " " + r.body
+    Err(why) => why
+
+test "a request is asked for, shown safely and decided once":
+  match prepare(fake_dir({})):
+    Err(why) => assert(false, why)
+    Ok(db) =>
+      assert(starts_with(try_out(db, fake_form("/ask", {"who": "Ada", "what": "<b>desk</b>", "cost": "49.90"})), "303"))
+      let shown = try_out(db, fake_request("GET", "/"))
+      assert("&lt;b&gt;desk&lt;/b&gt;" in shown and "49.90" in shown and "Approve" in shown)
+      assert(starts_with(try_out(db, fake_form("/decide", {"id": "1", "state": "approved"})), "303"))
+      assert("already decided" in try_out(db, fake_form("/decide", {"id": "1", "state": "declined"})))
+      assert("must be an amount" in try_out(db, fake_form("/ask", {"who": "Ada", "what": "x", "cost": "free"})))

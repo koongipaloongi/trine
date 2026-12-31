@@ -4794,3 +4794,247 @@ fn sql_must_be_written_out() {
     assert_eq!(trine(&["run", f.to_str().unwrap()]).1, "q! Row(1) Db(2)\n");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// (name, the status it gets, the request): ordinary ones, and the known ways to fool a server
+const REQUESTS: &[(&str, u32, &[u8])] = &[
+    ("home", 200, b"GET / HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("add", 303, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 74\r\n\r\ntitle=%3Cscript%3Ealert(1)%3C%2Fscript%3E+%22onload%3D%27x%27+%F0%9F%8E%89"),
+    ("home2", 200, b"GET / HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("crash", 500, b"GET /crash HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("err", 500, b"GET /err HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("undo", 500, b"GET /undo HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("home3", 200, b"GET / HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("echo", 200, b"GET /echo?a=1&b=%C3%A9+x&a=2&&c HTTP/1.1\r\nHost: localhost:1\r\nCookie: b=2; a=q%20r\r\nX-Y: 1\r\nx-y: 2\r\n\r\n"),
+    ("split", 500, b"GET /split?to=/x%0d%0aSet-Cookie:+a=b HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("cookie", 200, b"GET /cookie HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("json", 200, b"GET /json HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("css", 200, b"GET /files/a.css HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("png", 200, b"GET /files/b.png HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotenv", 404, b"GET /files/.env HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotdot", 404, b"GET /files/../secret/x HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotdot2", 404, b"GET /files/%2e%2e/secret/x HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotdot3", 404, b"GET /files/sub/..%5c..%5csecret%5cx HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("abs", 404, b"GET /files//etc/passwd HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("drive", 404, b"GET /files/C:/Windows/win.ini HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dir", 404, b"GET /files/sub HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("nul", 404, b"GET /files/nul HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("ads", 404, b"GET /files/a.css:x HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("missing", 404, b"GET /files/zz HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("head", 200, b"HEAD /json HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("headfile", 200, b"HEAD /files/a.css HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("404", 404, b"GET /nope HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("nohost", 400, b"GET / HTTP/1.1\r\n\r\n"),
+    ("twohosts", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nHost: x\r\n\r\n"),
+    ("evilhost", 403, b"GET / HTTP/1.1\r\nHost: evil.com\r\n\r\n"),
+    ("iphost", 200, b"GET /json HTTP/1.1\r\nHost: 127.0.0.1:99\r\n\r\n"),
+    ("evilhost2", 403, b"GET / HTTP/1.1\r\nHost: localhost.evil.com\r\n\r\n"),
+    ("csrf1", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nOrigin: http://evil.com\r\n\r\ntitle=evil"),
+    ("csrf2", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nSec-Fetch-Site: cross-site\r\n\r\ntitle=evil"),
+    ("csrf3", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nSec-Fetch-Site: same-site\r\n\r\ntitle=evil"),
+    ("csrf4", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nOrigin: null\r\n\r\ntitle=evil"),
+    ("sameorigin", 303, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 8\r\nOrigin: http://localhost:1\r\nSec-Fetch-Site: same-origin\r\n\r\ntitle=ok"),
+    ("chunked", 411, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+    ("both", 411, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+    ("twolen", 400, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"),
+    ("neglen", 400, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: -5\r\n\r\n"),
+    ("biglen", 413, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 1048577\r\n\r\n"),
+    ("hugelen", 400, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 99999999999999999999\r\n\r\n"),
+    ("fold", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nX: a\r\n b\r\n\r\n"),
+    ("spacecolon", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length : 5\r\n\r\n"),
+    ("barelf", 400, b"GET / HTTP/1.1\nHost: localhost\n\r\n\r\n"),
+    ("nulhead", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nX: \0\r\n\r\n"),
+    ("badpct", 400, b"GET /%zz HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("badpct2", 400, b"GET /%4 HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("overlong", 400, b"GET /%c0%af HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("nulpath", 400, b"GET /%00 HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("absurl", 400, b"GET http://evil/ HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    ("http2", 400, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+    ("tls", 400, b"\x16\x03\x01\x02\0\x01\0\r\n\r\n"),
+    ("spaces", 400, b"GET  / HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    ("pipelined", 200, b"GET /json HTTP/1.1\r\nHost: localhost:1\r\n\r\nGET /err HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("longerbody", 200, b"POST /echo HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nabcGET /err HTTP/1.1\r\n\r\n"),
+    ("badutf", 200, b"POST /echo HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 3\r\n\r\na\xffb"),
+    ("nullbody", 200, b"POST /echo HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 3\r\n\r\na\0b"),
+];
+
+/// tests/web/app.tr, serving; stopped when dropped
+struct Site {
+    p: std::process::Child,
+    port: u16,
+    log: std::sync::mpsc::Receiver<String>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.p.kill().ok();
+        self.p.wait().ok();
+    }
+}
+
+impl Site {
+    fn open(dir: &std::path::Path, engine: &str) -> Site {
+        let work = dir.join(format!("site{}", engine));
+        for d in ["data", "files/sub", "secret"] {
+            std::fs::create_dir_all(work.join(d)).unwrap();
+        }
+        std::fs::write(work.join("files/a.css"), "body{}\r\n").unwrap();
+        std::fs::write(work.join("files/b.png"), (0..512_000u32).map(|i| i as u8).collect::<Vec<u8>>()).unwrap();
+        std::fs::write(work.join("files/.env"), "KEY").unwrap();
+        std::fs::write(work.join("secret/x"), "SECRET").unwrap();
+        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/web/app.tr");
+        let mut c = if engine == "native" {
+            let exe = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+            let r = trine(&["build", app, "-o", exe.to_str().unwrap()]);
+            assert!(r.0, "{}", r.2);
+            Command::new(exe)
+        } else {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+            c.args(["run", app, engine]);
+            c
+        };
+        c.args(["--allow-write=data", "--allow-read=files", "--allow-listen=0"]).current_dir(&work).env("TRINE_LEAKCHECK", "1");
+        let mut p = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let (send, log) = std::sync::mpsc::channel();
+        let err = std::io::BufReader::new(p.stderr.take().unwrap());
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for l in err.lines().map_while(Result::ok) {
+                send.send(l).ok();
+            }
+        });
+        let first = log.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+        let port = first.split("127.0.0.1:").nth(1).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{}: {}", engine, first));
+        Site { p, port, log }
+    }
+
+    fn connect(&self) -> std::net::TcpStream {
+        let s = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+        s
+    }
+
+    fn ask(&self, raw: &[u8]) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut s = self.connect();
+        s.write_all(raw).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        out
+    }
+}
+
+/// A server gives the same bytes on every engine, refuses what it should, keeps going after a
+/// handler fails, and tells the visitor nothing about why
+#[test]
+fn every_engine_serves_the_same_bytes() {
+    let dir = std::env::temp_dir().join(format!("trine-web-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let many = |n: usize| format!("GET / HTTP/1.1\r\nHost: localhost\r\n{}\r\n", "X: a\r\n".repeat(n)).into_bytes();
+    let mut requests: Vec<(&str, u32, Vec<u8>)> = REQUESTS.iter().map(|(n, s, r)| (*n, *s, r.to_vec())).collect();
+    requests.push(("99 headers and the host", 200, many(99)));
+    requests.push(("one header too many", 431, many(100)));
+    requests.push(("long headers", 431, many(3000)));
+    let mut first: Option<Vec<Vec<u8>>> = None;
+    for e in if has_cc() { &["--interp", "--vm", "native"][..] } else { &["--interp", "--vm"] } {
+        let site = Site::open(&dir, e);
+        let got: Vec<Vec<u8>> = requests.iter().map(|r| site.ask(&r.2)).collect();
+        for ((name, status, _), g) in requests.iter().zip(&got) {
+            let text = String::from_utf8_lossy(g);
+            assert!(text.starts_with(&format!("HTTP/1.1 {} ", status)), "{} {}: {}", e, name, text);
+            assert!(!text.contains("SECRET") && !text.contains("KEY") && !text.contains("secret detail") && !text.contains("app.tr"), "{} {}: {}", e, name, text);
+        }
+        let logs: Vec<String> = site.log.try_iter().collect();
+        assert!(logs.iter().any(|l| l == "GET /err: secret detail") && logs.iter().any(|l| l.contains("app.tr:11:49: runtime error: division by zero")), "{:?}", logs);
+        let home = |i: usize| String::from_utf8_lossy(&got[requests.iter().position(|r| r.0 == ["home2", "home3"][i]).unwrap()]).into_owned();
+        assert!(home(0).contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !home(0).contains("<script>"), "{}", home(0));
+        assert_eq!(home(0), home(1), "a failed transaction is undone");
+        match &first {
+            None => first = Some(got),
+            Some(f) => {
+                for ((name, _, _), (a, b)) in requests.iter().zip(f.iter().zip(&got)) {
+                    assert!(a == b, "{} {}: {} / {}", e, name, String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Visitors who say half a sentence don't hold up the others, and are shown out after ten seconds
+#[test]
+fn a_stalled_visitor_holds_nobody_up() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("trine-stall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ask = b"GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    for e in if has_cc() { &["--vm", "native"][..] } else { &["--vm"] } {
+        let site = Site::open(&dir, e);
+        let start = std::time::Instant::now();
+        let mut stalled: Vec<_> = (0..200).map(|_| site.connect()).collect();
+        stalled.iter_mut().for_each(|s| s.write_all(b"GET / HT").unwrap());
+        assert!(site.ask(ask).starts_with(b"HTTP/1.1 200 "));
+        assert!(start.elapsed().as_secs() < 8, "{}: {:?}", e, start.elapsed());
+        // a reply comes back in one piece to a visitor who speaks slowly but finishes
+        let mut slow = site.connect();
+        for b in ask {
+            slow.write_all(&[*b]).unwrap();
+        }
+        let mut out = Vec::new();
+        slow.read_to_end(&mut out).unwrap();
+        assert!(out.ends_with(b"{\"a\":[1,null]}"));
+        // the first one is shown out, without a reply
+        out.clear();
+        assert!(!matches!(stalled[0].read_to_end(&mut out), Ok(n) if n > 0));
+        assert!((8..25).contains(&start.elapsed().as_secs()), "{}: {:?}", e, start.elapsed());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Handlers and pages can be tested without a network, on every engine
+#[test]
+fn pages_are_safe_and_testable() {
+    for f in [concat!(env!("CARGO_MANIFEST_DIR"), "/tests/web/pages.tr"), concat!(env!("CARGO_MANIFEST_DIR"), "/examples/tools/approvals.tr")] {
+        for e in if has_cc() { &["--interp", "--vm", "--native"][..] } else { &["--interp", "--vm"] } {
+            let (ok, out, err) = trine(&["test", f, e]);
+            assert!(ok && !out.contains("0 passed"), "{}: {}{}", e, out, err);
+        }
+    }
+}
+
+/// A server listens only where it was allowed to
+#[test]
+fn listening_needs_permission() {
+    let dir = std::env::temp_dir().join(format!("trine-listen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    std::fs::write(&f, "fn main(sys):\n  match listen(sys, 8080):\n    Ok(l) => print(l.network)\n    Err(e) => print(e)\n").unwrap();
+    let f = f.to_str().unwrap();
+    let exe = dir.join(if cfg!(windows) { "a.exe" } else { "a" });
+    if has_cc() {
+        assert!(trine(&["build", f, "-o", exe.to_str().unwrap()]).0);
+    }
+    let run = |grants: &[&str]| -> Vec<String> {
+        let mut out = vec![];
+        for e in ["--interp", "--vm"] {
+            let r = trine(&[&["run", f, e], grants].concat());
+            out.push(r.1 + &r.2);
+        }
+        if has_cc() {
+            let o = Command::new(&exe).args(grants).output().unwrap();
+            out.push(String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).replace("\r\n", "\n"));
+        }
+        out
+    };
+    for (grants, want) in [
+        (&[][..], "no permission to listen on port 8080 (run with --allow-listen=8080)"),
+        (&["--allow-listen=80"], "no permission to listen on port 8080 (run with --allow-listen=8080)"),
+        (&["--allow-listen"], "--allow-listen: names a port, like 8080 (this computer only) or 0.0.0.0:8080 (the network)"),
+        (&["--allow-listen=*:8080"], "--allow-listen=*:8080: names a port"),
+        (&["--untrusted", "--allow-listen=0.0.0.0:8080"], "--untrusted refuses --allow-listen on 0.0.0.0"),
+    ] {
+        for o in run(grants) {
+            assert!(o.starts_with(want), "{:?}: {}", grants, o);
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

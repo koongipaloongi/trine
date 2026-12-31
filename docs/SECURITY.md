@@ -74,6 +74,8 @@ without its flag:
 |---|---|---|
 | clock, seeds | `Sys` (`now`, `seed`) | no grant; deterministic replay records them |
 | other programs | `--allow-run` | `run`, `run_input`: any program on the PATH, so this grant is **everything** the user can do |
+| visitors | `--allow-listen=PORT` | `listen` on that port, for this computer only; `0.0.0.0:PORT` answers the network, which `--untrusted` refuses (WEB.md) |
+| databases | the folder's | `open_db` in a granted `Dir`; SQL that would reach another file is refused (DATABASE.md) |
 | network | `--allow-net[=HOSTS]` | `http`, `tcp_connect` (through `Sys` or a `Net`) only to the hosts named; redirects aren't followed (the status and `location` say where) |
 | Python | `--allow-python` | `python(dir, file)`, `py_start(sys)`: **Python has the user's full authority**; the grant trusts whatever Python code runs |
 | C | `--allow-c` (pure math excepted) | `extern fn`: **C has full authority** and can break memory safety; calls passing pointers must sit in `unsafe:` blocks (FFI.md), so they are few and visible, and buffers are guard-checked |

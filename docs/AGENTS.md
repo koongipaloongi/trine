@@ -111,6 +111,7 @@ An error:
 | `todo` | the program reached a `todo(...)` (runtime) | write that part |
 | `permission` | the program wasn't given what it asked for (runtime) | needs a decision (an `--allow-...` option: CAPABILITIES.md) |
 | `test-only` | `fake_sys` or `fake_dir` outside a `test` block | needs a decision (make it in the test, and pass it on) |
+| `sql-text` | the SQL given to `query` or `execute` isn't a string literal or a `const` | needs a decision (write the SQL out, with a `?` for each value, and pass the values in the list) |
 | `no-main` | there is no `main` function to run | write one, or use `trine test` for its tests |
 | `syntax` | the text isn't Trine: a missing bracket, a wrong indentation | needs a decision |
 | `error`, `runtime` | everything else | needs a decision |

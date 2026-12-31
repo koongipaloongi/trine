@@ -97,7 +97,7 @@ internals (output not stable):
   trine fuzz [--cases N] [--seed S] [--native]  trine toolchain
 
 any command: --json (diagnostics as JSON lines, with codes and fixes)  --locked  --edition E
-permissions (run): --allow-read=DIR --allow-write=DIR --allow-env[=NAMES] --allow-run --allow-net[=HOSTS]
+permissions (run): --allow-read=DIR --allow-write=DIR --allow-env[=NAMES] --allow-run --allow-net[=HOSTS] --allow-listen=PORT
                    --allow-python --allow-c
 limits (run): --max-steps=N --max-time=SECONDS --max-mem=SIZE --max-output=SIZE
               --untrusted (30 s, 16M of output, 1G of memory unless given; refuses --allow-c,

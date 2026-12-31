@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (1.5.0)
+
+- **Web apps.** `serve(listen(sys, 8080)?, handler)` answers a browser with pages, forms, files and JSON, the
+  same on every engine. It answers this computer only unless `--allow-listen=0.0.0.0:PORT` says otherwise. Text
+  is never taken for HTML, other sites' forms are refused, and a handler that fails gives a 500 and the app
+  keeps going. There is no login. docs/WEB.md is the guide; `examples/tools/approvals.tr` is an approval tool.
+- **Databases.** `open_db(dir, "x.db")`, `query`, `execute` and `transaction` keep data in a SQLite file, inside
+  the folder the program was given. The SQL must be written out in the program, so SQL injection doesn't
+  compile (new code: `sql-text`). docs/DATABASE.md.
+- A variable that happens to have the name of a library function no longer brings that part of the library in, and
+  a library type is found when only a signature names it.
+
 ## Unreleased (1.4.0)
 
 - **A step-through debugger.** `trine debug FILE` pauses a program on any line, shows its variables and the

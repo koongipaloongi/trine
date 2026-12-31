@@ -241,7 +241,7 @@ fuzzing holds them to identical output.
 ## Documentation and stability
 
 - **What Trine 1.0 promises:** [specification](docs/SPEC.md) (frozen) · [compatibility](docs/COMPATIBILITY.md) · [changelog](CHANGELOG.md) · [charter](CHARTER.md)
-- **Guides:** [the trine command](docs/CLI.md) · [running programs](docs/RUN.md) · [native builds](docs/NATIVE.md) · [testing](docs/TESTING.md) · [performance](docs/PERF.md) · [security](docs/SECURITY.md)
+- **Guides:** [the trine command](docs/CLI.md) · [running programs](docs/RUN.md) · [native builds](docs/NATIVE.md) · [testing](docs/TESTING.md) · [web apps](docs/WEB.md) · [databases](docs/DATABASE.md) · [performance](docs/PERF.md) · [security](docs/SECURITY.md)
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · [roadmap](ROADMAP.md) · [where things stand](HANDOFF.md). Security reports: see [docs/SECURITY.md](docs/SECURITY.md).
 
 ## How Trine was built

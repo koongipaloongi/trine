@@ -267,6 +267,15 @@ function can only reach what it is passed, and its type says so. Run with grants
   `http_post(sys, url, body, type)`, `http(sys, method, url, headers, body) -> Result[(status,
   headers, body), Str]`; HTTPS through the system's HTTP client. TCP: `tcp_connect(sys, host, port)`, `tcp_send`,
   `tcp_read_line`, `tcp_read_all`, `tcp_close`
+- **Database** (SQLite, one file in a `Dir`): `open_db(d, "x.db") -> Result[Db, Str]`,
+  `query(db, "select a from t where b = ?", [DInt(1)]) -> Result[List[Row], Str]`, `execute` (rows
+  changed), `transaction(db, fn() => ...)`; `row_str(r, "a")`, `row_int`, `row_float` -> Option;
+  cells `DNull DInt(n) DFloat(x) DStr(s)`. The SQL must be a literal or `const` (the Trine documentation's database page)
+- **Web app** (`--allow-listen=8080`, this computer only): `serve(listen(sys, 8080)?, handler)` with
+  `handler: (Request) -> Result[Response, Str]`; `req.method`, `req.path`, `req.query`,
+  `form(req, "name")`; `html_page(title, [tag("p", {"class": "x"}, [text(s)])])`, `text_response`,
+  `json_response`, `redirect`, `not_found()`, `send_file(d, name)`; in tests
+  `fake_request("GET", "/")`, `fake_form("/", {"name": "x"})`. No login (the Trine documentation's web page)
 - **No permission needed:** `eprint(x)` (standard error), `exit(code)`
 - **Library (no import):** JSON: `parse_json(s) -> Result[Json, Str]`, `to_json(j: Json) -> Str`,
   `to_json_pretty`, `json_get(j, k)`, `json_at(j, i)`, `json_str`/`json_num`/`json_int`/`json_bool`/

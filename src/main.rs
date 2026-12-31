@@ -45,6 +45,7 @@ mod editions;
 mod migrate;
 mod consts;
 mod contracts;
+mod debug;
 mod lexer;
 mod mono;
 mod parser;

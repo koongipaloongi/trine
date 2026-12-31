@@ -190,6 +190,28 @@ pub fn start_clock() {
     STARTED.with(|c| c.set(Some(std::time::Instant::now())));
 }
 
+/// A debugger's pauses don't count towards `--max-time`: how long they were, and since when the
+/// program is paused now
+static PAUSES: std::sync::Mutex<(std::time::Duration, Option<std::time::Instant>)> = std::sync::Mutex::new((std::time::Duration::ZERO, None));
+
+pub fn pause_clock() {
+    PAUSES.lock().unwrap().1 = Some(std::time::Instant::now());
+}
+
+pub fn resume_clock() {
+    let mut p = PAUSES.lock().unwrap();
+    if let Some(t) = p.1.take() {
+        let d = t.elapsed();
+        p.0 += d;
+        STARTED.with(|c| c.set(c.get().map(|s| s + d)));
+    }
+}
+
+fn paused() -> std::time::Duration {
+    let p = PAUSES.lock().unwrap();
+    p.0 + p.1.map_or(std::time::Duration::ZERO, |t| t.elapsed())
+}
+
 /// What a deadline set by `deadline` is for; a newer one (or `no_deadline`) replaces it.
 static DEADLINE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -201,8 +223,11 @@ pub fn deadline(secs: f64, message: String) {
     let mine = DEADLINE.fetch_add(1, SeqCst) + 1;
     let spent = STARTED.with(|c| c.get()).map_or(0.0, |s| s.elapsed().as_secs_f64());
     let left = std::time::Duration::from_secs_f64((secs - spent).max(0.0));
+    let (start, before) = (std::time::Instant::now(), paused());
     std::thread::spawn(move || {
-        std::thread::sleep(left);
+        while let Some(more) = (left + (paused() - before)).checked_sub(start.elapsed()).filter(|d| !d.is_zero()) {
+            std::thread::sleep(more.max(std::time::Duration::from_millis(5)));
+        }
         if DEADLINE.load(SeqCst) == mine {
             eprintln!("{}", message);
             crate::sysio::kill_children();
@@ -354,6 +379,8 @@ pub struct Interp {
     moves: std::collections::HashSet<usize>,
     /// calls may nest this deep (`--max-depth`, #17)
     max_depth: usize,
+    /// a debugger watching this run (debug.rs)
+    debug: Option<Box<crate::debug::Debug>>,
 }
 
 
@@ -375,7 +402,33 @@ impl Interp {
             }
         }
         let moves = fns.values().flat_map(|f| crate::lastuse::last_uses(f)).collect();
-        Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None, moves, max_depth: crate::sysio::max_depth() }
+        Interp { fns, ctors, scopes: vec![], depth: 0, handlers: vec![], next_handler: 0, escaping: None, moves, max_depth: crate::sysio::max_depth(), debug: None }
+    }
+
+    /// Run under a debugger. Variables are then never moved out at their last use, so that they
+    /// can be looked at until their scope ends: more is copied, and nothing else changes.
+    pub fn debug(&mut self, d: crate::debug::Debug) {
+        self.moves.clear();
+        self.debug = Some(Box::new(d));
+    }
+
+    /// The variables of a call that starts; gives the caller's, to put back with `leave`
+    fn enter(&mut self, frame: HashMap<String, Value>, function: &str, hidden: bool, span: Span) -> Vec<HashMap<String, Value>> {
+        let saved = std::mem::replace(&mut self.scopes, vec![frame]);
+        match &mut self.debug {
+            None => saved,
+            Some(d) => {
+                d.enter(function, hidden, span, saved);
+                vec![]
+            }
+        }
+    }
+
+    fn leave(&mut self, saved: Vec<HashMap<String, Value>>) {
+        self.scopes = match &mut self.debug {
+            None => saved,
+            Some(d) => d.leave(),
+        };
     }
 
     /// Run one function that takes nothing (a test, M7)
@@ -487,9 +540,9 @@ impl Interp {
         for (p, a) in f.params.iter().zip(args) {
             frame.insert(p.name.clone(), a);
         }
-        let saved = std::mem::replace(&mut self.scopes, vec![frame]);
+        let saved = self.enter(frame, &f.name, !matches!(f.origin, crate::ast::FnOrigin::User | crate::ast::FnOrigin::Impl { .. }), span);
         let r = self.block(&f.body);
-        self.scopes = saved;
+        self.leave(saved);
         self.depth -= 1;
         match r {
             Ok(v) => Ok(v),
@@ -528,9 +581,15 @@ impl Interp {
                 for (p, a) in c.params.iter().zip(args) {
                     frame.insert(p.clone(), a);
                 }
-                let saved = std::mem::replace(&mut self.scopes, vec![frame]);
-                let r = self.expr(&c.body);
-                self.scopes = saved;
+                let saved = self.enter(frame, "<lambda>", false, span);
+                let r = match &mut self.debug {
+                    None => self.expr(&c.body),
+                    Some(d) => match d.before_expr(&c.body, &self.scopes) {
+                        Ok(()) => self.expr(&c.body).or_else(|e| self.failed(e)),
+                        Err(e) => Err(Ctrl::Err(e)),
+                    },
+                };
+                self.leave(saved);
                 self.depth -= 1;
                 // no frame of its own: a lambda's body is part of the function that wrote it, as
                 // in the VM and native stacks (a call through one, or a task's, showed twice, #12)
@@ -563,11 +622,11 @@ impl Interp {
         }
         let id = self.next_handler;
         self.next_handler += 1;
-        let mine = std::mem::replace(&mut self.scopes, vec![frame]);
+        let mine = self.enter(frame, &f.name, false, span);
         self.handlers.push(Handler { id, var: var.to_string(), body: body.clone(), scopes: mine });
         let r = self.block(&f.body);
         let h = self.handlers.pop().expect("generator handler");
-        self.scopes = h.scopes;
+        self.leave(h.scopes);
         self.depth -= 1;
         match r {
             Ok(_) => Ok(false),
@@ -589,11 +648,20 @@ impl Interp {
         // handler is the loop driving this generator
         tick(span)?;
         let Some(mut h) = self.handlers.pop() else { return Err(rt(span, "`yield` outside a generator")) };
-        let gen_scopes = std::mem::replace(&mut self.scopes, std::mem::take(&mut h.scopes));
+        let mut gen_scopes = std::mem::replace(&mut self.scopes, std::mem::take(&mut h.scopes));
+        let mut aside = None;
+        if let Some(d) = &mut self.debug {
+            let (f, mine) = d.set_aside(std::mem::take(&mut gen_scopes));
+            self.scopes = mine;
+            aside = Some(f);
+        }
         self.scopes.push(HashMap::from([(h.var.clone(), v)]));
         let r = self.block(&h.body);
         self.scopes.pop();
-        h.scopes = std::mem::replace(&mut self.scopes, gen_scopes);
+        match (&mut self.debug, aside) {
+            (Some(d), Some(f)) => self.scopes = d.resume(f, std::mem::take(&mut self.scopes)),
+            _ => h.scopes = std::mem::replace(&mut self.scopes, gen_scopes),
+        }
         let id = h.id;
         self.handlers.push(h);
         match r {
@@ -615,7 +683,14 @@ impl Interp {
         let mut last = Value::Unit;
         let mut result = Ok(());
         for s in b {
-            match self.stmt(s) {
+            let r = match &mut self.debug {
+                None => self.stmt(s),
+                Some(d) => match d.before(s, &self.scopes) {
+                    Ok(()) => self.stmt(s).or_else(|e| self.failed(e)),
+                    Err(e) => Err(Ctrl::Err(e)),
+                },
+            };
+            match r {
                 Ok(v) => last = v,
                 Err(e) => {
                     result = Err(e);
@@ -625,6 +700,14 @@ impl Interp {
         }
         self.scopes.pop();
         result.map(|_| last)
+    }
+
+    /// (debugging) an error on its way out: the debugger sees the first place it reaches
+    fn failed(&mut self, c: Ctrl) -> R<Value> {
+        if let (Ctrl::Err(e), Some(d)) = (&c, &mut self.debug) {
+            d.failed(e, &self.scopes)?;
+        }
+        Err(c)
     }
 
     fn stmt(&mut self, s: &Stmt) -> R<Value> {

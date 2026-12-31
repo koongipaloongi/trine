@@ -4622,3 +4622,175 @@ fn an_attempt_survives_and_leaves_nothing_behind() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+const DATABASE: &str = r##"const ADD = "insert into todo(title, done, cost) values (?, ?, ?)"
+
+fn shown(c: Cell) -> Str:
+  match c:
+    DNull => "null"
+    DInt(n) => f"int {n}"
+    DFloat(x) => f"float {x}"
+    DStr(s) => f"str {s}"
+
+fn use_it(d: Dir) -> Result[Unit, Str]:
+  let db = open_db(d, "todo.db")?
+  print(db.file)
+  execute(db, "drop table if exists todo", [])?
+  execute(db, "create table todo(id integer primary key, title text not null, done int, cost real)", [])?
+  let evil = "x'); drop table todo; --"
+  print(execute(db, ADD, [DStr(evil), DInt(1), DFloat(2.5)])?)
+  print(execute(db, ADD, [DStr("héllo 🎉"), DNull, DInt(3)])?)
+  print(execute(db, ADD, [DStr(""), DInt(0 - 9223372036854775807), DNull])?)
+  for r in query(db, "select * from todo order by id", [])?:
+    print(join([n + "=" + shown(row_cell(r, n)) for n in r.names], ", "))
+  print(execute(db, "update todo set done = 7 where id > ?", [DInt(1)])?)
+  let rows = query(db, "select title, cost, done from todo where done = ?", [DInt(7)])?
+  print(len(rows), row_str(rows[0], "title"), row_float(rows[0], "cost"), row_int(rows[0], "done"), row_int(rows[0], "nope"), row_str(rows[1], "cost"))
+  let kept = transaction(db, fn() => execute(db, "delete from todo where id = 1", []))
+  print(kept)
+  let undone = transaction(db, fn() => lose(db))
+  print(undone)
+  print(attempt_from(fn() => transaction(db, fn() => crash(db))))
+  for r in query(db, "select count(*) as n from todo", [])?: print(row_int(r, "n"))
+  for r in query(db, "select 1 as a, x'00ff' as b where 1 = 0", [])?: print(r)
+  Ok(())
+
+fn lose(db: Db) -> Result[Int, Str]:
+  execute(db, "delete from todo", [])?
+  Err("changed my mind")
+
+fn crash(db: Db) -> Result[Int, Str]:
+  let n = execute(db, "delete from todo", [])?
+  Ok(1 / (n - n))
+
+fn refused(db: Db):
+  print(query(db, "select nope from todo", []))
+  print(query(db, "select 1; select 2", []))
+  print(query(db, "  -- nothing", []))
+  print(query(db, "select ?", []))
+  print(query(db, "select 1", [DInt(1)]))
+  print(query(db, "select x'00ff' as pic", []))
+  print(execute(db, "insert into todo(title) values (null)", []))
+  print(execute(db, "attach 'outside/a.db' as o", []))
+  print(execute(db, "vacuum into 'outside/v.db'", []))
+  print(query(db, "pragma journal_mode = wal", []))
+  print(query(db, "select load_extension('x')", []))
+  print(execute(db, "create virtual table t using csv(filename='a.tr')", []))
+  print(query(db, "select * from pragma_database_list", []))
+
+fn main(sys):
+  match dir(sys, "data"):
+    Err(e) => print(e)
+    Ok(d) =>
+      match use_it(d):
+        Ok(_) => print("ok")
+        Err(e) => print("failed: " + e)
+      match open_db(d, "todo.db"):
+        Ok(db) => refused(db)
+        Err(e) => print(e)
+      print(open_db(d, "../outside/b.db"))
+      print(open_db(d, ""))
+      let _ = write_file(d, "plain.txt", "this is certainly not a database, just some text that is long")
+      print(open_db(d, "plain.txt"))
+      print(open_db(readonly(d), "missing.db"))
+      match open_db(readonly(d), "todo.db"):
+        Ok(db) =>
+          print(execute(db, "delete from todo", []))
+          print(query(db, "select count(*) as n from todo", []))
+        Err(e) => print(e)
+"##;
+
+/// Every engine's output for `file`, run in `dir` with a fresh `data` folder each time
+fn on_every_engine(dir: &std::path::Path, src: &str, grants: &[&str]) -> String {
+    let file = dir.join("p.tr");
+    std::fs::write(&file, src).unwrap();
+    let mut first: Option<String> = None;
+    let exe = dir.join(if cfg!(windows) { "p.exe" } else { "p" });
+    let mut engines = vec!["--interp", "--vm"];
+    if has_cc() {
+        let r = trine(&["build", file.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+        assert!(r.0, "{}", r.2);
+        engines.push("native");
+    }
+    for e in engines {
+        let work = dir.join(format!("w{}", e));
+        std::fs::create_dir_all(work.join("data")).unwrap();
+        std::fs::create_dir_all(work.join("outside")).unwrap();
+        let mut c = if e == "native" { Command::new(&exe) } else { Command::new(env!("CARGO_BIN_EXE_trine")) };
+        if e != "native" {
+            c.args(["run", "../p.tr", e]);
+        }
+        let o = c.args(grants).current_dir(&work).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        assert!(o.status.success(), "{}: {}{}", e, out, String::from_utf8_lossy(&o.stderr));
+        assert_eq!(std::fs::read_dir(work.join("outside")).unwrap().count(), 0, "{}: a file appeared outside its folder", e);
+        // (a native program knows its source by the path it was built from)
+        let out = out.lines().map(|l| l.find("p.tr:").filter(|_| l.contains("runtime error")).map_or(l, |i| &l[i..])).collect::<Vec<_>>().join("\n");
+        match &first {
+            None => first = Some(out),
+            Some(f) => assert_eq!(&out, f, "{}", e),
+        }
+    }
+    first.unwrap()
+}
+
+/// A database in a folder (docs/DATABASE.md): the same answers on every engine, values never read
+/// as SQL, unfinished changes undone, and no way out of the folder
+#[test]
+fn sqlite_is_the_same_on_every_engine_and_stays_in_its_folder() {
+    let dir = std::env::temp_dir().join(format!("trine-sqlite-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = on_every_engine(&dir, DATABASE, &["--allow-write=data"]);
+    for want in [
+        "id=int 1, title=str x'); drop table todo; --, done=int 1, cost=float 2.5",
+        "id=int 2, title=str h\u{e9}llo \u{1f389}, done=null, cost=float 3.0",
+        "id=int 3, title=str , done=int -9223372036854775807, cost=null",
+        "2 Some(\"h\u{e9}llo \u{1f389}\") Some(3.0) Some(7) None None",
+        "Ok(1)\nErr(\"changed my mind\")\np.tr:39:8: runtime error: division by zero\")\nSome(2)\nok\n",
+        "one SQL statement at a time",
+        "the SQL has 1 `?` and was given 0 values",
+        "'../outside/b.db' is outside the directory",
+        "'plain.txt' isn't a database",
+        "'missing.db' doesn't exist",
+        "attempt to write a readonly database",
+    ] {
+        assert!(out.contains(want), "{}: {}", want, out);
+    }
+    assert_eq!(out.matches("Trine's databases don't allow this").count(), 6, "{}", out);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// SQL that isn't written out in the program doesn't compile, whichever way it is hidden; a
+/// program's own `query` is its own
+#[test]
+fn sql_must_be_written_out() {
+    let dir = std::env::temp_dir().join(format!("trine-sqltext-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    let run = |body: &str| {
+        std::fs::write(&f, format!("const Q = \"select 1 as n\"\nfn f(db: Db, s: Str) -> Result[Unit, Str]:\n{}  Ok(())\nfn main(): print(1)\n", body)).unwrap();
+        trine(&["run", f.to_str().unwrap(), "--json"])
+    };
+    for ok in ["  query(db, \"select 1\", [])?\n", "  query(db, Q, [])?\n", "  let query = fn(a, b, c) => b\n  print(query(1, s, 2))\n"] {
+        let r = run(ok);
+        assert!(r.0, "{}: {}{}", ok, r.1, r.2);
+    }
+    for bad in [
+        "  query(db, s, [])?\n",
+        "  query(db, f\"select {s}\", [])?\n",
+        "  execute(db, \"select \" + s, [])?\n",
+        "  let q = \"select 1\"\n  query(db, q, [])?\n",
+        "  let q = query\n  q(db, s, [])?\n",
+        "  let q = [execute]\n  q[0](db, s, [])?\n",
+        "  let g = fn(x) => query(db, x, [])\n  g(s)?\n",
+        "  db_cells(db, s, [])?\n",
+        "  db_run(db.file, s, [], [], [], [])?\n",
+    ] {
+        let r = run(bad);
+        assert!(!r.0 && format!("{}{}", r.1, r.2).contains("the SQL must be written out here"), "{}: {}{}", bad, r.1, r.2);
+    }
+    // names that programs written before this already used
+    std::fs::write(&f, "type Row = Row(a: Int)\ntype Db = Db(Int)\nfn go(query: Str) -> Str:\n  let execute = query + \"!\"\n  execute\nfn main(): print(go(\"q\"), Row(1), Db(2))\n").unwrap();
+    assert_eq!(trine(&["run", f.to_str().unwrap()]).1, "q! Row(1) Db(2)\n");
+    std::fs::remove_dir_all(&dir).ok();
+}

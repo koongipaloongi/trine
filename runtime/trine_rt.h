@@ -62,12 +62,17 @@ typedef struct { Obj h; int64_t n, cap, live, ixcap; V *k, *v; uint64_t *hs; uin
 /* py: a running Python script (37a): its process and the pipes to and from its driver */
 /* lines: a file read line by line (M2), through `rf`; conn: a TCP connection (M2), `sock`, with
    bytes read ahead in rb[0..rbn) */
-typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from;
-                 int32_t lines, conn; FILE *rf; intptr_t sock; char *rb; int64_t rbn; int32_t net; } Cap;
+typedef struct Cap { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from;
+                 int32_t lines, conn; FILE *rf; intptr_t sock; char *rb; int64_t rbn; int32_t net;
+                 void *db; struct Cap *sq_next; /* a database (rt_sqlite.h) */
+                 void *sv;                     /* a server (rt_serve.h) */ } Cap;
 /* net (M4): `net(sys)`, the network part of Sys (http, tcp_connect) */
-#define CAP_IS_DIR(c) (!(c)->sys && !(c)->py && !(c)->lines && !(c)->conn && !(c)->net)
+#define CAP_IS_DIR(c) (!(c)->sys && !(c)->py && !(c)->lines && !(c)->conn && !(c)->net && !(c)->db && !(c)->sv)
 static void py_close(Cap *c);
 static void cap_close_io(Cap *c);
+static void rt_db_close(Cap *c);
+static void rt_db_undo(void);
+static void rt_web_close(Cap *c);
 #define AS_CAP(x) ((Cap *)(x).u.o)
 static void map_free_parts(Map *m);
 static int map_eq(Map *a, Map *b, int line, int col);
@@ -629,7 +634,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from", "attempt_from"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from", "attempt_from", "db_open", "db_run", "web_listen", "web_next", "web_reply", "web_file"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -680,6 +685,8 @@ static void fmt_repr(Buf *b, V v) {
         if (c->lines) { buf_s(b, "<lines "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         if (c->conn) { buf_s(b, "<connection "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         if (c->net) { buf_s(b, "<net>"); return; }
+        if (c->sv) { buf_s(b, "<listening on "); buf_s(b, c->shown); buf_s(b, ">"); return; }
+        if (c->db) { buf_s(b, "<database "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         buf_s(b, "<dir "); buf_s(b, c->shown); buf_s(b, c->write ? ">" : " (read-only)>"); return;
     }
     case K_MAP: case K_SET: {
@@ -1358,7 +1365,7 @@ static Cap *cap_new(int sys, int write, const char *root, const char *shown) {
     c->h.rc = 1; c->h.kind = K_CAP; c->sys = sys; c->write = write;
     c->root = root ? strdup(root) : NULL; c->shown = shown ? strdup(shown) : NULL;
     c->py = 0; c->pid = 0; c->to = c->from = NULL;
-    c->lines = c->conn = 0; c->rf = NULL; c->sock = -1; c->rb = NULL; c->rbn = 0; c->net = 0;
+    c->lines = c->conn = 0; c->rf = NULL; c->sock = -1; c->rb = NULL; c->rbn = 0; c->net = 0; c->db = NULL; c->sq_next = NULL; c->sv = NULL;
     return c;
 }
 static V cap_wrap(int ctor, V x) {
@@ -1600,6 +1607,23 @@ static double rt_parse_time(const char *v) {
 /* a value that can't be understood stops the program: ignoring it would run it without the
    protection it asked for (the messages are sysio.rs's) */
 static void rt_bad_option(const char *a, const char *why) { fprintf(stderr, "%s: %s\n", a, why); exit(2); }
+/* --allow-listen (serve.rs `parse_grant`) */
+static int g_nlisten; static struct { int network, port; } g_listen[64];
+/* one entry of --allow-listen; 0: it isn't one */
+static int sv_grant(const char *x) {
+    int network = 0;
+    const char *p = strrchr(x, ':');
+    if (p) {
+        size_t n = (size_t)(p - x);
+        if (n == 7 && !strncmp(x, "0.0.0.0", 7)) network = 1;
+        else if (!(n == 9 && (!strncmp(x, "127.0.0.1", 9) || !strncmp(x, "localhost", 9)))) return 0;
+        x = p + 1;
+    }
+    size_t n = strlen(x);
+    if (n < 1 || n > 5 || strspn(x, "0123456789") != n || atoi(x) > 65535 || g_nlisten == 64) return 0;
+    g_listen[g_nlisten].network = network; g_listen[g_nlisten++].port = atoi(x);
+    return 1;
+}
 static void rt_parse_grants(int argc, char **argv) {
     int untrusted = 0;
     const char *bad_size = "the size is a number of bytes, or one with K, M or G after it, like 64M";
@@ -1651,6 +1675,11 @@ static void rt_parse_grants(int argc, char **argv) {
             for (char *t = strtok(names, ","); t; t = strtok(NULL, ",")) g_env[g_nenv++] = t;
             if (!a[12 + strspn(a + 12, ",")]) rt_bad_option(a, bad_list);
         }
+        else if (!strncmp(a, "--allow-listen", 14)) {
+            const char *why = "names a port, like 8080 (this computer only) or 0.0.0.0:8080 (the network)";
+            if (a[14] != '=') rt_bad_option(a, why);
+            for (char *t = strdup(a + 15), *e; t; t = e) { e = strchr(t, ','); if (e) *e++ = 0; if (!sv_grant(t)) rt_bad_option(a, why); }
+        }
         else if (!strcmp(a, "--allow-net")) g_nnet = 0;
         else if (!strcmp(a, "--allow-run")) g_nrun = 0;
         else if (!strncmp(a, "--allow-net=", 12) || !strncmp(a, "--allow-run=", 12)) {
@@ -1683,6 +1712,7 @@ static void rt_parse_grants(int argc, char **argv) {
     if (untrusted) {
         const char *bad = rt_allow_c ? "--allow-c" : rt_allow_python ? "--allow-python" : g_nrun == 0 ? "--allow-run (with no program names)" : NULL;
         if (bad) { fprintf(stderr, "--untrusted refuses %s: it would give the program everything (drop one of the two)\n", bad); exit(2); }
+        for (int i = 0; i < g_nlisten; i++) if (g_listen[i].network) { fprintf(stderr, "--untrusted refuses --allow-listen on 0.0.0.0: it would open the program to the network (use the port alone, for this computer only)\n"); exit(2); }
         if (rt_max_time <= 0) rt_max_time = 30.0;
         if (rt_max_output < 0) rt_max_output = (int64_t)16 << 20;
         if (rt_max_mem <= 0) rt_max_mem = (int64_t)1 << 30;
@@ -1741,7 +1771,7 @@ static V rt_fake(int id, V *a, int n, int line, int col) {
     (void)n;
     static char *grant[1]; grant[0] = fk_root;
     g_read = g_write = grant; g_nread = g_nwrite = 1;
-    g_nenv = 0; g_nnet = g_nrun = -1; rt_allow_c = rt_allow_python = 0;
+    g_nenv = 0; g_nnet = g_nrun = -1; g_nlisten = 0; rt_allow_c = rt_allow_python = 0;
     fk_env = AS_MAP(cpy(a[1]));
     List *l = AS_LIST(a[2]);
     g_args = calloc((size_t)l->len + 1, sizeof(char *)); g_nargs = (int)l->len;
@@ -2010,6 +2040,12 @@ static V rt_py_call(Cap *c, Str *name, Str *args) {
 
 /* ---------------- M2: files line by line, processes, TCP, HTTP (mirrors src/sysio.rs) ---------------- */
 static void cap_close_io(Cap *c) {
+#ifdef TRINE_DB
+    if (c->db) rt_db_close(c);
+#endif
+#ifdef TRINE_WEB
+    if (c->sv) rt_web_close(c);
+#endif
     if (c->rf) { fclose(c->rf); c->rf = NULL; }
     if (c->sock >= 0) { rt_sock_close(c->sock); c->sock = -1; }
     free(c->rb); c->rb = NULL; c->rbn = 0;
@@ -2623,6 +2659,12 @@ static V rt_str_builtin(int id, V *a, int n, int line, int col) {
     return UNIT;
 }
 
+#ifdef TRINE_DB
+#include "rt_sqlite.h"
+#endif
+#ifdef TRINE_WEB
+#include "rt_serve.h"
+#endif
 static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id >= 59 && id <= 64) return rt_str_builtin(id, a, n, line, col);
     /* pop, truncate, swap on a shared list: the copying path (rt_list_own copies before changing) */
@@ -2670,6 +2712,15 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id == 50 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* now */
         return mk_float(fk_root ? fk_now : rt_now());
     }
+#ifdef TRINE_WEB
+    if (id >= 115 && id <= 118 && n >= 2) { V r; rt_effect_barrier(); if (rt_web(id, a, &r)) return r; }
+#endif
+#ifdef TRINE_DB
+    if ((id == 113 && n == 2 && IS_OBJ(a[0], K_CAP)) || (id == 114 && n == 6 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->db)) {
+        rt_effect_barrier();
+        return id == 113 ? rt_db_open(AS_CAP(a[0]), AS_STR(a[1])->data) : rt_db_run(AS_CAP(a[0]), a);
+    }
+#endif
     if (id == 110 || id == 111) return rt_fake(id, a, n, line, col);
     if (id == 51 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* seed */
         uint64_t v = 0;
@@ -3366,6 +3417,9 @@ static V rt_attempt(int64_t dp, V f, int line, int col) {
         rt_free(o);
     }
     rt_unlink(mark); free(mark);
+#ifdef TRINE_DB
+    rt_db_undo();
+#endif
     r = cap_wrap(trine_ctor_err, str_v(rt_attempt_err, (int64_t)strlen(rt_attempt_err)));
     free(rt_attempt_err); rt_attempt_err = NULL;
     return r;

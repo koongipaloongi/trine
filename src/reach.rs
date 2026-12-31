@@ -14,6 +14,8 @@ const WAYS: &[(&str, &[&str])] = &[
     ("the network", &["tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "http", "net", "http_get", "http_post"]),
     ("other programs", &["run", "run_input"]),
     ("Python", &["py_start", "python", "py_call", "py_import", "py_rpc", "py_object", "py_value"]),
+    ("a database", &["db_open", "open_db", "db_run"]),
+    ("visitors, as a server", &["web_listen", "listen", "web_next", "web_reply", "web_file"]),
     ("files", &["dir", "subdir", "read_file", "list_dir", "open_lines", "next_line", "read_lines", "each_line"]),
     ("writing files", &["write_file", "append_file"]),
     ("environment variables", &["env"]),
@@ -124,7 +126,7 @@ mod tests {
     fn every_function_that_takes_a_permission_is_known() {
         let harmless = ["now", "seed", "readonly", "tcp_close"];
         let known: Vec<&str> = WAYS.iter().flat_map(|(_, ns)| ns.iter().copied()).chain(harmless).collect();
-        let caps = ["Sys", "Dir", "Py", "Conn", "Lines", "Net"];
+        let caps = ["Sys", "Dir", "Py", "Conn", "Lines", "Net", "DbHandle", "ListenHandle"];
         for l in include_str!("types.rs").lines() {
             let Some((name, ty)) = l.trim().strip_prefix('"').and_then(|l| l.split_once("\" => func(vec![")) else { continue };
             if caps.iter().any(|c| ty.starts_with(&format!("con(\"{}\")", c))) {

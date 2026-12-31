@@ -215,6 +215,7 @@ pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
         crate::consts::calls(&mut prog, &consts);
         let mut prog = crate::parser::finish(prog).map_err(|e| e.render(path, &src))?;
         crate::consts::fold(&mut prog, &consts).map_err(|es| crate::every::render(&es, path, &src))?;
+        crate::sqltext::check(&prog).map_err(|e| e.render(path, &src))?;
         return Ok((src, prog));
     }
     let mut l = Loader { done: HashMap::new(), stack: vec![canonical(Path::new(path))], items: vec![], used_canons: HashSet::new(), consts: HashSet::new() };
@@ -234,6 +235,7 @@ pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
     crate::consts::calls(&mut prog, &consts);
     let mut prog = crate::parser::finish(prog).map_err(render)?;
     crate::consts::fold(&mut prog, &consts).map_err(|es| crate::every::render(&es, path, &src))?;
+    crate::sqltext::check(&prog).map_err(|e| e.render(path, &src))?;
     Ok((src, prog))
 }
 
@@ -245,12 +247,16 @@ enum LoadErr {
 /// The canonical path, without Windows' `\\?\` prefix when the path doesn't need it (so messages
 /// show `C:\x\a.tr`, as the user wrote it).
 pub fn canonical(p: &Path) -> PathBuf {
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    plain(&std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
+/// A path without that prefix, when it doesn't need it
+pub fn plain(c: &Path) -> PathBuf {
     let s = c.to_string_lossy();
     if cfg!(windows) && s.starts_with(r"\\?\") && !s.starts_with(r"\\?\UNC\") && s.len() < 260 {
         return PathBuf::from(&s[4..]);
     }
-    c
+    c.to_path_buf()
 }
 
 impl Loader {

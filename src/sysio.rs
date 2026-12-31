@@ -24,9 +24,29 @@ pub enum Cap {
     Lines { shown: String, r: std::cell::RefCell<Option<std::io::BufReader<std::fs::File>>> },
     /// a TCP connection (M2): `tcp_connect(sys, host, port)`; closed when dropped or by `tcp_close`
     Conn { shown: String, s: std::cell::RefCell<Option<(std::io::BufReader<std::net::TcpStream>, std::net::TcpStream)>> },
+    /// a database (sqlite.rs): `open_db(dir, name)`
+    Db { shown: String, db: DbFile },
+    /// a server (serve.rs): `listen(sys, port)`
+    Listen { shown: String, l: Listening },
     /// the network part of Sys (M4): `net(sys)`; http and tcp_connect to granted hosts, nothing
     /// else, so tasks may hold it
     Net,
+}
+
+pub struct Listening(std::cell::RefCell<crate::serve::Server>);
+
+impl std::fmt::Debug for Listening {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Listening")
+    }
+}
+
+pub struct DbFile(pub crate::sqlite::Database);
+
+impl std::fmt::Debug for DbFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DbFile")
+    }
 }
 
 /// The Python bridge (37a). The script runs in its own `python3` process under a small driver
@@ -202,6 +222,8 @@ pub struct Grants {
     pub allow_c: bool,
     /// `--allow-python`: starting Python scripts (37a)
     pub allow_python: bool,
+    /// `--allow-listen=8080,0.0.0.0:9000`: ports a server may answer on, and whether to the network
+    pub listen: Vec<(bool, u16)>,
     /// `--allow-net[=host,host:port]` (M2): None: no network; Some(empty): any host
     pub net: Option<Vec<String>>,
     /// `--allow-run[=prog,prog]` (M2): None: no processes; Some(empty): any program
@@ -258,18 +280,22 @@ pub const UNTRUSTED_MEM: u64 = 1 << 30;
 
 /// The grants `--untrusted` refuses: each gives a program everything (any C function, any Python
 /// code, any program). None if there are none.
-pub fn untrusted_conflict(g: &Grants) -> Option<&'static str> {
+pub fn untrusted_conflict(g: &Grants) -> Option<String> {
     if !g.untrusted {
-        None
-    } else if g.allow_c {
-        Some("--allow-c")
-    } else if g.allow_python {
-        Some("--allow-python")
-    } else if g.run.as_ref().map_or(false, |r| r.is_empty()) {
-        Some("--allow-run (with no program names)")
-    } else {
-        None
+        return None;
     }
+    let flag = if g.allow_c {
+        "--allow-c"
+    } else if g.allow_python {
+        "--allow-python"
+    } else if g.run.as_ref().map_or(false, |r| r.is_empty()) {
+        "--allow-run (with no program names)"
+    } else if g.listen.iter().any(|(network, _)| *network) {
+        return Some("--untrusted refuses --allow-listen on 0.0.0.0: it would open the program to the network (use the port alone, for this computer only)".into());
+    } else {
+        return None;
+    };
+    Some(format!("--untrusted refuses {}: it would give the program everything (drop one of the two)", flag))
 }
 
 /// `512`, `64K`, `256M`, `2G` (powers of 1024)
@@ -300,11 +326,17 @@ pub fn parse_cli(args: &[String]) -> (Grants, Vec<String>) {
                 g.bad = Some(format!("{}: {}", a, why));
             }
         };
+        const LISTEN: &str = "names a port, like 8080 (this computer only) or 0.0.0.0:8080 (the network)";
+        if a == "--allow-listen" {
+            bad(LISTEN);
+            continue;
+        }
         const SIZE: &str = "the size is a number of bytes, or one with K, M or G after it, like 64M";
         if let Some((flag, v)) = a.split_once('=') {
             let why = match flag {
                 "--allow-read" | "--allow-write" if v.is_empty() => "names no folder",
                 "--allow-net" | "--allow-run" | "--allow-env" if v.split(',').all(|x| x.is_empty()) => "names nothing to allow (without the `=`, it allows everything)",
+                "--allow-listen" if crate::serve::parse_grant(v).is_none() => LISTEN,
                 "--max-steps" if parse_count(v).is_none() => "the limit is a whole number, like 1000000",
                 "--max-mem" | "--max-output" if parse_size(v).is_none() => SIZE,
                 "--max-time" if parse_time(v).is_none() => "the time is a number of seconds above 0, like 10 or 0.5",
@@ -329,6 +361,8 @@ pub fn parse_cli(args: &[String]) -> (Grants, Vec<String>) {
             g.allow_c = true;
         } else if a == "--allow-python" {
             g.allow_python = true;
+        } else if let Some(v) = a.strip_prefix("--allow-listen=") {
+            g.listen.extend(crate::serve::parse_grant(v).unwrap_or_default());
         } else if a == "--allow-net" {
             g.net = Some(vec![]);
         } else if let Some(hs) = a.strip_prefix("--allow-net=") {
@@ -395,6 +429,7 @@ pub fn to_cli(g: &Grants) -> Vec<String> {
             None => {}
         }
     }
+    v.extend(g.listen.iter().map(|(network, port)| format!("--allow-listen={}{}", if *network { "0.0.0.0:" } else { "" }, port)));
     if let Some(n) = g.max_steps {
         v.push(format!("--max-steps={}", n));
     }
@@ -785,6 +820,88 @@ pub fn builtin(b: &str, args: &[Value]) -> Option<Value> {
             }
         }
         // 37b: Python with any importable module, objects kept by number (library python.tr)
+        ("web_listen", [Value::Cap(c), Value::Int(port)]) if matches!(**c, Cap::Sys) => {
+            effect();
+            match crate::serve::allowed(*port).and_then(|network| Ok((network, crate::serve::Server::open(*port as u16, network)?))) {
+                Err(m) => err(m),
+                Ok((network, l)) => {
+                    let port = l.port();
+                    let shown = format!("{}:{}", if network { "0.0.0.0" } else { "127.0.0.1" }, port);
+                    let c = Value::Cap(Rc::new(Cap::Listen { shown, l: Listening(std::cell::RefCell::new(l)) }));
+                    ok(Value::Ctor(crate::parser::tuple_name(3).as_str().into(), Rc::new(vec![c, Value::Bool(network), Value::Int(port as i64)])))
+                }
+            }
+        }
+        ("web_next", [c, Value::Int(most)]) => {
+            let c = cap(c)?;
+            let Cap::Listen { l, .. } = &*c else { return None };
+            effect();
+            use std::io::Write;
+            std::io::stdout().flush().ok();
+            let next = l.0.borrow_mut().next((*most).max(0) as usize);
+            match next {
+                None => none(),
+                Some((id, head, body)) => some(Value::Ctor(crate::parser::tuple_name(3).as_str().into(), Rc::new(vec![Value::Int(id), s(&lossy(&head)), s(&lossy(&body))]))),
+            }
+        }
+        ("web_reply", [c, Value::Int(id), Value::Str(head), Value::Str(body)]) => {
+            let c = cap(c)?;
+            let Cap::Listen { l, .. } = &*c else { return None };
+            effect();
+            l.0.borrow_mut().reply(*id, [head.as_bytes(), body.as_bytes()].concat(), None);
+            Value::Unit
+        }
+        ("web_file", [c, Value::Int(id), Value::Str(head), d, Value::Str(name)]) => {
+            let (c, d) = (cap(c)?, cap(d)?);
+            let Cap::Listen { l, .. } = &*c else { return None };
+            let Cap::Dir { root, .. } = &*d else { return None };
+            effect();
+            match resolve(root, name, false) {
+                Err(m) => err(m),
+                Ok(p) if p.is_dir() => err(format!("'{}' is a directory", name)),
+                Ok(p) => match open_nofollow(&p, READ).ok().and_then(|f| f.metadata().ok().filter(|m| m.is_file()).map(|m| (f, m.len()))) {
+                    None => err(format!("can't read '{}'", name)),
+                    Some((f, size)) => {
+                        l.0.borrow_mut().reply(*id, format!("{}Content-Length: {}\r\n\r\n", head, size).into_bytes(), Some((f, size)));
+                        ok(Value::Unit)
+                    }
+                },
+            }
+        }
+        ("db_open", [c, Value::Str(name)]) => {
+            let c = cap(c)?;
+            let Cap::Dir { root, write, .. } = &*c else { return None };
+            effect();
+            match resolve(root, name, *write) {
+                Err(m) => err(m),
+                Ok(p) if p.is_dir() => err(format!("'{}' is a directory", name)),
+                Ok(p) => match crate::sqlite::Database::open(&crate::modules::plain(&p), name, *write) {
+                    Ok(db) => ok(Value::Cap(Rc::new(Cap::Db { shown: name.to_string(), db: DbFile(db) }))),
+                    Err(m) => err(m),
+                },
+            }
+        }
+        ("db_run", [c, Value::Str(sql), Value::List(kinds), Value::List(ints), Value::List(floats), Value::List(strs)]) => {
+            let c = cap(c)?;
+            let Cap::Db { db, .. } = &*c else { return None };
+            effect();
+            let int = |v: &Value| if let Value::Int(i) = v { *i } else { 0 };
+            let kinds: Vec<i64> = kinds.iter().map(int).collect();
+            let ints: Vec<i64> = ints.iter().map(int).collect();
+            let floats: Vec<f64> = floats.iter().map(|v| if let Value::Float(f) = v { *f } else { 0.0 }).collect();
+            let strs: Vec<String> = strs.iter().map(|v| if let Value::Str(s) = v { s.to_string() } else { String::new() }).collect();
+            match db.0.run(sql, &kinds, &ints, &floats, &strs) {
+                Err(m) => err(m),
+                Ok(a) => {
+                    let list = |xs: Vec<Value>| Value::List(Rc::new(xs));
+                    let tuple = |xs: Vec<Value>| Value::Ctor(crate::parser::tuple_name(xs.len()).as_str().into(), Rc::new(xs));
+                    ok(tuple(vec![
+                        tuple(vec![Value::Int(a.changed), list(a.names.iter().map(|x| s(x)).collect()), list(a.kinds.into_iter().map(Value::Int).collect())]),
+                        tuple(vec![list(a.ints.into_iter().map(Value::Int).collect()), list(a.floats.into_iter().map(Value::Float).collect()), list(a.strs.iter().map(|x| s(x)).collect())]),
+                    ]))
+                }
+            }
+        }
         ("py_start", [c]) => {
             let c = cap(c)?;
             if !matches!(&*c, Cap::Sys) {
@@ -1505,7 +1622,7 @@ fn d_shown(c: &Cap) -> String {
         Cap::Sys => "sys".into(),
         Cap::Net => "net".into(),
         Cap::Py(p) => p.shown.clone(),
-        Cap::Lines { shown, .. } | Cap::Conn { shown, .. } => shown.clone(),
+        Cap::Lines { shown, .. } | Cap::Conn { shown, .. } | Cap::Db { shown, .. } | Cap::Listen { shown, .. } => shown.clone(),
     }
 }
 
@@ -1595,5 +1712,7 @@ pub fn repr(c: &Cap) -> String {
         Cap::Lines { shown, .. } => format!("<lines {}>", shown),
         Cap::Conn { shown, .. } => format!("<connection {}>", shown),
         Cap::Net => "<net>".into(),
+        Cap::Db { shown, .. } => format!("<database {}>", shown),
+        Cap::Listen { shown, .. } => format!("<listening on {}>", shown),
     }
 }

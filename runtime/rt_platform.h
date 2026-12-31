@@ -420,6 +420,14 @@ static ssize_t rt_fd_write(int fd, const void *b, size_t n) {
     return write(fd, b, n);
 #endif
 }
+/* the size of an open file; -1 if it isn't an ordinary file */
+static int64_t rt_fd_size(int fd) {
+#if defined(RT_WIN32)
+    struct _stat64 st; return _fstat64(fd, &st) == 0 && (st.st_mode & _S_IFMT) == _S_IFREG ? (int64_t)st.st_size : -1;
+#else
+    struct stat st; return fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? (int64_t)st.st_size : -1;
+#endif
+}
 static void rt_fd_close(int fd) {
 #if defined(RT_WIN32)
     _close(fd);

@@ -124,6 +124,13 @@ pub fn finish(mut prog: Program) -> PResult<Program> {
     if ["run", "run_input", "http"].iter().any(|n| used.contains(*n)) {
         tuple_name(3);
     }
+    if used.contains("web_listen") || used.contains("web_next") {
+        tuple_name(3);
+    }
+    if used.contains("db_run") {
+        tuple_name(2);
+        tuple_name(3);
+    }
     let mut tuples = tuple_types(&prog);
     tuples.append(&mut prog.items);
     prog.items = tuples;
@@ -2065,6 +2072,8 @@ const LIBRARY: &[(&str, &str)] = &[
     ("io.tr", include_str!("std/io.tr")),
     ("python.tr", include_str!("std/python.tr")),
     ("fake.tr", include_str!("std/fake.tr")),
+    ("db.tr", include_str!("std/db.tr")),
+    ("web.tr", include_str!("std/web.tr")),
 ];
 
 /// The names a library group defines (functions, types, constructors)
@@ -2193,6 +2202,31 @@ fn library_names(g: usize) -> PResult<Vec<String>> {
     Ok(names)
 }
 
+/// The types that signatures and type definitions name: `fn f(db: Db)` uses the library's `Db`
+fn types_named(prog: &Program, out: &mut HashSet<String>) {
+    fn ty(t: &TypeExpr, out: &mut HashSet<String>) {
+        match t {
+            TypeExpr::Named(n, args) => {
+                if n.starts_with(|c: char| c.is_uppercase()) {
+                    out.insert(n.clone());
+                }
+                args.iter().for_each(|a| ty(a, out));
+            }
+            TypeExpr::Func(args, ret) => {
+                args.iter().for_each(|a| ty(a, out));
+                ty(ret, out);
+            }
+        }
+    }
+    for i in &prog.items {
+        match i {
+            Item::Fn(f) => f.params.iter().filter_map(|p| p.ty.as_ref()).chain(f.ret.as_ref()).for_each(|t| ty(t, out)),
+            Item::Type(d) => d.variants.iter().flat_map(|v| &v.fields).for_each(|t| ty(t, out)),
+            _ => {}
+        }
+    }
+}
+
 fn add_library(prog: &mut Program) -> PResult<()> {
     let defined = |prog: &Program, n: &str| {
         prog.items.iter().any(|i| match i {
@@ -2205,7 +2239,12 @@ fn add_library(prog: &mut Program) -> PResult<()> {
     loop {
         let mut changed = false;
         // every name the program (as it grows) uses, and defines: one walk per round
-        let used_names = crate::types::names_used(prog);
+        let mut used_names = crate::types::names_used(prog);
+        // the program's own variables aren't the library's: `let query = ...` doesn't bring in db.tr,
+        // whose types could then clash with the program's
+        let free: HashSet<String> = prog.items.iter().filter_map(|i| if let Item::Fn(f) = i { Some(crate::graph::free_names(f)) } else { None }).flatten().collect();
+        used_names.retain(|n| free.contains(n) || n.starts_with(|c: char| c.is_uppercase()));
+        types_named(prog, &mut used_names);
         let mut own: HashSet<&str> = HashSet::new();
         for i in &prog.items {
             match i {

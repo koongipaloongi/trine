@@ -22,6 +22,9 @@ mod runcache;
 mod reach;
 mod records;
 mod sched;
+mod serve;
+mod sqlite;
+mod sqltext;
 mod sysio;
 mod text;
 mod ffi;
@@ -230,7 +233,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         return Err(why.clone());
     }
     if let Some(flag) = sysio::untrusted_conflict(&grants) {
-        return Err(format!("--untrusted refuses {}: it would give the program everything (drop one of the two)", flag));
+        return Err(flag);
     }
     if let Some(i) = args.iter().position(|a| a == "--json") {
         args.remove(i);
@@ -572,8 +575,9 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             // a cache miss: native first only when this file's interpreter runs take longer than
             // its builds; otherwise interpret now and build in the background for next time
             let key = run_key.as_ref().unwrap();
-            // --max-mem is enforced by native code only: compile first so the whole run is capped
-            if cgen::have_cc() && (sysio::grants().max_mem.is_some() || runcache::compile_first(&root, path)) {
+            // --max-mem is enforced by native code only: compile first so the whole run is capped; a server
+            // can't be moved to native code once it runs
+            if cgen::have_cc() && (sysio::grants().max_mem.is_some() || !sysio::grants().listen.is_empty() || runcache::compile_first(&root, path)) {
                 if std::env::var_os("TRINE_RUN_VERBOSE").is_some() {
                     eprintln!("[run: compiling first (this file's interpreter runs are slower than its builds)]");
                 }

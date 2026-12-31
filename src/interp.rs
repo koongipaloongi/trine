@@ -382,6 +382,7 @@ pub fn failure(e: &Error) -> Option<String> {
     if e.kind != "runtime error" || limit || e.msg.starts_with('\0') {
         return None;
     }
+    crate::sqlite::undo_unfinished();
     let (path, line) = match crate::modules::locate(e.span.line) {
         Some((path, _, line)) => (path, line),
         None => (crate::modules::main_path(), e.span.line),
@@ -1800,6 +1801,12 @@ fn builtin_name(n: &str) -> &'static str {
         "fake_sys_from" => "fake_sys_from",
         "fake_dir_from" => "fake_dir_from",
         "attempt_from" => "attempt_from",
+        "db_open" => "db_open",
+        "db_run" => "db_run",
+        "web_listen" => "web_listen",
+        "web_next" => "web_next",
+        "web_reply" => "web_reply",
+        "web_file" => "web_file",
         "py_start" => "py_start",
         "pop" => "pop",
         "truncate" => "truncate",

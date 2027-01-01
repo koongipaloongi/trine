@@ -10,6 +10,7 @@ use crate::lsp::{num, obj, parse, s, J};
 use std::cell::RefCell;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Receiver;
 
@@ -107,7 +108,7 @@ pub fn front() -> Option<Box<dyn Front>> {
 }
 
 pub struct Editor {
-    rx: Receiver<J>,
+    rx: Rc<Receiver<J>>,
     launch: J,
     /// a request to answer first (it came while the program ran)
     stop_on_entry: bool,
@@ -120,6 +121,7 @@ pub struct Editor {
 pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), String> {
     ON.store(true, Relaxed);
     let (tx, rx) = std::sync::mpsc::channel::<J>();
+    let rx = Rc::new(rx);
     std::thread::spawn(move || {
         let mut inp = std::io::stdin().lock();
         loop {
@@ -131,9 +133,7 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
                     end(0)
                 }
                 Read1::Message(m) => {
-                    if let Err(m) = tx.send(m) {
-                        reply(&m.0, Err("the program has ended".into()));
-                    }
+                    let _ = tx.send(m);
                 }
                 Read1::Broken => output("stderr", "trine dap: a message that isn't a request was ignored\n"),
                 Read1::End => end(0),
@@ -156,9 +156,10 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
     };
     let (m, args) = launch;
     let stop = matches!(m.get("arguments").get("stopOnEntry"), J::Bool(true));
-    FRONT.with(|f| *f.borrow_mut() = Some(Editor { rx, launch: m.clone(), stop_on_entry: stop, started: false, refs: vec![] }));
+    FRONT.with(|f| *f.borrow_mut() = Some(Editor { rx: rx.clone(), launch: m.clone(), stop_on_entry: stop, started: false, refs: vec![] }));
     crate::interp::output_to(Some(Box::new(|err, text| output(if err { "stderr" } else { "stdout" }, text))));
     let r = run(args);
+    crate::interp::no_deadline(); // (this process goes on)
     crate::interp::output_to(None);
     let code = match r {
         Ok(()) => 0,
@@ -177,8 +178,11 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
     event("exited", obj(vec![("exitCode", num(code))]));
     terminated();
     // the editor leaves first (`disconnect`, or it closes the pipe: both end this process, above).
-    // One that finds the process gone reports a crash.
-    std::thread::sleep(std::time::Duration::from_secs(5));
+    // Until then, what it asked or still asks gets an answer.
+    let left = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Ok(m) = rx.recv_timeout(left.saturating_duration_since(std::time::Instant::now())) {
+        reply(&m, Err("the program has ended".into()));
+    }
     end(0)
 }
 

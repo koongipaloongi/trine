@@ -4259,6 +4259,34 @@ fn dap_a_running_program_can_be_paused_changed_and_left() {
     }
 }
 
+/// After the program's end: what was asked while it still ran is answered, and its time limit is
+/// over, however long the editor takes to leave
+#[test]
+fn dap_a_finished_program_is_quiet_until_the_editor_leaves() {
+    let file = dap_dir("end").join("end.tr");
+    // one long statement: no request is read while it runs
+    std::fs::write(&file, "fn main():\n  print(len(sort([x * 7919 % 1000003 for x in range(0, 1000000)])))\n").unwrap();
+    let mut d = Dap::new();
+    d.launch(&file, "", "");
+    d.post("pause", r#"{"threadId":1}"#);
+    let asked = format!(r#""request_seq":{},"#, d.seq);
+    let t = std::time::Instant::now();
+    assert!(d.until(&asked).contains(r#""command":"pause""#));
+    assert!(t.elapsed().as_secs() < 30);
+    d.ask("disconnect", "{}");
+    assert!(d.gone());
+
+    std::fs::write(&file, "fn main():\n  print(1)\n").unwrap();
+    let mut d = Dap::new();
+    d.launch(&file, r#","grants":["--max-time=1"]"#, "");
+    d.until(r#""event":"terminated""#);
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+    assert!(d.p.try_wait().unwrap().is_none(), "the time limit ended a program that was over");
+    d.ask("disconnect", "{}");
+    assert!(!d.log.iter().any(|m| m.contains("time limit")), "{:?}", d.log);
+    assert!(d.gone());
+}
+
 #[test]
 fn dap_refuses_bad_requests() {
     let dir = dap_dir("bad");

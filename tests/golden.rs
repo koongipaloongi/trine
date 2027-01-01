@@ -5405,7 +5405,7 @@ fn text_that_is_not_english_reaches_the_system() {
         if !child.exists() {
             std::fs::copy(dir.join("p.exe"), &child).unwrap();
         }
-        let o = c.env("TRINE_UNI", "é漢").args(["--allow-read=données", "--allow-write=données", "--allow-env=TRINE_UNI", "--allow-run", "--allow-python", "--"]).arg(&child).arg("é漢").output().unwrap();
+        let o = c.env("TRINE_UNI", "é漢").env("PYTHONDONTWRITEBYTECODE", "1").args(["--allow-read=données", "--allow-write=données", "--allow-env=TRINE_UNI", "--allow-run", "--allow-python", "--"]).arg(&child).arg("é漢").output().unwrap();
         let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
         for part in ["child got hé漢🎉 ", "can't run 'no-such-é'", "Ok(\"é漢\")", "Ok(\"inside\")", "Ok(\"new more\")", "\"ü漢.txt\""] {
             assert!(out.contains(part), "{}: no {} in\n{}{}", engine, part, out, String::from_utf8_lossy(&o.stderr));

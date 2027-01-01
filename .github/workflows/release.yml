@@ -112,6 +112,7 @@ jobs:
           path: dist
       - name: Checksums, Homebrew formula, winget manifests
         run: |
+          python3 tools/vsix.py "dist/trine-vscode-${TAG#v}.vsix"
           cd dist
           sha256sum trine-* > SHA256SUMS
           cat SHA256SUMS

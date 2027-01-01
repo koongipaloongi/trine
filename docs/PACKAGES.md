@@ -50,6 +50,12 @@ depends on are pinned in the same lock file: one lock file per project.
 - `trine update [names...]`: resolve the named dependencies (all, when none are named) again,
   rewrite the lock file and report what moved (`updated shapes v1.2: b5b788484aa0 ->
   9e819af4457a`). It also drops entries nothing uses any more.
+  When a new version can reach something the old one couldn't (the network, files, other programs,
+  Python, C functions...), the report says so and where:
+  "WARNING this version can also reach: the network (`http_get` in lib.tr)". For a package that is
+  new to the project it lists everything. This is read from the names the code uses, without running
+  it, so it can name something the code never gets to do; and a package still reaches only what your
+  program hands it, within the permissions the program was given.
 - The content hash is sha256 over the package's files in path order, each as its relative
   path (with `/`), its length and its bytes; hidden files and directories (`.git`, `.trine`)
   are left out. It is the same on every platform.

@@ -13,10 +13,23 @@
 /* T_IMM: a one-field constructor whose field is a scalar (`Some(3)`, `Ok(2.5)`), held in the value
    itself instead of a heap cell: aux = constructor id | field tag << 24, u = the field (42a) */
 enum { T_UNIT, T_INT, T_FLOAT, T_BOOL, T_OBJ, T_FN, T_BUILTIN, T_CTORFN, T_IMM };
-enum { K_STR, K_LIST, K_CTOR, K_CLOSURE, K_MAP, K_SET, K_CAP, K_TASK };
+enum { K_STR, K_LIST, K_CTOR, K_CLOSURE, K_MAP, K_SET, K_CAP, K_TASK, K_MARK };
 
 /* `cls`: the small-object pool class it came from (16-byte steps), 0 = malloc */
+/* TRINE_SERVE: every live value is on a list (see "a failure that doesn't end the program") */
+#ifdef TRINE_SERVE
+typedef struct Obj { int64_t rc; int32_t kind; int32_t cls; struct Obj *prev, *next; } Obj;
+static Obj *rt_all;
+static inline void rt_link(Obj *o) { o->prev = NULL; o->next = rt_all; if (rt_all) rt_all->prev = o; rt_all = o; }
+static inline void rt_unlink(Obj *o) { if (o->prev) o->prev->next = o->next; else rt_all = o->next; if (o->next) o->next->prev = o->prev; }
+/* o was moved by realloc: its neighbours still point at the old place */
+static inline void rt_moved(Obj *o) { if (o->prev) o->prev->next = o; else rt_all = o; if (o->next) o->next->prev = o; }
+#else
 typedef struct Obj { int64_t rc; int32_t kind; int32_t cls; } Obj;
+#define rt_link(o) ((void)0)
+#define rt_unlink(o) ((void)0)
+#define rt_moved(o) ((void)0)
+#endif
 typedef struct V { int32_t tag; int32_t aux; union { int64_t i; double f; Obj *o; } u; } V;
 
 typedef struct { Obj h; int64_t len; int64_t nchars; int32_t ascii; char data[]; } Str;
@@ -49,12 +62,17 @@ typedef struct { Obj h; int64_t n, cap, live, ixcap; V *k, *v; uint64_t *hs; uin
 /* py: a running Python script (37a): its process and the pipes to and from its driver */
 /* lines: a file read line by line (M2), through `rf`; conn: a TCP connection (M2), `sock`, with
    bytes read ahead in rb[0..rbn) */
-typedef struct { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from;
-                 int32_t lines, conn; FILE *rf; intptr_t sock; char *rb; int64_t rbn; int32_t net; } Cap;
+typedef struct Cap { Obj h; int32_t sys, write; char *root, *shown; int32_t py; intptr_t pid; FILE *to, *from;
+                 int32_t lines, conn; FILE *rf; intptr_t sock; char *rb; int64_t rbn; int32_t net;
+                 void *db; struct Cap *sq_next; /* a database (rt_sqlite.h) */
+                 void *sv;                     /* a server (rt_serve.h) */ } Cap;
 /* net (M4): `net(sys)`, the network part of Sys (http, tcp_connect) */
-#define CAP_IS_DIR(c) (!(c)->sys && !(c)->py && !(c)->lines && !(c)->conn && !(c)->net)
+#define CAP_IS_DIR(c) (!(c)->sys && !(c)->py && !(c)->lines && !(c)->conn && !(c)->net && !(c)->db && !(c)->sv)
 static void py_close(Cap *c);
 static void cap_close_io(Cap *c);
+static void rt_db_close(Cap *c);
+static void rt_db_undo(void);
+static void rt_web_close(Cap *c);
 #define AS_CAP(x) ((Cap *)(x).u.o)
 static void map_free_parts(Map *m);
 static int map_eq(Map *a, Map *b, int line, int col);
@@ -125,6 +143,9 @@ static inline V mk_imm(int ctor, V x) { V r = {T_IMM, ctor | (x.tag << 24), {.i 
 static __thread jmp_buf *rt_worker_jb;
 /* scoped tasks (28b): on a task's thread, an error is recorded and unwinds the task */
 static __thread jmp_buf *rt_task_jb;
+/* inside `attempt_from`: an error is kept as text and unwinds to it. A limit clears it first, so it ends the program */
+static jmp_buf *rt_attempt_jb;
+static char *rt_attempt_err;
 static void rt_task_error(const char *text);
 static int rt_tasks_pending(void);
 static void rt_main_error(const char *text);
@@ -188,6 +209,11 @@ static void rt_error(int line, int col, const char *msg) {
     col &= 0xffff;
     char w[600], st[4096];
     rt_where(w, sizeof w, line);
+    if (rt_attempt_jb) {
+        size_t n = strlen(w) + strlen(msg) + 64;
+        rt_attempt_err = malloc(n);
+        if (rt_attempt_err) { snprintf(rt_attempt_err, n, "%s:%d: runtime error: %s", w, col, msg); longjmp(*rt_attempt_jb, 1); }
+    }
     rt_stack_text(st, sizeof st, depth, line, col);
     if (rt_task_jb || rt_tasks_pending()) {
         char t[5120];
@@ -233,6 +259,7 @@ static int64_t rt_max_depth = 20000;
 static double rt_max_time = -1;
 static void rt_error(int line, int col, const char *msg);
 static void rt_oom(void) {
+    rt_attempt_jb = NULL;
     if (rt_max_mem >= 0) {
         char m[96]; snprintf(m, sizeof m, "memory limit reached (--max-mem=%lld)", (long long)rt_max_mem);
         rt_error(0, 0, m);
@@ -242,6 +269,7 @@ static void rt_oom(void) {
 /* a call's depth or step budget ran out (the check is one predictable branch per call) */
 static void rt_call_limit(int64_t dp, int line, int col);
 static void rt_steps_out(int line, int col) {
+    rt_attempt_jb = NULL;
     rt_errorf(line, col, "step limit reached (--max-steps=%lld)", (long long)rt_max_steps);
 }
 #define STEP_LOOP(l, c) do { if (__builtin_expect(--rt_steps < 0, 0)) rt_steps_out(l, c); } while (0)
@@ -259,6 +287,7 @@ static void *rt_alloc(size_t n) {
         if (p) pool_free[c] = *(void **)p;
         else if (!(p = malloc(c << 4))) rt_oom();
         ((Obj *)p)->cls = (int32_t)c;
+        rt_link((Obj *)p);
         trine_live++;
         return p;
     }
@@ -266,6 +295,7 @@ static void *rt_alloc(size_t n) {
     p = malloc(n);
     if (!p) rt_oom();
     ((Obj *)p)->cls = 0;
+    rt_link((Obj *)p);
     trine_live++;
     return p;
 }
@@ -301,6 +331,7 @@ static inline void buf_free(void *p, int32_t cls) {
 }
 /* release an object's own cell (not its children) */
 static inline void rt_free(Obj *o) {
+    rt_unlink(o);
 #ifndef TRINE_NO_POOL
     int32_t c = o->cls;
     if (c > 0 && c <= POOL_MAX / 16) {
@@ -603,7 +634,7 @@ static void fmt_str_repr(Buf *b, Str *s) {
     buf_s(b, "\"");
 }
 
-static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"};
+static const char *builtin_names[] = {"print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from", "attempt_from", "db_open", "db_run", "web_listen", "web_next", "web_reply", "web_file"};
 
 static int trine_fn_uncounted(int fn);
 static const char *trine_gen_name(int fn);
@@ -654,6 +685,8 @@ static void fmt_repr(Buf *b, V v) {
         if (c->lines) { buf_s(b, "<lines "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         if (c->conn) { buf_s(b, "<connection "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         if (c->net) { buf_s(b, "<net>"); return; }
+        if (c->sv) { buf_s(b, "<listening on "); buf_s(b, c->shown); buf_s(b, ">"); return; }
+        if (c->db) { buf_s(b, "<database "); buf_s(b, c->shown); buf_s(b, ">"); return; }
         buf_s(b, "<dir "); buf_s(b, c->shown); buf_s(b, c->write ? ">" : " (read-only)>"); return;
     }
     case K_MAP: case K_SET: {
@@ -1008,14 +1041,13 @@ static V rt_add_own(V a, V b, int line, int col) {
             Str *m = malloc(need * 2);
             if (!m) rt_oom();
             memcpy(m, x, sizeof(Str) + x->len + 1);
-            m->h.cls = 0;
             rt_free(&x->h);
+            m->h.cls = 0;
+            rt_link(&m->h);
             x = m;
             goto append;
         }
-        if (rt_usable_size(x) < need) x = realloc(x, need * 2);
-        if (!x) rt_oom();
-        if (!x) rt_oom();
+        if (rt_usable_size(x) < need) { x = realloc(x, need * 2); if (!x) rt_oom(); rt_moved(&x->h); }
     append:
         memcpy(x->data + x->len, y->data, y->len);
         x->len += y->len; x->data[x->len] = 0;
@@ -1082,7 +1114,7 @@ static void rt_out(const char *p, int64_t n) {
 static V rt_print(V v) {
     Buf b = {0}; fmt_display(&b, v); buf_s(&b, "\n");
     if (rt_max_output >= 0) {
-        if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
+        if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_attempt_jb = NULL; rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
         rt_emitted += b.n;
     }
     rt_out(b.p, b.n); free(b.p);
@@ -1164,7 +1196,7 @@ static uint64_t rt_hash(V v) {
 static Map *map_new(int kind) {
     Map *m = calloc(1, sizeof(Map));
     if (!m) { fprintf(stderr, "out of memory\n"); exit(1); }
-    m->h.rc = 1; m->h.kind = kind; trine_live++;
+    m->h.rc = 1; m->h.kind = kind; trine_live++; rt_link(&m->h);
     return m;
 }
 static void map_free_parts(Map *m) {
@@ -1333,7 +1365,7 @@ static Cap *cap_new(int sys, int write, const char *root, const char *shown) {
     c->h.rc = 1; c->h.kind = K_CAP; c->sys = sys; c->write = write;
     c->root = root ? strdup(root) : NULL; c->shown = shown ? strdup(shown) : NULL;
     c->py = 0; c->pid = 0; c->to = c->from = NULL;
-    c->lines = c->conn = 0; c->rf = NULL; c->sock = -1; c->rb = NULL; c->rbn = 0; c->net = 0;
+    c->lines = c->conn = 0; c->rf = NULL; c->sock = -1; c->rb = NULL; c->rbn = 0; c->net = 0; c->db = NULL; c->sq_next = NULL; c->sv = NULL;
     return c;
 }
 static V cap_wrap(int ctor, V x) {
@@ -1575,6 +1607,23 @@ static double rt_parse_time(const char *v) {
 /* a value that can't be understood stops the program: ignoring it would run it without the
    protection it asked for (the messages are sysio.rs's) */
 static void rt_bad_option(const char *a, const char *why) { fprintf(stderr, "%s: %s\n", a, why); exit(2); }
+/* --allow-listen (serve.rs `parse_grant`) */
+static int g_nlisten; static struct { int network, port; } g_listen[64];
+/* one entry of --allow-listen; 0: it isn't one */
+static int sv_grant(const char *x) {
+    int network = 0;
+    const char *p = strrchr(x, ':');
+    if (p) {
+        size_t n = (size_t)(p - x);
+        if (n == 7 && !strncmp(x, "0.0.0.0", 7)) network = 1;
+        else if (!(n == 9 && (!strncmp(x, "127.0.0.1", 9) || !strncmp(x, "localhost", 9)))) return 0;
+        x = p + 1;
+    }
+    size_t n = strlen(x);
+    if (n < 1 || n > 5 || strspn(x, "0123456789") != n || atoi(x) > 65535 || g_nlisten == 64) return 0;
+    g_listen[g_nlisten].network = network; g_listen[g_nlisten++].port = atoi(x);
+    return 1;
+}
 static void rt_parse_grants(int argc, char **argv) {
     int untrusted = 0;
     const char *bad_size = "the size is a number of bytes, or one with K, M or G after it, like 64M";
@@ -1626,6 +1675,11 @@ static void rt_parse_grants(int argc, char **argv) {
             for (char *t = strtok(names, ","); t; t = strtok(NULL, ",")) g_env[g_nenv++] = t;
             if (!a[12 + strspn(a + 12, ",")]) rt_bad_option(a, bad_list);
         }
+        else if (!strncmp(a, "--allow-listen", 14)) {
+            const char *why = "names a port, like 8080 (this computer only) or 0.0.0.0:8080 (the network)";
+            if (a[14] != '=') rt_bad_option(a, why);
+            for (char *t = strdup(a + 15), *e; t; t = e) { e = strchr(t, ','); if (e) *e++ = 0; if (!sv_grant(t)) rt_bad_option(a, why); }
+        }
         else if (!strcmp(a, "--allow-net")) g_nnet = 0;
         else if (!strcmp(a, "--allow-run")) g_nrun = 0;
         else if (!strncmp(a, "--allow-net=", 12) || !strncmp(a, "--allow-run=", 12)) {
@@ -1658,6 +1712,7 @@ static void rt_parse_grants(int argc, char **argv) {
     if (untrusted) {
         const char *bad = rt_allow_c ? "--allow-c" : rt_allow_python ? "--allow-python" : g_nrun == 0 ? "--allow-run (with no program names)" : NULL;
         if (bad) { fprintf(stderr, "--untrusted refuses %s: it would give the program everything (drop one of the two)\n", bad); exit(2); }
+        for (int i = 0; i < g_nlisten; i++) if (g_listen[i].network) { fprintf(stderr, "--untrusted refuses --allow-listen on 0.0.0.0: it would open the program to the network (use the port alone, for this computer only)\n"); exit(2); }
         if (rt_max_time <= 0) rt_max_time = 30.0;
         if (rt_max_output < 0) rt_max_output = (int64_t)16 << 20;
         if (rt_max_mem <= 0) rt_max_mem = (int64_t)1 << 30;
@@ -1666,6 +1721,76 @@ static void rt_parse_grants(int argc, char **argv) {
 
 /* ids 31..40: args env read_line read_all dir read_file write_file list_dir subdir readonly */
 static V rt_m2_builtin(int id, V *a, int n, int line, int col);
+/* ---- a test's pretend world (sysio.rs `fake`): fake_sys_from(files, env, args, input, now) and
+   fake_dir_from(files). `trine test` gives each test an empty folder in TRINE_FAKE_ROOT and
+   removes it afterwards. A fake Sys replaces the grants, so the checks below refuse the rest. */
+static char *fk_root; /* the folder a fake Sys reaches; NULL: there is no fake Sys */
+static Map *fk_env;
+static Str *fk_input;
+static int64_t fk_at;
+static double fk_now;
+/* (one step, so that `ok` is read after cap_resolve has set it) */
+static void fk_resolve(const char *root, const char *name, char *p, int line, int col) {
+    int ok;
+    V e = cap_resolve(root, name, 1, p, &ok);
+    if (!ok) rt_errorf(line, col, "a pretend file: %s", AS_STR(((Ctor *)e.u.o)->f[0])->data);
+}
+static char *fk_folder(V files, int line, int col) {
+    static int made;
+    const char *top = getenv("TRINE_FAKE_ROOT");
+    char p[PATH_MAX], root[PATH_MAX];
+    if (!top || !*top) rt_errorf(line, col, "fake_sys and fake_dir work only under `trine test`");
+    snprintf(p, sizeof p, "%s/%d", top, ++made);
+    if (!rt_mkdir(p) || !rt_realpath(p, root)) rt_errorf(line, col, "can't create a pretend folder");
+    Map *m = AS_MAP(files);
+    for (int64_t i = 0; i < m->n; i++) {
+        if (!m->alive[i]) continue;
+        char *name = strdup(AS_STR(m->k[i])->data);
+        Str *text = AS_STR(m->v[i]);
+        for (char *q = name; *q; q++) {
+            if (*q != '/') continue;
+            *q = 0;
+            fk_resolve(root, name, p, line, col);
+            if (!is_dir(p) && !rt_mkdir(p)) rt_errorf(line, col, "a pretend file: can't write '%s'", AS_STR(m->k[i])->data);
+            *q = '/';
+        }
+        fk_resolve(root, name, p, line, col);
+        if (is_dir(p)) rt_errorf(line, col, "a pretend file: '%s' is a directory", name);
+        int fd = cap_open(p, 1); int64_t off = 0;
+        while (fd >= 0 && off < text->len) { ssize_t k = rt_fd_write(fd, text->data + off, (size_t)(text->len - off)); if (k <= 0) break; off += k; }
+        if (fd >= 0) rt_fd_close(fd);
+        if (fd < 0 || off < text->len) rt_errorf(line, col, "a pretend file: can't write '%s'", name);
+        free(name);
+    }
+    return strdup(root);
+}
+static V rt_fake(int id, V *a, int n, int line, int col) {
+    if (id == 111) { char *r = fk_folder(a[0], line, col); V d = mk_obj(cap_new(0, 1, r, "fake")); free(r); return d; }
+    if (fk_root) rt_errorf(line, col, "a test can have only one fake_sys");
+    fk_root = fk_folder(a[0], line, col);
+    (void)n;
+    static char *grant[1]; grant[0] = fk_root;
+    g_read = g_write = grant; g_nread = g_nwrite = 1;
+    g_nenv = 0; g_nnet = g_nrun = -1; g_nlisten = 0; rt_allow_c = rt_allow_python = 0;
+    fk_env = AS_MAP(cpy(a[1]));
+    List *l = AS_LIST(a[2]);
+    g_args = calloc((size_t)l->len + 1, sizeof(char *)); g_nargs = (int)l->len;
+    for (int64_t i = 0; i < l->len; i++) { V x = list_get(l, i); g_args[i] = strdup(AS_STR(x)->data); }
+    fk_input = AS_STR(cpy(a[3])); fk_at = 0;
+    fk_now = a[4].u.f;
+    return mk_obj(cap_new(1, 0, NULL, NULL));
+}
+/* the next line of the pretend input, or all that is left of it */
+static V fk_read(int all) {
+    int64_t left = fk_input->len - fk_at; const char *p = fk_input->data + fk_at;
+    if (all) { fk_at = fk_input->len; return str_v(p, left); }
+    if (left == 0) return cap_none();
+    const char *e = memchr(p, '\n', (size_t)left);
+    int64_t k = e ? e - p : left;
+    fk_at += k + (e != NULL);
+    if (e && k > 0 && p[k - 1] == '\r') k--;
+    return cap_some(str_v(p, k));
+}
 static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
     rt_effect_barrier(); /* tasks spawned before an effect must have succeeded (28b) */
     int sys = n >= 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys;
@@ -1678,11 +1803,16 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 for (int i = 0; i < g_nenv && !allowed; i++) allowed = !strcmp(g_env[i], name);
                 if (g_nenv < 0) allowed = 0;
                 if (!allowed) return cap_errf("no permission to read $%s (run with --allow-env=%s)", name, name);
+                if (fk_root) {
+                    for (int64_t i = 0; i < fk_env->n; i++) if (fk_env->alive[i] && !strcmp(AS_STR(fk_env->k[i])->data, name)) return cap_ok(cpy(fk_env->v[i]));
+                    return cap_errf("$%s is not set", name);
+                }
                 const char *v = getenv(name);
                 if (!v || !utf8_valid(v, (int64_t)strlen(v))) return cap_errf("$%s is not set", name);
                 return cap_ok(str_v(v, (int64_t)strlen(v)));
             } break;
     case 33: if (sys && n == 1) {
+                if (fk_root) return fk_read(0);
                 fflush(stdout);
                 char *ln = NULL; size_t cap = 0;
                 ssize_t k = rt_getline(&ln, &cap, stdin);
@@ -1692,6 +1822,7 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                 V s = str_v(ln, k); free(ln); return cap_some(s);
             } break;
     case 34: if (sys && n == 1) {
+                if (fk_root) return fk_read(1);
                 fflush(stdout);
                 Buf b = {0}; char t[1 << 16]; size_t k;
                 while ((k = fread(t, 1, sizeof t, stdin)) > 0) buf_put(&b, t, (int64_t)k);
@@ -1700,6 +1831,12 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
     case 35: if (sys && n == 2 && IS_OBJ(a[1], K_STR)) {
                 const char *p = AS_STR(a[1])->data;
                 char c[PATH_MAX];
+                if (fk_root) {
+                    int ok; V e = cap_resolve(fk_root, p, 0, c, &ok);
+                    if (!ok) return e;
+                    if (!is_dir(c)) return cap_errf("'%s' is not a directory", p);
+                    return cap_ok(mk_obj(cap_new(0, 1, c, p)));
+                }
                 if (!rt_realpath(p, c)) {
                     /* don't reveal whether an ungranted path exists */
                     char ab[2 * PATH_MAX + 2];
@@ -1903,6 +2040,12 @@ static V rt_py_call(Cap *c, Str *name, Str *args) {
 
 /* ---------------- M2: files line by line, processes, TCP, HTTP (mirrors src/sysio.rs) ---------------- */
 static void cap_close_io(Cap *c) {
+#ifdef TRINE_DB
+    if (c->db) rt_db_close(c);
+#endif
+#ifdef TRINE_WEB
+    if (c->sv) rt_web_close(c);
+#endif
     if (c->rf) { fclose(c->rf); c->rf = NULL; }
     if (c->sock >= 0) { rt_sock_close(c->sock); c->sock = -1; }
     free(c->rb); c->rb = NULL; c->rbn = 0;
@@ -2304,7 +2447,7 @@ static V rt_m2_builtin(int id, V *a, int n, int line, int col) {
     case 97: if (n == 1) {                                                                         /* eprint */
                 Buf b = {0}; fmt_display(&b, a[0]); buf_s(&b, "\n");
                 if (rt_max_output >= 0) {
-                    if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
+                    if (rt_emitted + b.n > rt_max_output) { free(b.p); rt_attempt_jb = NULL; rt_errorf(0, 0, "output limit reached (--max-output=%lld)", (long long)rt_max_output); }
                     rt_emitted += b.n;
                 }
                 fflush(stdout); fwrite(b.p, 1, b.n, stderr); fflush(stderr); free(b.p);
@@ -2516,6 +2659,12 @@ static V rt_str_builtin(int id, V *a, int n, int line, int col) {
     return UNIT;
 }
 
+#ifdef TRINE_DB
+#include "rt_sqlite.h"
+#endif
+#ifdef TRINE_WEB
+#include "rt_serve.h"
+#endif
 static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id >= 59 && id <= 64) return rt_str_builtin(id, a, n, line, col);
     /* pop, truncate, swap on a shared list: the copying path (rt_list_own copies before changing) */
@@ -2561,10 +2710,21 @@ static V rt_builtin(int id, V *a, int n, int line, int col) {
     if (id == 47 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "not implemented: %s", AS_STR(a[0])->data);
     if (id == 85 && n == 1 && IS_OBJ(a[0], K_STR)) rt_errorf(line, col, "%s", AS_STR(a[0])->data);
     if (id == 50 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* now */
-        return mk_float(rt_now());
+        return mk_float(fk_root ? fk_now : rt_now());
     }
+#ifdef TRINE_WEB
+    if (id >= 115 && id <= 118 && n >= 2) { V r; rt_effect_barrier(); if (rt_web(id, a, &r)) return r; }
+#endif
+#ifdef TRINE_DB
+    if ((id == 113 && n == 2 && IS_OBJ(a[0], K_CAP)) || (id == 114 && n == 6 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->db)) {
+        rt_effect_barrier();
+        return id == 113 ? rt_db_open(AS_CAP(a[0]), AS_STR(a[1])->data) : rt_db_run(AS_CAP(a[0]), a);
+    }
+#endif
+    if (id == 110 || id == 111) return rt_fake(id, a, n, line, col);
     if (id == 51 && n == 1 && IS_OBJ(a[0], K_CAP) && AS_CAP(a[0])->sys) {           /* seed */
         uint64_t v = 0;
+        if (fk_root) return mk_int(1); /* a test gives the same result every time */
         /* never a guessable fallback such as the clock: a seed may be used as a secret */
         if (!rt_os_random(&v)) rt_errorf(line, col, "seed: the operating system gave no random bytes (Trine never falls back to a guessable seed)");
         return mk_int((int64_t)v);
@@ -2863,6 +3023,9 @@ static void *par_worker(void *p) {
 }
 #define PAR_MIN_CHUNK 1024
 static int par_threads(int64_t n) {
+#ifdef TRINE_SERVE
+    (void)n; return 1; /* (one thread: a failed request frees what it made, all on one list) */
+#endif
     static int ncpu = 0;
     if (!ncpu) { int c = rt_ncpu(); ncpu = c < 1 ? 1 : c > 64 ? 64 : c; }
     const char *e = getenv("TRINE_THREADS");
@@ -3018,7 +3181,7 @@ static void *rt_task_main(void *arg) {
 }
 
 static int rt_tasks_parallel(void) {
-#if defined(TRINE_COUNT_STEPS) || defined(TRINE_NO_THREADS)
+#if defined(TRINE_COUNT_STEPS) || defined(TRINE_NO_THREADS) || defined(TRINE_SERVE)
     return 0; /* run each task at its spawn: the meaning, exactly */
 #else
     return rt_max_output < 0 && rt_task_threads != 1;
@@ -3056,6 +3219,7 @@ static void rt_task_start(Task *t) {
         my_seg = mine;
         if (t->failed) rt_fail_all();
 }
+static V rt_attempt(int64_t dp, V f, int line, int col);
 static V rt_spawn(int64_t dp, V f, int line, int col) {
     Task *t = rt_task_new(dp);
     if (rt_tasks_parallel()) {
@@ -3192,6 +3356,7 @@ static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
         else if (f.aux == 54 && n == 2) r = rt_par_map(dp, args[0], args[1], line, col);
         else if (f.aux == 66 && n == 2) r = rt_sort_by(dp, args[0], args[1], line, col);
         else if (f.aux == 57 && n == 1) r = rt_spawn(dp, args[0], line, col);
+        else if (f.aux == 112 && n == 1) r = rt_attempt(dp, args[0], line, col);
         else if (f.aux == 58 && n == 1) r = rt_wait(args[0], line, col);
         else r = rt_builtin(f.aux, args, n, line, col);
         for (int i = 0; i < n; i++) drop(args[i]);
@@ -3211,6 +3376,66 @@ static V rt_call_value(int64_t dp, V f, V *args, int n, int line, int col) {
     }
     rt_error(line, col, "this value is not a function");
     return r;
+}
+/* ---- a failure that doesn't end the program ----
+   `attempt_from(f)` runs f and gives `Err(text)` if it fails: the library's server uses it, so that
+   one bad request doesn't stop the others. An error jumps out of f's C frames, so the values they
+   held would never be dropped. Everything made since the attempt began is therefore freed here,
+   each value's own memory only: references aren't followed, so it doesn't matter if a value was
+   half built. Nothing older can point at any of it (f can't change what it was given), and what is
+   older only ends up with counts that are too high, which keeps it alive. */
+#if defined(TRINE_SERVE)
+static int64_t rt_failures; /* attempts that failed so far */
+static void rt_sweep(Obj *mark) {
+    while (rt_all != mark) {
+        Obj *o = rt_all;
+        switch (o->kind) {
+        case K_MARK: rt_unlink(o); free(o); continue;
+        case K_LIST: buf_free(((List *)o)->d, ((List *)o)->dcls); break;
+        case K_MAP: case K_SET: { Map *m = (Map *)o; free(m->k); free(m->v); free(m->hs); free(m->alive); free(m->ix); break; }
+        case K_CAP: { Cap *c = (Cap *)o; if (c->py) py_close(c); cap_close_io(c); free(c->root); free(c->shown); break; }
+        default: break;
+        }
+        trine_live--;
+        rt_free(o);
+    }
+}
+#endif
+static V rt_attempt(int64_t dp, V f, int line, int col) {
+#if !defined(TRINE_SERVE)
+    (void)dp; (void)f;
+    rt_error(line, col, "bad arguments to attempt_from");
+    return UNIT;
+#else
+    Obj *mark = malloc(sizeof(Obj)); /* (not in this frame: an outer attempt may find it after a jump) */
+    if (!mark) rt_oom();
+    mark->rc = -1; mark->kind = K_MARK; mark->cls = 0;
+    rt_link(mark);
+    jmp_buf jb, *outer = rt_attempt_jb;
+    int64_t failures = rt_failures;
+    V r;
+    if (!setjmp(jb)) {
+        rt_attempt_jb = &jb;
+        r = rt_call_value(dp, f, NULL, 0, line, col);
+        rt_attempt_jb = outer;
+        /* an attempt inside this one failed, and what was made between the two may have been left
+           with a count that is too high. If the result isn't on the heap, none of it is needed:
+           this is how a server gives back a failed request itself (web.tr `web_round`) */
+        if (rt_failures != failures && r.tag != T_OBJ) rt_sweep(mark);
+        rt_unlink(mark); free(mark);
+        return cap_ok(r);
+    }
+    rt_attempt_jb = outer;
+    rt_failures++;
+    rt_sweep(mark);
+    rt_unlink(mark); free(mark);
+#ifdef TRINE_DB
+    rt_db_undo();
+#endif
+    r = cap_wrap(trine_ctor_err, str_v(rt_attempt_err, (int64_t)strlen(rt_attempt_err)));
+    free(rt_attempt_err); rt_attempt_err = NULL;
+    return r;
+#endif
 }
 static void rt_call_limit(int64_t dp, int line, int col) {
     if (dp >= TRINE_MAX_DEPTH) rt_error(line, col, STACK_MSG);

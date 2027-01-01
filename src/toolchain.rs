@@ -101,7 +101,7 @@ pub fn link_flags() -> &'static [&'static str] {
     } else if cfg!(target_os = "macos") {
         &["-lm"]
     } else {
-        &["-lm", "-lpthread"]
+        &["-lm", "-lpthread", "-ldl"]
     }
 }
 
@@ -208,6 +208,6 @@ pub fn target_link_flags() -> &'static [&'static str] {
         Some(t) if is_wasm(&t) => &[],
         Some(t) if t.contains("windows") => &["-lws2_32"],
         Some(t) if t.contains("macos") => &["-lm"],
-        Some(_) => &["-lm", "-lpthread"],
+        Some(_) => &["-lm", "-lpthread", "-ldl"],
     }
 }

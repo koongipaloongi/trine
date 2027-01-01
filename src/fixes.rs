@@ -97,6 +97,8 @@ pub fn code(e: &Error) -> &'static str {
         ("not implemented", "todo"),
         ("limit reached", "limit"),
         ("no `main` function", "no-main"),
+        ("works only in a `test` block", "test-only"),
+        ("the SQL must be written out here", "sql-text"),
         ("no permission", "permission"),
         ("expected", "type-mismatch"),
     ];

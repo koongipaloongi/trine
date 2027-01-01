@@ -128,6 +128,29 @@ pub fn lookup(symbol: &str) -> Option<usize> {
     is_pure(symbol, None).then_some(1)
 }
 
+/// One file of the system's own (sqlite.rs): on Windows a name looked for in System32 only, else a
+/// full path. Never the current folder or the program's.
+#[cfg(any(unix, windows))]
+pub fn system_library(file: &str) -> Option<usize> {
+    let c = CString::new(file).ok()?;
+    #[cfg(unix)]
+    let p = unsafe { dlopen(c.as_ptr(), 1 /* RTLD_LAZY */) };
+    #[cfg(windows)]
+    let p = unsafe { LoadLibraryExA(c.as_ptr(), std::ptr::null_mut(), 0x800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */) };
+    (!p.is_null()).then_some(p as usize)
+}
+
+/// A function of an open library
+#[cfg(any(unix, windows))]
+pub fn symbol(library: usize, name: &str) -> Option<usize> {
+    let c = CString::new(name).ok()?;
+    #[cfg(unix)]
+    let p = unsafe { dlsym(library as *mut c_void, c.as_ptr()) };
+    #[cfg(windows)]
+    let p = unsafe { GetProcAddress(library as *mut c_void, c.as_ptr()) };
+    (!p.is_null()).then_some(p as usize)
+}
+
 /// A library's handle (`z` -> libz), opened once per process
 #[cfg(any(unix, windows))]
 fn library(lib: &str) -> Option<usize> {

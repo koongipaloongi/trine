@@ -88,6 +88,12 @@ pub fn run_exe(exe: &Path, path: &str) -> Option<i32> {
 pub fn run_exe_skipping(exe: &Path, skip: u64, path: &str) -> Option<i32> {
     use std::io::{Read, Write};
     crate::interp::no_deadline(); // the executable keeps its own time
+    if skip == 0 && !crate::sysio::grants().listen.is_empty() {
+        // a server: what it says is shown as it happens, and Ctrl-C is for it to answer
+        crate::serve::outlive_interrupt();
+        let status = std::process::Command::new(exe).args(crate::sysio::to_cli(crate::sysio::grants())).status().ok()?;
+        return Some(status.code().unwrap_or(1));
+    }
     let mut child = std::process::Command::new(exe).args(crate::sysio::to_cli(crate::sysio::grants())).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
     let mut out = child.stdout.take()?;
     let mut err = child.stderr.take()?;

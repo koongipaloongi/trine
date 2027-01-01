@@ -1,0 +1,11 @@
+fn evens(limit: Int) yields Int:
+  var n = 0
+  while n < limit:
+    yield n
+    n += 2
+
+fn main():
+  for e in evens(4):
+    let half = e / 2
+    print(half)
+  print("done")

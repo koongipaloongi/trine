@@ -582,12 +582,21 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
     *UPDATE.lock().unwrap() = None;
     let after = read_lock(&lock_path);
     let mut lines = Vec::new();
+    // what a package's code can reach, now and in the version it replaces (another tag of the same
+    // repository counts)
+    let reach = |e: &Locked| checkout(&e.git, &e.commit, Some(&e.hash)).ok().map(|(d, _)| crate::reach::of(&d));
     for e in &after {
+        let old = before.iter().find(|b| b.git == e.git && b.rev == e.rev).or_else(|| before.iter().find(|b| b.git == e.git));
+        let access = match old {
+            Some(b) if b.commit == e.commit => vec![],
+            _ => reach(e).map(|now| crate::reach::compare(old.and_then(&reach).as_ref(), &now)).unwrap_or_default(),
+        };
         match before.iter().find(|b| b.git == e.git && b.rev == e.rev) {
             Some(b) if b.commit == e.commit => lines.push(format!("unchanged {} {} ({})", e.name, e.rev, &e.commit[..e.commit.len().min(12)])),
             Some(b) => lines.push(format!("updated   {} {}: {} -> {}", e.name, e.rev, &b.commit[..b.commit.len().min(12)], &e.commit[..e.commit.len().min(12)])),
             None => lines.push(format!("added     {} {} ({})", e.name, e.rev, &e.commit[..e.commit.len().min(12)])),
         }
+        lines.extend(access);
     }
     for b in &before {
         if !after.iter().any(|e| e.git == b.git && e.rev == b.rev) {
@@ -595,5 +604,8 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
         }
     }
     lines.push(format!("wrote {}", lock_path.display()));
+    if lines.iter().any(|l| l.starts_with("  WARNING")) {
+        lines.push("nothing new has run yet: to go back, restore trine.lock (and the versions in trine.toml)".into());
+    }
     Ok(lines)
 }

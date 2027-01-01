@@ -1,0 +1,353 @@
+# Web pages and small web apps (docs/WEB.md). Part of Trine's library. The runtime only collects
+# bytes, within limits; what they mean is read here.
+#
+#   serve(listen(sys, 8080)?, fn(req) => Ok(html_page("Hello", [text("Hello, " + req.path)])))
+#
+# There is no login: an app opened to a network is open to everyone on it.
+
+type Listener = Listener(handle: ListenHandle, network: Bool, port: Int, max_body: Int)
+
+# `headers` has lower-case names; `query` is what follows the `?` of the address
+type Request = Request(method: Str, path: Str, query: Map[Str, Str], headers: Map[Str, Str], body: Str)
+
+type Response = Response(status: Int, headers: List[(Str, Str)], body: Str, file: Option[(Dir, Str)])
+
+# a piece of a page: made by `text`, `tag` and `raw_html`, so that text is never taken for HTML
+type Html = HtmlPiece(source: Str)
+
+# needs --allow-listen=PORT (this computer only) or --allow-listen=0.0.0.0:PORT (the network)
+fn listen(sys: Sys, port: Int) -> Result[Listener, Str]:
+  let (handle, network, port) = web_listen(sys, port)?
+  Ok(Listener(handle, network, port, 1048576))
+
+# answers requests one at a time until Ctrl-C
+fn serve(l: Listener, handler: (Request) -> Result[Response, Str]) -> Result[Unit, Str]:
+  eprint(f"listening on http://127.0.0.1:{l.port}" + (if l.network: " and to the network" else: "") + " (Ctrl-C stops it)")
+  var going = true
+  while going:
+    # (inside one attempt, so that a compiled server gives back everything a failed request used)
+    match attempt_from(fn() => web_round(l, handler)):
+      Ok(more) => going = more
+      Err(why) => eprint(why)
+  Ok(())
+
+# the next request, answered; false after Ctrl-C
+fn web_round(l: Listener, handler: (Request) -> Result[Response, Str]) -> Bool:
+  match web_next(l.handle, l.max_body):
+    None => false
+    Some((id, head, body)) =>
+      web_answer(l, id, head, body, handler)
+      true
+
+fn web_answer(l: Listener, id: Int, head: Str, body: Str, handler: (Request) -> Result[Response, Str]):
+  match web_request(head, body, l.network):
+    Err(refused) => web_send(l, id, false, refused)
+    Ok(req) =>
+      let only_head = req.method == "HEAD"
+      let r = match attempt_from(fn() => web_checked(handler(if only_head: req.with(method: "GET") else: req)?)):
+        Ok(answer) =>
+          match answer:
+            Ok(r) => r
+            Err(why) => web_failed(req, why)
+        Err(why) => web_failed(req, why)
+      web_send(l, id, only_head, r)
+
+# the visitor learns only that it failed; why is for the error output
+fn web_failed(req: Request, why: Str) -> Response:
+  eprint(web_line(f"{req.method} {req.path}: {why}"))
+  web_text(500, "Something went wrong.")
+
+# on one line and without control characters, which a visitor could use to fake a line of the log
+fn web_line(s: Str) -> Str:
+  join([if web_control(c): " " else: c for c in chars(s)], "")
+
+fn web_control(c: Str) -> Bool: ord(c) < 32 or (ord(c) > 126 and ord(c) < 160)
+
+fn web_send(l: Listener, id: Int, only_head: Bool, r: Response):
+  match r.file:
+    Some((d, name)) =>
+      if only_head:
+        web_reply(l.handle, id, web_head(r) + "\r\n", "")
+      else:
+        match web_file(l.handle, id, web_head(r), d, name):
+          Ok(_) => ()
+          Err(_) => web_send(l, id, false, not_found())
+    None => web_reply(l.handle, id, web_head(r) + f"Content-Length: {web_bytes(r.body)}\r\n\r\n", if only_head: "" else: r.body)
+
+fn web_bytes(s: Str) -> Int:
+  var n = 0
+  for c in chars(s):
+    let o = ord(c)
+    n += if o < 128: 1 elif o < 2048: 2 elif o < 65536: 3 else: 4
+  n
+
+# ---- replies ----
+
+fn web_reason(status: Int) -> Str:
+  get({200: "OK", 201: "Created", 204: "No Content", 301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 410: "Gone", 422: "Unprocessable Content", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable"}, status) ?? "Status"
+
+# sent with every reply, unless the program gives its own: no scripts but the app's own files, no
+# showing the page inside another site's, no guessing that a text file is a script
+fn web_defaults() -> List[(Str, Str)]:
+  [
+    ("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "same-origin"),
+  ]
+
+fn web_head(r: Response) -> Str:
+  var out = [f"HTTP/1.1 {r.status} {web_reason(r.status)}\r\n"]
+  let own = [lower(name) for (name, _) in r.headers]
+  for (name, value) in r.headers + [h for h in web_defaults() if not (lower(h[0]) in own)]:
+    out = push(out, f"{name}: {value}\r\n")
+  join(push(out, "Connection: close\r\n"), "")
+
+# a header can't be made to end early and start another, or a reply of its own
+fn web_checked(r: Response) -> Result[Response, Str]:
+  if r.status < 200 or r.status > 599: return Err(f"{r.status} isn't the status of a reply")
+  for (name, value) in r.headers:
+    if not web_token(name): return Err(f"a header can't be named {name}")
+    if lower(name) in ["content-length", "transfer-encoding", "connection"]: return Err(f"the server writes the header {name} itself")
+    for c in chars(value):
+      if ord(c) < 32 or ord(c) == 127: return Err(f"the header {name} has a line break or another control character in its value")
+  Ok(r)
+
+fn web_token(s: Str) -> Bool:
+  for c in chars(s):
+    if not ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "-" or c == "_"): return false
+  s != ""
+
+fn web_text(status: Int, message: Str) -> Response:
+  Response(status, [("Content-Type", "text/plain; charset=utf-8")], message + "\n", None)
+
+fn text_response(body: Str) -> Response:
+  Response(200, [("Content-Type", "text/plain; charset=utf-8")], body, None)
+
+fn json_response(j: Json) -> Response:
+  Response(200, [("Content-Type", "application/json")], to_json(j), None)
+
+# after a form was sent: the browser asks for `path`, and reloading doesn't send the form again
+fn redirect(path: Str) -> Response:
+  Response(303, [("Location", path)], "", None)
+
+fn not_found() -> Response:
+  web_text(404, "Not found.")
+
+# a file of a folder, by the rules of `read_file`; names that start with a dot (`.env`) aren't served
+fn send_file(d: Dir, name: Str) -> Response:
+  for part in split(name, "/"):
+    if starts_with(part, "."): return not_found()
+  let parts = split(lower(name), ".")
+  let kind = get({"html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "json": "application/json", "txt": "text/plain; charset=utf-8", "csv": "text/csv; charset=utf-8", "svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "ico": "image/x-icon", "pdf": "application/pdf", "woff2": "font/woff2", "wasm": "application/wasm", "mp4": "video/mp4"}, parts[len(parts) - 1])
+  Response(200, [("Content-Type", kind ?? "application/octet-stream")], "", Some((d, name)))
+
+fn with_header(r: Response, name: Str, value: Str) -> Response:
+  r.with(headers: push(r.headers, (name, value)))
+
+# kept by the browser until it closes; scripts and other sites' forms don't get it
+fn set_cookie(r: Response, name: Str, value: Str) -> Response:
+  with_header(r, "Set-Cookie", url_encode(name) + "=" + url_encode(value) + "; Path=/; HttpOnly; SameSite=Lax")
+
+# ---- pages ----
+
+fn text(s: Str) -> Html: HtmlPiece(web_escape(s))
+
+# HTML as it is: only for text that is written in the program
+fn raw_html(s: Str) -> Html: HtmlPiece(s)
+
+fn web_escape(s: Str) -> Str:
+  replace(replace(replace(replace(replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;"), "'", "&#39;")
+
+fn tag(name: Str, attributes: Map[Str, Str], inside: List[Html]) -> Html:
+  let n = lower(name)
+  assert(web_token(name), f"a tag can't be named {name}")
+  assert(not (n in ["script", "style"]) or len(inside) == 0, f"what is inside <{n}> isn't text: put it in a file, or use raw_html")
+  var out = ["<" + name]
+  for a in keys(attributes):
+    let l = lower(a)
+    assert(web_token(a), f"an attribute can't be named {a}")
+    assert(not starts_with(l, "on") and l != "srcdoc", f"the attribute {a} is a script: put it in a file")
+    let v = if l in ["href", "src", "action", "formaction", "poster", "data", "background", "cite", "ping", "manifest"]: web_link(attributes[a]) else: attributes[a]
+    out = push(out, f" {a}=\"{web_escape(v)}\"")
+  out = push(out, ">")
+  if n in ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]:
+    return HtmlPiece(join(out, ""))
+  for h in inside: out = push(out, h.source)
+  HtmlPiece(join(push(out, f"</{name}>"), ""))
+
+# an address that runs a script (`javascript:...`, however it is spelt) becomes `#`
+fn web_link(s: Str) -> Str:
+  var before = []
+  for c in chars(s): # (not `s[i]`, which counts from the start each time: a visitor's text may be long)
+    if c in ["/", "?", "#"]: return s
+    if c == ":": return if lower(join(before, "")) in ["http", "https", "mailto", "tel"]: s else: "#"
+    if ord(c) > 32 and ord(c) != 127: before = push(before, c)
+  s
+
+fn html_page(title: Str, body: List[Html]) -> Response:
+  let page = "<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>" + web_escape(title) + "</title></head><body>" + join([h.source for h in body], "") + "</body></html>\n"
+  Response(200, [("Content-Type", "text/html; charset=utf-8")], page, None)
+
+# ---- requests ----
+
+# a field of a sent form (the first of that name)
+fn form(req: Request, name: Str) -> Option[Str]:
+  for (k, v) in web_form(req):
+    if k == name: return Some(v)
+  None
+
+# every value of that name, as from a group of checkboxes
+fn form_all(req: Request, name: Str) -> List[Str]:
+  [v for (k, v) in web_form(req) if k == name]
+
+fn web_form(req: Request) -> List[(Str, Str)]:
+  let kind = lower(trim(split(header(req, "Content-Type") ?? "", ";")[0]))
+  if kind != "application/x-www-form-urlencoded": return []
+  web_fields(req.body) ?? []
+
+fn header(req: Request, name: Str) -> Option[Str]:
+  get(req.headers, lower(name))
+
+fn cookie(req: Request, name: Str) -> Option[Str]:
+  for part in split(header(req, "Cookie") ?? "", ";"):
+    let p = trim(part)
+    match find(p, "="):
+      Some(i) =>
+        if url_decode(p[0:i]) == Some(name): return url_decode(p[i + 1:])
+      None => ()
+  None
+
+# a request made up for a test, without a network
+fn fake_request(method: Str, path: Str) -> Request:
+  match web_target(path):
+    Some((p, q)) => Request(method, p, q, {"host": "localhost"}, "")
+    None => Request(method, path, {}, {"host": "localhost"}, "")
+
+# a form sent to `path`, made up for a test
+fn fake_form(path: Str, fields: Map[Str, Str]) -> Request:
+  let body = join([url_encode(k) + "=" + url_encode(fields[k]) for k in keys(fields)], "&")
+  let r = fake_request("POST", path)
+  r.with(body: body, headers: {"host": "localhost", "content-type": "application/x-www-form-urlencoded"})
+
+fn web_refused(status: Int) -> Response: web_text(status, web_reason(status))
+
+fn web_request(head: Str, body: Str, network: Bool) -> Result[Request, Response]:
+  let bad = Err(web_refused(400))
+  let lines = split(head, "\r\n")
+  let first = split(lines[0], " ")
+  if len(first) != 3 or not web_token(first[0]) or not (first[2] in ["HTTP/1.1", "HTTP/1.0"]): return bad
+  var headers = {}
+  for i in range(1, len(lines)):
+    let at = find(lines[i], ":") ?? 0
+    let name = lower(lines[i][0:at])
+    let value = trim(lines[i][at + 1:])
+    match get(headers, name):
+      None => headers[name] = value
+      Some(before) =>
+        if name in ["host", "origin", "content-type", "sec-fetch-site"]: return bad
+        headers[name] = before + (if name == "cookie": "; " else: ", ") + value
+  let host = get(headers, "host") ?? ""
+  if host == "": return bad
+  # a page of another site can point its own name at this computer; the name still gives it away
+  if not network and not (web_host_name(host) in ["localhost", "127.0.0.1", "[::1]"]): return Err(web_refused(403))
+  if not (first[0] in ["GET", "HEAD", "OPTIONS"]) and web_foreign(headers, host): return Err(web_refused(403))
+  match web_target(first[1]):
+    None => bad
+    Some((path, query)) => Ok(Request(first[0], path, query, headers, body))
+
+fn web_host_name(host: Str) -> Str:
+  let h = lower(host)
+  match find(h, "]"):
+    Some(i) => h[0:i + 1]
+    None => split(h, ":")[0]
+
+# was it sent by another site's page? Browsers say so; other programs send neither header
+fn web_foreign(headers: Map[Str, Str], host: Str) -> Bool:
+  match get(headers, "sec-fetch-site"):
+    Some(from) => if not (from in ["same-origin", "none"]): return true
+    None => ()
+  match get(headers, "origin"):
+    Some(from) =>
+      let parts = split(lower(from), "://")
+      len(parts) != 2 or parts[1] != lower(host)
+    None => false
+
+# `/a%20b?x=1` -> ("/a b", {"x": "1"}); None if it isn't an address of this site
+fn web_target(target: Str) -> Option[(Str, Map[Str, Str])]:
+  if not starts_with(target, "/"): return None
+  let end = find(target, "?") ?? len(target)
+  let path = web_decode(target[0:end], false)?
+  for c in chars(path):
+    if web_control(c): return None
+  var query = {}
+  if end < len(target):
+    for (k, v) in web_fields(target[end + 1:])?:
+      if not (k in query): query[k] = v
+  Some((path, query))
+
+fn web_fields(s: Str) -> Option[List[(Str, Str)]]:
+  var out = []
+  for part in split(s, "&"):
+    if part != "":
+      let at = find(part, "=") ?? len(part)
+      let v = if at < len(part): part[at + 1:] else: ""
+      out = push(out, (web_decode(part[0:at], true)?, web_decode(v, true)?))
+  Some(out)
+
+# ---- percent codes ----
+
+fn url_encode(s: Str) -> Str:
+  var out = []
+  for c in chars(s):
+    if (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c in ["-", "_", ".", "~"]:
+      out = push(out, c)
+    else:
+      let n = ord(c)
+      let bytes = if n < 128: [n] elif n < 2048: [192 + n // 64, 128 + n % 64] elif n < 65536: [224 + n // 4096, 128 + n // 64 % 64, 128 + n % 64] else: [240 + n // 262144, 128 + n // 4096 % 64, 128 + n // 64 % 64, 128 + n % 64]
+      for b in bytes: out = push(out, "%" + "0123456789ABCDEF"[b // 16] + "0123456789ABCDEF"[b % 16])
+  join(out, "")
+
+# None if a code is broken
+fn url_decode(s: Str) -> Option[Str]: web_decode(s, false)
+
+fn web_decode(s: Str, plus: Bool) -> Option[Str]:
+  if not ("%" in s): return Some(if plus: replace(s, "+", " ") else: s)
+  let cs = chars(s)
+  var out = []
+  var bytes = []
+  var i = 0
+  while i < len(cs):
+    if cs[i] == "%":
+      if i + 2 >= len(cs): return None
+      bytes = push(bytes, web_hex(cs[i + 1])? * 16 + web_hex(cs[i + 2])?)
+      i += 3
+    else:
+      if len(bytes) > 0:
+        out = push(out, web_utf8(bytes)?)
+        bytes = []
+      out = push(out, if plus and cs[i] == "+": " " else: cs[i])
+      i += 1
+  if len(bytes) > 0: out = push(out, web_utf8(bytes)?)
+  Some(join(out, ""))
+
+fn web_hex(c: Str) -> Option[Int]:
+  find("0123456789abcdef", lower(c))
+
+# bytes as text; None if they aren't UTF-8 (which has one way only to write a character)
+fn web_utf8(bytes: List[Int]) -> Option[Str]:
+  var out = []
+  var i = 0
+  while i < len(bytes):
+    let b = bytes[i]
+    let more = if b < 128: 0 elif b >= 194 and b < 224: 1 elif b >= 224 and b < 240: 2 elif b >= 240 and b < 245: 3 else: return None
+    if i + more >= len(bytes): return None
+    var n = if more == 0: b elif more == 1: b - 192 elif more == 2: b - 224 else: b - 240
+    for k in range(more):
+      let c = bytes[i + k + 1]
+      if c < 128 or c > 191: return None
+      n = n * 64 + c - 128
+    if (more == 2 and n < 2048) or (more == 3 and n < 65536) or n > 1114111 or (n >= 55296 and n < 57344): return None
+    out = push(out, chr(n))
+    i += more + 1
+  Some(join(out, ""))

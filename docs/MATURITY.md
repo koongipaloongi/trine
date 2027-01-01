@@ -1,6 +1,6 @@
 # How mature is Trine?
 
-As of December 2026 (Trine 1.3). Reviewed at every release (RELEASE.md).
+As of December 2026 (Trine 1.4). Reviewed at every release (RELEASE.md).
 
 Trine 1.0 is a complete language with a compatibility promise, but a young project: one
 author, no outside users yet, no independent audit. This page separates what has been shown,
@@ -12,7 +12,7 @@ people ask first are on FAQ.md; the security model in detail is on SECURITY.md.
 | claim | the evidence | where |
 |---|---|---|
 | **The language is complete and stable** | a full specification; every program it accepts keeps its meaning across 1.x | SPEC.md, COMPATIBILITY.md |
-| **The engines agree** | the interpreter, the VM and native code run the same conformance suite in six configurations on every change, and a differential fuzzer compares them with new seeds on every CI run | TESTING.md, FUZZING.md |
+| **The engines agree** | the interpreter, the VM and native code run the same conformance suite in seven configurations (one steps through every program in the debugger) on every change, and a differential fuzzer compares them with new seeds on every CI run | TESTING.md, FUZZING.md |
 | **Speed close to C and Rust** | <!-- n:c_x -->1.04×<!-- /n --> C's time and <!-- n:rust_x -->0.97×<!-- /n --> Rust's (geometric means over <!-- n:n_bench -->7<!-- /n --> programs), <!-- n:py_x -->22×<!-- /n --> faster than CPython, with safety checks on; method and reproduction command published | BENCHMARKS.md |
 | **No memory corruption from Trine code** | bounds and overflow checks, removed only where the verifier proves them unnecessary (and re-checked in debug builds); the native runtime fuzzed under AddressSanitizer and UBSan | SECURITY.md |
 | **No access to the outside without a grant** | every way out that has been found is a test case that must be refused | SECURITY.md, CAPABILITIES.md |

@@ -2302,8 +2302,12 @@ fn editor_session_on_a_5k_line_project_stays_fast() {
 }
 
 fn lsp_session() -> (std::process::Child, impl FnMut(&str), impl FnMut() -> String) {
+    protocol_session("lsp")
+}
+
+fn protocol_session(command: &str) -> (std::process::Child, impl FnMut(&str), impl FnMut() -> String) {
     use std::io::{BufRead, BufReader, Read, Write};
-    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg("lsp").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).arg(command).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
     let mut inp = p.stdin.take().unwrap();
     let mut out = BufReader::new(p.stdout.take().unwrap());
     let send = move |m: &str| {
@@ -4040,4 +4044,1036 @@ fn the_editor_shows_every_mistake() {
     let _ = p.wait();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(m.contains("publishDiagnostics") && m.matches(r#""severity":1"#).count() == 2 && m.contains(r#""line":1"#) && m.contains(r#""line":5"#), "{}", m);
+}
+
+/// `trine debug` with a script of commands: standard output, then what the debugger said, as in
+/// tests/debug/NAME.out (TRINE_BLESS=1 writes them)
+#[test]
+fn debug_sessions() {
+    use std::io::Write;
+    let dir = root().join("tests/debug");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(true, |e| e != "in") {
+            continue;
+        }
+        n += 1;
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+        c.current_dir(&dir).args(["debug", &format!("{}.tr", name)]);
+        if dir.join(format!("{}.txt", name)).exists() {
+            c.arg(format!("--input={}.txt", name));
+        }
+        let mut p = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let _ = p.stdin.take().unwrap().write_all(&std::fs::read(&path).unwrap());
+        let o = p.wait_with_output().unwrap();
+        let got = format!("{}-- exit {}\n{}", String::from_utf8_lossy(&o.stdout), o.status.code().unwrap(), String::from_utf8_lossy(&o.stderr)).replace("\r\n", "\n");
+        let want = path.with_extension("out");
+        if std::env::var_os("TRINE_BLESS").is_some() {
+            std::fs::write(&want, &got).unwrap();
+        }
+        assert_eq!(got, std::fs::read_to_string(&want).unwrap_or_default().replace("\r\n", "\n"), "{}", name);
+        // apart from the debugger, it is `trine run --interp` (this session stops its program early)
+        if name != "input" && name != "guide" {
+            let file = dir.join(format!("{}.tr", name));
+            let (_, out, _) = trine(&["run", file.to_str().unwrap(), "--interp"]);
+            assert_eq!(out, String::from_utf8_lossy(&o.stdout), "{}", name);
+        }
+    }
+    assert!(n >= 9);
+    // the guide shows a real session (under another file name)
+    let guide = std::fs::read_to_string(root().join("docs/DEBUGGING.md")).unwrap().replace("\r\n", "\n");
+    let session = std::fs::read_to_string(dir.join("guide.out")).unwrap().replace("\r\n", "\n").replace("guide.tr", "teams.tr");
+    assert!(guide.contains(std::fs::read_to_string(dir.join("guide.tr")).unwrap().replace("\r\n", "\n").trim_end()));
+    let lines: Vec<&str> = session.lines().collect();
+    let shown = guide.split("```\nteams.tr:7 in main\n").nth(1).unwrap().split("```").next().unwrap();
+    for l in shown.lines() {
+        assert!(lines.contains(&l), "DEBUGGING.md shows `{}`, which `trine debug` doesn't say", l);
+    }
+}
+
+/// Time spent paused is free, and a running program is still stopped
+#[test]
+fn debug_limits_and_grants_are_those_of_run() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("trine-debug-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    std::fs::write(dir.join("t.tr"), "fn main():\n  print(1)\n  print(2)\n").unwrap();
+    std::fs::write(dir.join("loop.tr"), "fn main():\n  var n = 0\n  while true:\n    n = (n + 1) % 7\n").unwrap();
+    std::fs::write(dir.join("dir.tr"), "fn main(sys: Sys):\n  match dir(sys, \"in\"):\n    Ok(_) => print(\"opened\")\n    Err(e) => print(e)\n").unwrap();
+    let debug = |args: &[&str], wait: u64, commands: &str| {
+        let mut p = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&dir).arg("debug").args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut i = p.stdin.take().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let _ = i.write_all(commands.as_bytes());
+        drop(i);
+        let o = p.wait_with_output().unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let (code, out, err) = debug(&["t.tr", "--max-time=1"], 2500, "n\nc\n");
+    assert_eq!((code, out.as_str()), (Some(0), "1\n2\n"), "{}", err);
+    let t = std::time::Instant::now();
+    let (code, _, err) = debug(&["loop.tr", "--max-time=1"], 0, "c\nq\n");
+    assert!(code == Some(1) && err.contains("time limit reached") && t.elapsed().as_secs() < 20, "{:?} {}", code, err);
+    assert!(debug(&["dir.tr"], 0, "c\n").1.contains("no permission for 'in'"));
+    assert_eq!(debug(&["dir.tr", "--allow-read=in"], 0, "c\n").1, "opened\n");
+    for (args, want) in [(&["t.tr", "--vm"][..], "`trine debug` has no option `--vm`"), (&["t.tr", "--untrustd"], "no option `--untrustd`"), (&["t.tr", "--input=none.txt"], "can't read none.txt"), (&["t.tr", "--max-time=x"], "--max-time=x")] {
+        let (code, out, err) = debug(args, 0, "c\n");
+        assert!(code == Some(1) && out.is_empty() && err.contains(want), "{:?}: {}", args, err);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An editor's side of `trine dap`: requests by number, and every message as it came
+struct Dap {
+    p: std::process::Child,
+    send: Box<dyn FnMut(&str)>,
+    recv: Box<dyn FnMut() -> String>,
+    seq: usize,
+    log: Vec<String>,
+}
+
+impl Dap {
+    fn new() -> Dap {
+        let (p, send, recv) = protocol_session("dap");
+        let mut d = Dap { p, send: Box::new(send), recv: Box::new(recv), seq: 0, log: vec![] };
+        assert!(d.ask("initialize", "{}").contains("supportsConfigurationDoneRequest"));
+        d
+    }
+    fn post(&mut self, command: &str, args: &str) {
+        self.seq += 1;
+        (self.send)(&format!(r#"{{"seq":{},"type":"request","command":"{}","arguments":{}}}"#, self.seq, command, args));
+    }
+    fn until(&mut self, what: &str) -> String {
+        for _ in 0..200 {
+            let m = (self.recv)();
+            self.log.push(m.clone());
+            if m.contains(what) {
+                return m;
+            }
+        }
+        panic!("no {}: {:?}", what, self.log)
+    }
+    fn ask(&mut self, command: &str, args: &str) -> String {
+        self.post(command, args);
+        let n = self.seq;
+        self.until(&format!(r#""request_seq":{},"#, n))
+    }
+    /// launch `file`, with breakpoints on `lines`
+    fn launch(&mut self, file: &Path, more: &str, lines: &str) {
+        self.post("launch", &format!(r#"{{"program":"{}"{}}}"#, json_esc(file.to_str().unwrap()), more));
+        self.until(r#""event":"initialized""#);
+        self.breakpoints(file, lines);
+        assert!(self.ask("configurationDone", "{}").contains(r#""success":true"#));
+    }
+    fn breakpoints(&mut self, file: &Path, lines: &str) -> String {
+        self.ask("setBreakpoints", &format!(r#"{{"source":{{"path":"{}"}},"breakpoints":[{}]}}"#, json_esc(file.to_str().unwrap()), lines))
+    }
+    fn gone(&mut self) -> bool {
+        for _ in 0..80 {
+            if self.p.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        self.p.kill().ok();
+        false
+    }
+}
+
+fn dap_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("trine-dap-{}-{}", name, std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn dap_full_session() {
+    let mut d = Dap::new();
+    let file = root().join("tests/debug/commands.tr");
+    d.launch(&file, "", r#"{"line":5},{"line":12,"condition":"o.id == 2"},{"line":99}"#);
+    let set = d.log.iter().find(|m| m.contains(r#""command":"setBreakpoints""#)).unwrap().clone();
+    assert!(set.contains(r#"{"id":1,"verified":true,"line":5}"#) && set.contains(r#""verified":false,"message":"nothing runs"#), "{}", set);
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"breakpoint""#));
+    let st = d.ask("stackTrace", r#"{"threadId":1}"#);
+    assert!(st.contains(r#""id":1,"name":"tax","line":5"#) && st.contains(r#""id":2,"name":"main","line":12"#) && st.contains("commands.tr"), "{}", st);
+    assert!(d.ask("scopes", r#"{"frameId":1}"#).contains(r#""variablesReference":1"#));
+    let vars = d.ask("variables", r#"{"variablesReference":1}"#);
+    assert!(vars.contains(r#"{"name":"o","value":"Order(1, 50)","variablesReference":2}"#) && vars.contains(r#"{"name":"t","value":"5","variablesReference":0}"#), "{}", vars);
+    assert!(d.ask("variables", r#"{"variablesReference":2}"#).contains(r#"{"name":"total","value":"50","variablesReference":0}"#));
+    assert!(d.ask("evaluate", r#"{"expression":"sum + 1","frameId":2}"#).contains(r#""result":"1""#));
+    assert!(d.ask("evaluate", r#"{"expression":"tax(o)","frameId":1}"#).contains("doesn't call functions"));
+    // the next pause: the condition is true for the second order
+    d.breakpoints(&file, r#"{"line":12,"condition":"o.id == 2"}"#);
+    d.ask("continue", r#"{"threadId":1}"#);
+    d.until(r#""event":"stopped""#);
+    assert!(d.ask("evaluate", r#"{"expression":"o.id"}"#).contains(r#""result":"2""#));
+    assert!(d.ask("variables", r#"{"variablesReference":2}"#).contains("moved on"));
+    d.ask("stepIn", r#"{"threadId":1}"#);
+    d.until(r#""event":"stopped""#);
+    assert!(d.ask("stackTrace", "{}").contains(r#""name":"tax","line":4"#));
+    d.breakpoints(&file, "");
+    d.ask("stepOut", r#"{"threadId":1}"#);
+    d.until(r#""event":"stopped""#);
+    assert!(d.ask("stackTrace", "{}").contains(r#""name":"main","line":13"#));
+    d.ask("next", r#"{"threadId":1}"#);
+    assert!(d.until(r#""event":"exited""#).contains(r#""exitCode":0"#));
+    assert!(d.log.iter().any(|m| m.contains(r#""category":"stdout","output":"tax: 14\n""#)));
+    d.until(r#""event":"terminated""#);
+    assert!(d.gone());
+}
+
+const DAP_LOOP: &str = "fn main():\n  var n = 0\n  while true:\n    n = (n + 1) % 7\n    n = n + 0\n";
+
+#[test]
+fn dap_a_running_program_can_be_paused_changed_and_left() {
+    let file = dap_dir("loop").join("loop.tr");
+    std::fs::write(&file, DAP_LOOP).unwrap();
+    let mut d = Dap::new();
+    d.launch(&file, "", "");
+    d.ask("pause", r#"{"threadId":1}"#);
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"pause""#));
+    d.ask("continue", "{}");
+    assert!(d.ask("stackTrace", "{}").contains("the program is running"));
+    d.breakpoints(&file, r#"{"line":5}"#);
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"breakpoint""#));
+    d.breakpoints(&file, "");
+    d.ask("continue", "{}");
+    d.ask("disconnect", "{}");
+    assert!(d.gone());
+    // the editor is closed or crashes, while the program runs and while it is paused
+    for paused in [false, true] {
+        let mut d = Dap::new();
+        d.launch(&file, if paused { r#","stopOnEntry":true"# } else { "" }, "");
+        if paused {
+            assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"entry""#));
+        }
+        d.send = Box::new(|_| ());
+        assert!(d.gone(), "paused: {}", paused);
+    }
+}
+
+#[test]
+fn dap_refuses_bad_requests() {
+    let dir = dap_dir("bad");
+    let (ok, bad) = (dir.join("ok.tr"), dir.join("bad.tr"));
+    std::fs::write(&ok, "fn main():\n  print(\"Content-Length: 5\")\n  eprint(\"to the error stream\")\n  print(1 / 0)\n").unwrap();
+    std::fs::write(&bad, "fn main():\n  print(1 + \"a\")\n").unwrap();
+    let mut d = Dap::new();
+    assert!(d.ask("next", "{}").contains("send `launch` first"));
+    (d.send)("{nope");
+    d.until("a message that isn't a request was ignored");
+    for (args, want) in [
+        ("{}".to_string(), "needs `program`"),
+        (r#"{"program":"--untrusted"}"#.to_string(), "is not a file"),
+        (r#"{"program":"x.tr","grants":["--vm"]}"#.to_string(), "is not a permission or a limit"),
+        (r#"{"program":"x.tr","grants":["--"]}"#.to_string(), "is not a permission or a limit"),
+        (r#"{"program":"x.tr","args":"a"}"#.to_string(), "list of texts"),
+    ] {
+        let r = d.ask("launch", &args);
+        assert!(r.contains(r#""success":false"#) && r.contains(want), "{}", r);
+    }
+    // a program with a mistake: its error is the answer
+    let r = d.ask("launch", &format!(r#"{{"program":"{}"}}"#, json_esc(bad.to_str().unwrap())));
+    assert!(r.contains(r#""success":false"#) && r.contains("type error"), "{}", r);
+    d.until(r#""event":"terminated""#);
+    assert!(d.gone());
+    let mut d = Dap::new();
+    assert!(d.ask("launch", r#"{"program":"none.tr"}"#).contains("can't read none.tr"));
+    // what the program prints can't be mistaken for a message, and its failure pauses
+    let mut d = Dap::new();
+    d.launch(&ok, "", "");
+    assert!(d.until("Content-Length: 5").contains(r#""category":"stdout""#));
+    assert!(d.until("to the error stream").contains(r#""category":"stderr""#));
+    assert!(d.until(r#""event":"stopped""#).contains(r#""reason":"exception","#));
+    assert!(d.ask("dance", "{}").contains("trine dap has no `dance`"));
+    d.ask("continue", "{}");
+    assert!(d.until("division by zero").contains("runtime error"));
+    assert!(d.until(r#""event":"exited""#).contains(r#""exitCode":1"#));
+    d.until(r#""event":"terminated""#);
+    // a limit that ends the process from outside says so first
+    let file = dir.join("wait.tr");
+    std::fs::write(&file, DAP_LOOP).unwrap();
+    let mut d = Dap::new();
+    d.launch(&file, r#","grants":["--max-time=1"]"#, "");
+    d.until("time limit reached");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The VS Code extension: its keywords are the lexer's, its version is Trine's, its package has
+/// every file and is the same each time, and its code works (in Node, with a stand-in for VS Code)
+#[test]
+fn vscode_extension_is_consistent() {
+    let dir = root().join("editors/vscode");
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    let lexer = read(&root().join("src/lexer.rs"));
+    let grammar = read(&dir.join("trine.tmLanguage.json"));
+    let listed: Vec<&str> = ["\\\\b(fn|", "\\\\b(true|"].iter().flat_map(|k| { let r = grammar.split(k).nth(1).unwrap(); k[4..].split('|').chain(r[..r.find(')').unwrap()].split('|')) }).filter(|w| !w.is_empty()).collect();
+    let mut words: Vec<&str> = lexer.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\" => Tok::").map(|(w, _)| w)).filter(|w| w.chars().all(|c| c.is_ascii_lowercase())).collect();
+    words.sort();
+    let mut have = listed.clone();
+    have.sort();
+    assert!(words.len() > 20);
+    assert_eq!(have, words);
+    let package = read(&dir.join("package.json"));
+    assert!(package.contains(&format!("\"version\": \"{}\"", env!("CARGO_PKG_VERSION"))), "editors/vscode/package.json has another version than Cargo.toml");
+    for f in package.split("\"./").skip(1).map(|r| r.split('"').next().unwrap()) {
+        assert!(dir.join(f).exists(), "{}", f);
+    }
+    let tmp = std::env::temp_dir().join(format!("trine-vsix-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let build = |name: &str| {
+        let o = Command::new("python3").arg(root().join("tools/vsix.py")).arg(tmp.join(name)).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        std::fs::read(tmp.join(name)).unwrap()
+    };
+    let (a, b) = (build("a.vsix"), build("b.vsix"));
+    assert!(a == b && a.starts_with(b"PK"));
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let name = format!("extension/{}", e.unwrap().file_name().to_str().unwrap());
+        assert!(a.windows(name.len()).any(|w| w == name.as_bytes()), "{} is not in the package", name);
+    }
+    std::fs::remove_dir_all(&tmp).ok();
+    match Command::new("node").arg(root().join("tools/vscode_check.js")).arg(env!("CARGO_BIN_EXE_trine")).output() {
+        Ok(o) => assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)),
+        Err(_) => eprintln!("(no Node here: the extension's code wasn't run)"),
+    }
+}
+
+const FAKES: &str = r#"
+fn report(sys: Sys, folder: Dir) -> Result[Str, Str]:
+  let data = dir(sys, "data")?
+  let rows = read_lines(data, "in/orders.csv")?
+  write_file(data, "out.txt", f"{len(rows)} rows")?
+  Ok(f"{len(rows)} {env(sys, "SHOP")?} {args(sys)} {now(sys)} {list_dir(folder)}")
+
+fn all_input(sys: Sys) -> List[Str]:
+  let first = read_line(sys) ?? "none"
+  [first, read_all(sys), read_line(sys) ?? "end"]
+
+test "a whole world":
+  let sys = fake_sys(fake_world().with(files: {"data/in/orders.csv": "a,1\nb,2\n"}, env: {"SHOP": "Ada's"}, args: ["-v", "x"], now: 86400.0))
+  assert_eq(report(sys, fake_dir({"b.txt": "", "a/c.txt": "é"})), Ok("2 Ada's [\"-v\", \"x\"] 86400.0 Ok([\"a\", \"b.txt\"])"))
+  let d = dir(sys, "data")
+  match d:
+    Ok(d) => assert_eq(read_file(d, "out.txt"), Ok("2 rows"))
+    Err(e) => assert(false, e)
+  assert_eq(seed(sys), seed(sys))
+
+test "input":
+  assert_eq(all_input(fake_sys(fake_world().with(input: "one\r\ntwo\nthree"))), ["one", "two\nthree", "end"])
+
+test "nothing of the last test is left, and nothing real is reachable":
+  let sys = fake_sys(fake_world())
+  assert_eq(read_line(sys), None)
+  assert_eq(args(sys), [])
+  assert_eq(env(sys, "PATH"), Err("$PATH is not set"))
+  print(dir(sys, "data"), dir(sys, "../.."), dir(sys, "/"), dir(sys, "C:/"))
+  assert_eq(http_get(sys, "http://127.0.0.1:9/"), Err("no permission to connect to 127.0.0.1:9 (run with --allow-net=127.0.0.1)"))
+  match tcp_connect(net(sys), "127.0.0.1", 9):
+    Ok(_) => assert(false, "connected")
+    Err(e) => assert(starts_with(e, "no permission"), e)
+  match run(sys, ["whoami"]):
+    Ok(_) => assert(false, "ran")
+    Err(e) => assert(starts_with(e, "no permission"), e)
+  match py_start(sys):
+    Ok(_) => assert(false, "started")
+    Err(e) => assert(starts_with(e, "running Python needs permission"), e)
+  print(read_file(fake_dir({}), "../1/x"))
+  todo("shown")
+
+test "a file outside": print(fake_dir({"../x": "1"}))
+test "a file in a file": print(fake_dir({"a": "1", "a/b": "2"}))
+test "two worlds":
+  let a = fake_sys(fake_world())
+  let b = fake_sys(fake_world())
+  print(args(a), args(b))
+"#;
+
+/// Pretend files, input, environment and clock in tests: the same on every engine, nothing real
+/// reachable even with every permission, and no folder left behind
+#[test]
+fn tests_can_have_a_pretend_world() {
+    let dir = std::env::temp_dir().join(format!("trine-fake-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("tmp")).unwrap();
+    let file = dir.join("t.tr");
+    std::fs::write(&file, FAKES).unwrap();
+    let mut outs = vec![];
+    for engine in ["--interp", "--vm", "--native"] {
+        if engine == "--native" && !has_cc() {
+            continue;
+        }
+        let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+        c.current_dir(&dir).args(["test", "t.tr", "--allow-env", "--allow-net", "--allow-run", "--allow-python", "--allow-read=.", "--max-time=60"]);
+        if engine != "--vm" {
+            c.arg(engine);
+        }
+        for v in ["TMP", "TEMP", "TMPDIR"] {
+            c.env(v, dir.join("tmp"));
+        }
+        let o = c.output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        let out = out[..out.rfind(" (").unwrap()].to_string();
+        for want in [
+            "a whole world ... ok",
+            "input ... ok",
+            "not implemented: shown",
+            "Err(\"'data' doesn't exist\") Err(\"'../..' is outside the directory\")",
+            "Err(\"'../1/x' is outside the directory\")",
+            "a pretend file: '..' is outside the directory",
+            "a pretend file: can't write 'a/b'",
+            "a test can have only one fake_sys",
+            "2 passed, 4 failed",
+        ] {
+            assert!(out.contains(want), "{}: no `{}` in\n{}", engine, want, out);
+        }
+        assert_eq!(std::fs::read_dir(dir.join("tmp")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("trine-test-")).count(), 0, "{}", engine);
+        outs.push(out);
+    }
+    assert!(outs.windows(2).all(|w| w[0] == w[1]), "{}\n=====\n{}", outs[0], outs.last().unwrap());
+    // only in tests, and other people's names are still theirs
+    for (src, want) in [
+        ("fn main():\n  print(fake_dir({}))\n", "`fake_dir` works only in a `test` block"),
+        ("fn f(): fake_sys_from({}, {}, [], \"\", 0.0)\n\nfn main(): print(1)\n", "`fake_sys_from` works only in a `test` block"),
+        ("fn fake_dir(x: Int) -> Int: x\n\ntype World = World(n: Int)\n\nfn step(world: World): world.n\n\nfn main(): print(fake_dir(step(World(1))))\n", ""),
+    ] {
+        std::fs::write(&file, src).unwrap();
+        let (ok, _, err) = trine(&["check", file.to_str().unwrap()]);
+        assert!(ok == want.is_empty() && err.contains(want), "{}\n{}", src, err);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn help_explains_commands_and_codes() {
+    let (ok, all, _) = trine(&["help"]);
+    assert!(ok && all.contains("trine check <file.tr>") && all.contains("trine help <code>"));
+    assert_eq!(trine(&["--help"]).1, all);
+    let (ok, test, _) = trine(&["test", "--help"]);
+    assert!(ok && test.contains("--filter TEXT") && !test.contains('`'), "{}", test);
+    assert_eq!(trine(&["help", "test"]).1, test);
+    assert_eq!(trine(&["build", "x.tr", "-h"]).1, trine(&["help", "build"]).1);
+    let (ok, code, _) = trine(&["help", "unused-result"]);
+    assert!(ok && code.starts_with("unused-result: ") && code.contains("\nfix: "), "{}", code);
+    let (ok, _, err) = trine(&["help", "chekc"]);
+    assert!(!ok && err.contains("did you mean `check`?"), "{}", err);
+    assert!(!trine(&["help", "zzzzzzzz"]).0);
+    // every code and every command has a page
+    let fixes = std::fs::read_to_string(root().join("src/fixes.rs")).unwrap();
+    let codes: Vec<&str> = fixes.lines().filter_map(|l| l.trim().strip_prefix("(\"")?.split_once("\", \"").map(|(_, c)| c.trim_end_matches("\"),"))).filter(|c| c.chars().all(|c| c.is_ascii_lowercase() || c == '-')).collect();
+    let cli = std::fs::read_to_string(root().join("docs/CLI.md")).unwrap();
+    let commands = cli.lines().filter_map(|l| l.strip_prefix("### `trine ")).map(|l| l.trim_end_matches('`'));
+    for t in codes.into_iter().chain(commands) {
+        let (ok, out, err) = trine(&["help", t]);
+        assert!(ok && out.len() > 20, "{}: {}{}", t, out, err);
+    }
+    // the program's own `--help` is its own
+    let f = std::env::temp_dir().join(format!("trine-help-{}.tr", std::process::id()));
+    std::fs::write(&f, "fn main(sys: Sys):\n  print(args(sys))\n").unwrap();
+    assert_eq!(trine(&["run", f.to_str().unwrap(), "--interp", "--", "--help"]).1, "[\"--help\"]\n");
+    std::fs::remove_file(&f).ok();
+}
+
+/// `trine update` says when a package's new version can reach more than the one before
+#[test]
+fn update_warns_when_a_package_wants_more() {
+    let base = std::env::temp_dir().join(format!("trine-reach-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (pkg, app, home) = (base.join("pkg"), base.join("app"), base.join("home"));
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").current_dir(&pkg).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"]).args(args).output().unwrap().status.success(), "{:?}", args);
+    let release = |tag: &str, src: &str| {
+        std::fs::write(pkg.join("lib.tr"), src).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", tag]);
+        git(&["tag", tag]);
+    };
+    let p = pkg.to_string_lossy().replace('\\', "/");
+    let url = if p.starts_with('/') { format!("file://{}", p) } else { format!("file:///{}", p) };
+    let update = |rev: &str| {
+        std::fs::write(app.join("trine.toml"), format!("[package]\nname = \"app\"\n\n[dependencies]\nlib = {{ git = \"{}\", rev = \"{}\" }}\n", url, rev)).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&app).arg("update").env("TRINE_HOME", &home).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    git(&["init", "-q"]);
+    release("v1", "pub fn load(d: Dir): read_file(d, \"a\")\n");
+    release("v2", "pub fn load(d: Dir): read_file(d, \"b\")\n");
+    release("v3", "pub fn load(d: Dir): read_file(d, \"b\")\n\npub fn more(s: Sys): http_get(s, \"http://x/\")\n");
+    let out = update("v1");
+    assert!(out.contains("added     lib v1") && out.contains("can reach: files (`read_file` in lib.tr)") && !out.contains("WARNING"), "{}", out);
+    assert!(!update("v1").contains("reach"));
+    assert!(!update("v2").contains("WARNING"));
+    let out = update("v3");
+    assert!(out.contains("WARNING this version can also reach: the network (`http_get` in lib.tr)") && out.contains("nothing new has run yet"), "{}", out);
+    std::fs::remove_dir_all(&base).ok();
+}
+
+const ATTEMPTS: &str = r#"
+type P = P(name: Str, n: Int, xs: List[Int])
+
+fn deep(n: Int) -> Int: 1 + deep(n + 1)
+
+fn half(n: Int) -> Int:
+  requires n > 0
+  n / 2
+
+fn numbers(n: Int) yields Int:
+  for i in range(n):
+    yield 10 / (n - 1 - i)
+
+fn grow(n: Int) -> Str:
+  var s = "start"
+  var m = {}
+  var xs = []
+  for i in range(n):
+    s = s + f"-{i}"
+    m[s] = [i, i + 1]
+    xs = push(xs, s)
+    if i == n - 1: xs = push(xs, xs[i + 5])
+  s
+
+fn rebuild(p: P, n: Int) -> P:
+  let q = p.with(name: p.name + "!", n: n)
+  q.with(xs: [100 / x for x in q.xs])
+
+fn job(kind: Int, words: List[Str], p: P) -> Str:
+  let own = [f"{w}{kind}" for w in words]
+  if kind == 0: str(1 / (kind * len(own)))
+  elif kind == 1: str(half(0 - len(own)))
+  elif kind == 2: own[7]
+  elif kind == 3: grow(40)
+  elif kind == 4: str(rebuild(p, kind))
+  elif kind == 5: str([x for x in numbers(5)])
+  elif kind == 6:
+    let t = spawn(fn() => str(1 / (len(own) - 3)))
+    wait(t) + own[0]
+  elif kind == 7: str(par_map(fn(x) => 10 / (x - 2), range(5)))
+  elif kind == 8: str({w: 1 / (len(w) - 4) for w in own})
+  elif kind == 9: str(sort_by(own, fn(w) => 1 / (len(w) - 5)))
+  elif kind == 10:
+    match attempt_from(fn() => own[9]):
+      Ok(s) => s
+      Err(e) => own[8] + e
+  else: "fine " + own[0]
+
+fn main(sys: Sys):
+  let n = parse_int(args(sys)[0]) ?? 1
+  let words = ["one", "three", str(n)]
+  let p = P("ada" + str(n), 1, [1, 0, 2])
+  var ok = 0
+  var bad = {}
+  for i in range(n):
+    match attempt_from(fn() => job(i % 12, words, p)):
+      Ok(s) => ok += len(s)
+      Err(e) => bad[e] = (get(bad, e) ?? 0) + 1
+  print(ok, words, p)
+  for e in keys(bad): print(get(bad, e) ?? 0, e)
+  match attempt_from(fn() => deep(0)):
+    Ok(_) => print("no")
+    Err(e) => print(e)
+"#;
+
+/// A failure inside `attempt_from` (what keeps a server going) is an Err with the same text on every
+/// engine, and leaves nothing behind however often it happens
+#[test]
+fn an_attempt_survives_and_leaves_nothing_behind() {
+    let dir = std::env::temp_dir().join(format!("trine-attempt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.tr");
+    std::fs::write(&file, ATTEMPTS).unwrap();
+    let f = file.to_str().unwrap();
+    let (ok, interp, err) = trine(&["run", f, "--interp", "--", "24"]);
+    assert!(ok && err.is_empty(), "{}", err);
+    for want in ["a.tr:31:23: runtime error: division by zero", "stack overflow", "the caller of `half` broke its contract: requires n > 0"] {
+        assert!(interp.contains(want), "{}: {}", want, interp);
+    }
+    assert_eq!(interp.lines().count(), 12, "{}", interp);
+    assert_eq!(trine(&["run", f, "--vm", "--", "24"]).1, interp);
+    // limits and exit still end the program
+    let g = dir.join("b.tr");
+    std::fs::write(&g, "fn main():\n  print(attempt_from(fn() => exit(3)))\n").unwrap();
+    let h = dir.join("c.tr");
+    std::fs::write(&h, "fn spin(n: Int) -> Int:\n  var i = n\n  while i > 0: i += 1\n  i\n\nfn main():\n  print(attempt_from(fn() => spin(1)))\n").unwrap();
+    let mut engines = vec!["--interp", "--vm"];
+    if has_cc() {
+        engines.push("--native");
+        let exe = dir.join(if cfg!(windows) { "a.exe" } else { "a" });
+        let live = |n: &str| {
+            let o = Command::new(&exe).args(["--", n]).env("TRINE_LEAKCHECK", "1").output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            (String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&o.stderr).into_owned())
+        };
+        for debug in [&["--debug"][..], &[]] {
+            let r = trine(&[&["build", f, "-o", exe.to_str().unwrap()], debug].concat());
+            assert!(r.0, "{}", r.2);
+            assert_eq!(live("24").0, interp);
+            let (few, many) = (live("24").1, live("60000").1);
+            assert!(few.contains("live objects") && few == many, "{} {}", few, many);
+        }
+    }
+    for e in engines {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).args(["run", g.to_str().unwrap(), e]).output().unwrap();
+        assert_eq!(o.status.code(), Some(3), "{}", e);
+        let (ok, out, err) = trine(&["run", h.to_str().unwrap(), e, "--max-steps=5000"]);
+        assert!(!ok && out.is_empty() && err.contains("step limit reached"), "{}: {}{}", e, out, err);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+const DATABASE: &str = r##"const ADD = "insert into todo(title, done, cost) values (?, ?, ?)"
+
+fn shown(c: Cell) -> Str:
+  match c:
+    DNull => "null"
+    DInt(n) => f"int {n}"
+    DFloat(x) => f"float {x}"
+    DStr(s) => f"str {s}"
+
+fn use_it(d: Dir) -> Result[Unit, Str]:
+  let db = open_db(d, "todo.db")?
+  print(db.file)
+  execute(db, "drop table if exists todo", [])?
+  execute(db, "create table todo(id integer primary key, title text not null, done int, cost real)", [])?
+  let evil = "x'); drop table todo; --"
+  print(execute(db, ADD, [DStr(evil), DInt(1), DFloat(2.5)])?)
+  print(execute(db, ADD, [DStr("héllo 🎉"), DNull, DInt(3)])?)
+  print(execute(db, ADD, [DStr(""), DInt(0 - 9223372036854775807), DNull])?)
+  for r in query(db, "select * from todo order by id", [])?:
+    print(join([n + "=" + shown(row_cell(r, n)) for n in r.names], ", "))
+  print(execute(db, "update todo set done = 7 where id > ?", [DInt(1)])?)
+  let rows = query(db, "select title, cost, done from todo where done = ?", [DInt(7)])?
+  print(len(rows), row_str(rows[0], "title"), row_float(rows[0], "cost"), row_int(rows[0], "done"), row_int(rows[0], "nope"), row_str(rows[1], "cost"))
+  let kept = transaction(db, fn() => execute(db, "delete from todo where id = 1", []))
+  print(kept)
+  let undone = transaction(db, fn() => lose(db))
+  print(undone)
+  print(attempt_from(fn() => transaction(db, fn() => crash(db))))
+  for r in query(db, "select count(*) as n from todo", [])?: print(row_int(r, "n"))
+  for r in query(db, "select 1 as a, x'00ff' as b where 1 = 0", [])?: print(r)
+  Ok(())
+
+fn lose(db: Db) -> Result[Int, Str]:
+  execute(db, "delete from todo", [])?
+  Err("changed my mind")
+
+fn crash(db: Db) -> Result[Int, Str]:
+  let n = execute(db, "delete from todo", [])?
+  Ok(1 / (n - n))
+
+fn refused(db: Db):
+  print(query(db, "select nope from todo", []))
+  print(query(db, "select 1; select 2", []))
+  print(query(db, "  -- nothing", []))
+  print(query(db, "select ?", []))
+  print(query(db, "select 1", [DInt(1)]))
+  print(query(db, "select x'00ff' as pic", []))
+  print(execute(db, "insert into todo(title) values (null)", []))
+  print(execute(db, "attach 'outside/a.db' as o", []))
+  print(execute(db, "vacuum into 'outside/v.db'", []))
+  print(query(db, "pragma journal_mode = wal", []))
+  print(query(db, "select load_extension('x')", []))
+  print(execute(db, "create virtual table t using csv(filename='a.tr')", []))
+  print(query(db, "select * from pragma_database_list", []))
+
+fn main(sys):
+  match dir(sys, "data"):
+    Err(e) => print(e)
+    Ok(d) =>
+      match use_it(d):
+        Ok(_) => print("ok")
+        Err(e) => print("failed: " + e)
+      match open_db(d, "todo.db"):
+        Ok(db) => refused(db)
+        Err(e) => print(e)
+      print(open_db(d, "../outside/b.db"))
+      print(open_db(d, ""))
+      let _ = write_file(d, "plain.txt", "this is certainly not a database, just some text that is long")
+      print(open_db(d, "plain.txt"))
+      print(open_db(readonly(d), "missing.db"))
+      match open_db(readonly(d), "todo.db"):
+        Ok(db) =>
+          print(execute(db, "delete from todo", []))
+          print(query(db, "select count(*) as n from todo", []))
+        Err(e) => print(e)
+"##;
+
+/// Every engine's output for `file`, run in `dir` with a fresh `data` folder each time
+fn on_every_engine(dir: &std::path::Path, src: &str, grants: &[&str]) -> String {
+    let file = dir.join("p.tr");
+    std::fs::write(&file, src).unwrap();
+    let mut first: Option<String> = None;
+    let exe = dir.join(if cfg!(windows) { "p.exe" } else { "p" });
+    let mut engines = vec!["--interp", "--vm"];
+    if has_cc() {
+        let r = trine(&["build", file.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+        assert!(r.0, "{}", r.2);
+        engines.push("native");
+    }
+    for e in engines {
+        let work = dir.join(format!("w{}", e));
+        std::fs::create_dir_all(work.join("data")).unwrap();
+        std::fs::create_dir_all(work.join("outside")).unwrap();
+        let mut c = if e == "native" { Command::new(&exe) } else { Command::new(env!("CARGO_BIN_EXE_trine")) };
+        if e != "native" {
+            c.args(["run", "../p.tr", e]);
+        }
+        let o = c.args(grants).current_dir(&work).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        assert!(o.status.success(), "{}: {}{}", e, out, String::from_utf8_lossy(&o.stderr));
+        assert_eq!(std::fs::read_dir(work.join("outside")).unwrap().count(), 0, "{}: a file appeared outside its folder", e);
+        // (a native program knows its source by the path it was built from)
+        let out = out.lines().map(|l| l.find("p.tr:").filter(|_| l.contains("runtime error")).map_or(l, |i| &l[i..])).collect::<Vec<_>>().join("\n");
+        match &first {
+            None => first = Some(out),
+            Some(f) => assert_eq!(&out, f, "{}", e),
+        }
+    }
+    first.unwrap()
+}
+
+/// A database in a folder (docs/DATABASE.md): the same answers on every engine, values never read
+/// as SQL, unfinished changes undone, and no way out of the folder
+#[test]
+fn sqlite_is_the_same_on_every_engine_and_stays_in_its_folder() {
+    let dir = std::env::temp_dir().join(format!("trine-sqlite-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = on_every_engine(&dir, DATABASE, &["--allow-write=data"]);
+    for want in [
+        "id=int 1, title=str x'); drop table todo; --, done=int 1, cost=float 2.5",
+        "id=int 2, title=str h\u{e9}llo \u{1f389}, done=null, cost=float 3.0",
+        "id=int 3, title=str , done=int -9223372036854775807, cost=null",
+        "2 Some(\"h\u{e9}llo \u{1f389}\") Some(3.0) Some(7) None None",
+        "Ok(1)\nErr(\"changed my mind\")\np.tr:39:8: runtime error: division by zero\")\nSome(2)\nok\n",
+        "one SQL statement at a time",
+        "the SQL has 1 `?` and was given 0 values",
+        "'../outside/b.db' is outside the directory",
+        "'plain.txt' isn't a database",
+        "'missing.db' doesn't exist",
+        "attempt to write a readonly database",
+    ] {
+        assert!(out.contains(want), "{}: {}", want, out);
+    }
+    // macOS's SQLite is built without `load_extension`, so there the call fails before it is refused
+    let extension = ["Err(\"Trine's databases don't allow this", "Err(\"no such function: load_extension\")"];
+    let calls: Vec<&str> = out.lines().skip_while(|l| !l.contains("NOT NULL constraint")).skip(1).take(6).collect();
+    assert_eq!(calls.len(), 6, "{}", out);
+    for (i, l) in calls.iter().enumerate() {
+        assert!(l.starts_with(extension[0]) || i == 3 && *l == extension[1], "{}: {}", l, out);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// SQL that isn't written out in the program doesn't compile, whichever way it is hidden; a
+/// program's own `query` is its own
+#[test]
+fn sql_must_be_written_out() {
+    let dir = std::env::temp_dir().join(format!("trine-sqltext-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    let run = |body: &str| {
+        std::fs::write(&f, format!("const Q = \"select 1 as n\"\nfn f(db: Db, s: Str) -> Result[Unit, Str]:\n{}  Ok(())\nfn main(): print(1)\n", body)).unwrap();
+        trine(&["run", f.to_str().unwrap(), "--json"])
+    };
+    for ok in ["  query(db, \"select 1\", [])?\n", "  query(db, Q, [])?\n", "  let query = fn(a, b, c) => b\n  print(query(1, s, 2))\n"] {
+        let r = run(ok);
+        assert!(r.0, "{}: {}{}", ok, r.1, r.2);
+    }
+    for bad in [
+        "  query(db, s, [])?\n",
+        "  query(db, f\"select {s}\", [])?\n",
+        "  execute(db, \"select \" + s, [])?\n",
+        "  let q = \"select 1\"\n  query(db, q, [])?\n",
+        "  let q = query\n  q(db, s, [])?\n",
+        "  let q = [execute]\n  q[0](db, s, [])?\n",
+        "  let g = fn(x) => query(db, x, [])\n  g(s)?\n",
+        "  db_cells(db, s, [])?\n",
+        "  db_run(db.file, s, [], [], [], [])?\n",
+    ] {
+        let r = run(bad);
+        assert!(!r.0 && format!("{}{}", r.1, r.2).contains("the SQL must be written out here"), "{}: {}{}", bad, r.1, r.2);
+    }
+    // names that programs written before this already used
+    std::fs::write(&f, "type Row = Row(a: Int)\ntype Db = Db(Int)\nfn go(query: Str) -> Str:\n  let execute = query + \"!\"\n  execute\nfn main(): print(go(\"q\"), Row(1), Db(2))\n").unwrap();
+    assert_eq!(trine(&["run", f.to_str().unwrap()]).1, "q! Row(1) Db(2)\n");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// (name, the status it gets, the request): ordinary ones, and the known ways to fool a server
+const REQUESTS: &[(&str, u32, &[u8])] = &[
+    ("home", 200, b"GET / HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("add", 303, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 74\r\n\r\ntitle=%3Cscript%3Ealert(1)%3C%2Fscript%3E+%22onload%3D%27x%27+%F0%9F%8E%89"),
+    ("home2", 200, b"GET / HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("crash", 500, b"GET /crash HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("err", 500, b"GET /err HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("undo", 500, b"GET /undo HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("home3", 200, b"GET / HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("echo", 200, b"GET /echo?a=1&b=%C3%A9+x&a=2&&c HTTP/1.1\r\nHost: localhost:1\r\nCookie: b=2; a=q%20r\r\nX-Y: 1\r\nx-y: 2\r\n\r\n"),
+    ("split", 500, b"GET /split?to=/x%0d%0aSet-Cookie:+a=b HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("cookie", 200, b"GET /cookie HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("json", 200, b"GET /json HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("css", 200, b"GET /files/a.css HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("png", 200, b"GET /files/b.png HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotenv", 404, b"GET /files/.env HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotdot", 404, b"GET /files/../secret/x HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotdot2", 404, b"GET /files/%2e%2e/secret/x HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dotdot3", 404, b"GET /files/sub/..%5c..%5csecret%5cx HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("abs", 404, b"GET /files//etc/passwd HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("drive", 404, b"GET /files/C:/Windows/win.ini HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("dir", 404, b"GET /files/sub HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("nul", 404, b"GET /files/nul HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("ads", 404, b"GET /files/a.css:x HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("missing", 404, b"GET /files/zz HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("head", 200, b"HEAD /json HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("headfile", 200, b"HEAD /files/a.css HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("404", 404, b"GET /nope HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("nohost", 400, b"GET / HTTP/1.1\r\n\r\n"),
+    ("twohosts", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nHost: x\r\n\r\n"),
+    ("evilhost", 403, b"GET / HTTP/1.1\r\nHost: evil.com\r\n\r\n"),
+    ("iphost", 200, b"GET /json HTTP/1.1\r\nHost: 127.0.0.1:99\r\n\r\n"),
+    ("evilhost2", 403, b"GET / HTTP/1.1\r\nHost: localhost.evil.com\r\n\r\n"),
+    ("csrf1", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nOrigin: http://evil.com\r\n\r\ntitle=evil"),
+    ("csrf2", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nSec-Fetch-Site: cross-site\r\n\r\ntitle=evil"),
+    ("csrf3", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nSec-Fetch-Site: same-site\r\n\r\ntitle=evil"),
+    ("csrf4", 403, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nOrigin: null\r\n\r\ntitle=evil"),
+    ("sameorigin", 303, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 8\r\nOrigin: http://localhost:1\r\nSec-Fetch-Site: same-origin\r\n\r\ntitle=ok"),
+    ("chunked", 411, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+    ("both", 411, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+    ("twolen", 400, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello"),
+    ("neglen", 400, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: -5\r\n\r\n"),
+    ("biglen", 413, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 1048577\r\n\r\n"),
+    ("hugelen", 400, b"POST / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 99999999999999999999\r\n\r\n"),
+    ("fold", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nX: a\r\n b\r\n\r\n"),
+    ("spacecolon", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nContent-Length : 5\r\n\r\n"),
+    ("barelf", 400, b"GET / HTTP/1.1\nHost: localhost\n\r\n\r\n"),
+    ("nulhead", 400, b"GET / HTTP/1.1\r\nHost: localhost:1\r\nX: \0\r\n\r\n"),
+    ("badpct", 400, b"GET /%zz HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("badpct2", 400, b"GET /%4 HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("overlong", 400, b"GET /%c0%af HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("nulpath", 400, b"GET /%00 HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("absurl", 400, b"GET http://evil/ HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    ("http2", 400, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+    ("tls", 400, b"\x16\x03\x01\x02\0\x01\0\r\n\r\n"),
+    ("spaces", 400, b"GET  / HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    ("pipelined", 200, b"GET /json HTTP/1.1\r\nHost: localhost:1\r\n\r\nGET /err HTTP/1.1\r\nHost: localhost:1\r\n\r\n"),
+    ("longerbody", 200, b"POST /echo HTTP/1.1\r\nHost: localhost:1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nabcGET /err HTTP/1.1\r\n\r\n"),
+    ("badutf", 200, b"POST /echo HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 3\r\n\r\na\xffb"),
+    ("nullbody", 200, b"POST /echo HTTP/1.1\r\nHost: localhost:1\r\nContent-Length: 3\r\n\r\na\0b"),
+];
+
+/// tests/web/app.tr, serving; stopped when dropped
+struct Site {
+    p: std::process::Child,
+    port: u16,
+    log: std::sync::mpsc::Receiver<String>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.p.kill().ok();
+        self.p.wait().ok();
+    }
+}
+
+impl Site {
+    fn open(dir: &std::path::Path, engine: &str) -> Site {
+        let work = dir.join(format!("site{}", engine));
+        for d in ["data", "files/sub", "secret"] {
+            std::fs::create_dir_all(work.join(d)).unwrap();
+        }
+        std::fs::write(work.join("files/a.css"), "body{}\r\n").unwrap();
+        std::fs::write(work.join("files/b.png"), (0..512_000u32).map(|i| i as u8).collect::<Vec<u8>>()).unwrap();
+        std::fs::write(work.join("files/.env"), "KEY").unwrap();
+        std::fs::write(work.join("secret/x"), "SECRET").unwrap();
+        let app = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/web/app.tr");
+        let mut c = if engine == "native" {
+            let exe = dir.join(if cfg!(windows) { "app.exe" } else { "app" });
+            let r = trine(&["build", app, "-o", exe.to_str().unwrap()]);
+            assert!(r.0, "{}", r.2);
+            Command::new(exe)
+        } else {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+            c.args(["run", app, engine]);
+            c
+        };
+        c.args(["--allow-write=data", "--allow-read=files", "--allow-listen=0"]).current_dir(&work).env("TRINE_LEAKCHECK", "1");
+        let mut p = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let (send, log) = std::sync::mpsc::channel();
+        let err = std::io::BufReader::new(p.stderr.take().unwrap());
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for l in err.lines().map_while(Result::ok) {
+                send.send(l).ok();
+            }
+        });
+        let first = log.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+        let port = first.split("127.0.0.1:").nth(1).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{}: {}", engine, first));
+        Site { p, port, log }
+    }
+
+    fn connect(&self) -> std::net::TcpStream {
+        let s = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+        s
+    }
+
+    fn ask(&self, raw: &[u8]) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut s = self.connect();
+        s.write_all(raw).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        out
+    }
+}
+
+/// A server gives the same bytes on every engine, refuses what it should, keeps going after a
+/// handler fails, and tells the visitor nothing about why
+#[test]
+fn every_engine_serves_the_same_bytes() {
+    let dir = std::env::temp_dir().join(format!("trine-web-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let many = |n: usize| format!("GET / HTTP/1.1\r\nHost: localhost\r\n{}\r\n", "X: a\r\n".repeat(n)).into_bytes();
+    let mut requests: Vec<(&str, u32, Vec<u8>)> = REQUESTS.iter().map(|(n, s, r)| (*n, *s, r.to_vec())).collect();
+    requests.push(("99 headers and the host", 200, many(99)));
+    requests.push(("one header too many", 431, many(100)));
+    requests.push(("long headers", 431, many(3000)));
+    let mut first: Option<Vec<Vec<u8>>> = None;
+    for e in if has_cc() { &["--interp", "--vm", "native"][..] } else { &["--interp", "--vm"] } {
+        let site = Site::open(&dir, e);
+        let got: Vec<Vec<u8>> = requests.iter().map(|r| site.ask(&r.2)).collect();
+        for ((name, status, _), g) in requests.iter().zip(&got) {
+            let text = String::from_utf8_lossy(g);
+            assert!(text.starts_with(&format!("HTTP/1.1 {} ", status)), "{} {}: {}", e, name, text);
+            assert!(!text.contains("SECRET") && !text.contains("KEY") && !text.contains("secret detail") && !text.contains("app.tr"), "{} {}: {}", e, name, text);
+        }
+        let logs: Vec<String> = site.log.try_iter().collect();
+        assert!(logs.iter().any(|l| l == "GET /err: secret detail") && logs.iter().any(|l| l.contains("app.tr:11:49: runtime error: division by zero")), "{:?}", logs);
+        let home = |i: usize| String::from_utf8_lossy(&got[requests.iter().position(|r| r.0 == ["home2", "home3"][i]).unwrap()]).into_owned();
+        assert!(home(0).contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !home(0).contains("<script>"), "{}", home(0));
+        assert_eq!(home(0), home(1), "a failed transaction is undone");
+        match &first {
+            None => first = Some(got),
+            Some(f) => {
+                for ((name, _, _), (a, b)) in requests.iter().zip(f.iter().zip(&got)) {
+                    assert!(a == b, "{} {}: {} / {}", e, name, String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Visitors who say half a sentence don't hold up the others, and are shown out after ten seconds
+#[test]
+fn a_stalled_visitor_holds_nobody_up() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("trine-stall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ask = b"GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    for e in if has_cc() { &["--vm", "native"][..] } else { &["--vm"] } {
+        let site = Site::open(&dir, e);
+        let start = std::time::Instant::now();
+        let mut stalled: Vec<_> = (0..200).map(|_| site.connect()).collect();
+        stalled.iter_mut().for_each(|s| s.write_all(b"GET / HT").unwrap());
+        assert!(site.ask(ask).starts_with(b"HTTP/1.1 200 "));
+        assert!(start.elapsed().as_secs() < 8, "{}: {:?}", e, start.elapsed());
+        // a reply comes back in one piece to a visitor who speaks slowly but finishes
+        let mut slow = site.connect();
+        for b in ask {
+            slow.write_all(&[*b]).unwrap();
+        }
+        let mut out = Vec::new();
+        slow.read_to_end(&mut out).unwrap();
+        assert!(out.ends_with(b"{\"a\":[1,null]}"));
+        // the first one is shown out, without a reply
+        out.clear();
+        assert!(!matches!(stalled[0].read_to_end(&mut out), Ok(n) if n > 0));
+        assert!((8..25).contains(&start.elapsed().as_secs()), "{}: {:?}", e, start.elapsed());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Handlers and pages can be tested without a network, on every engine
+#[test]
+fn pages_are_safe_and_testable() {
+    for f in [concat!(env!("CARGO_MANIFEST_DIR"), "/tests/web/pages.tr"), concat!(env!("CARGO_MANIFEST_DIR"), "/examples/tools/approvals.tr")] {
+        for e in if has_cc() { &["--interp", "--vm", "--native"][..] } else { &["--interp", "--vm"] } {
+            let (ok, out, err) = trine(&["test", f, e]);
+            assert!(ok && !out.contains("0 passed"), "{}: {}{}", e, out, err);
+        }
+    }
+}
+
+/// A server listens only where it was allowed to
+#[test]
+fn listening_needs_permission() {
+    let dir = std::env::temp_dir().join(format!("trine-listen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    std::fs::write(&f, "fn main(sys):\n  match listen(sys, 8080):\n    Ok(l) => print(l.network)\n    Err(e) => print(e)\n").unwrap();
+    let f = f.to_str().unwrap();
+    let exe = dir.join(if cfg!(windows) { "a.exe" } else { "a" });
+    if has_cc() {
+        assert!(trine(&["build", f, "-o", exe.to_str().unwrap()]).0);
+    }
+    let run = |grants: &[&str]| -> Vec<String> {
+        let mut out = vec![];
+        for e in ["--interp", "--vm"] {
+            let r = trine(&[&["run", f, e], grants].concat());
+            out.push(r.1 + &r.2);
+        }
+        if has_cc() {
+            let o = Command::new(&exe).args(grants).output().unwrap();
+            out.push(String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).replace("\r\n", "\n"));
+        }
+        out
+    };
+    for (grants, want) in [
+        (&[][..], "no permission to listen on port 8080 (run with --allow-listen=8080)"),
+        (&["--allow-listen=80"], "no permission to listen on port 8080 (run with --allow-listen=8080)"),
+        (&["--allow-listen"], "--allow-listen: names a port, like 8080 (this computer only) or 0.0.0.0:8080 (the network)"),
+        (&["--allow-listen=*:8080"], "--allow-listen=*:8080: names a port"),
+        (&["--untrusted", "--allow-listen=0.0.0.0:8080"], "--untrusted refuses --allow-listen on 0.0.0.0"),
+    ] {
+        for o in run(grants) {
+            assert!(o.starts_with(want), "{:?}: {}", grants, o);
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A program that the app starts doesn't get the server's port or its visitors' connections
+#[cfg(windows)]
+#[test]
+fn a_started_program_does_not_hold_the_port() {
+    use std::io::{BufRead, Write};
+    let dir = std::env::temp_dir().join(format!("trine-hold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.tr");
+    std::fs::write(&f, "fn page(sys: Sys, req: Request) -> Result[Response, Str]:\n  let r = run(sys, [\"ping\", \"-n\", \"8\", \"127.0.0.1\"])?\n  Ok(text_response(r[1]))\n\nfn go(sys: Sys) -> Result[Unit, Str]: serve(listen(sys, 0)?, fn(req) => page(sys, req))\n\nfn main(sys): print(go(sys))\n").unwrap();
+    let mut servers = vec![Command::new(env!("CARGO_BIN_EXE_trine"))];
+    servers[0].args(["run", f.to_str().unwrap(), "--vm"]);
+    if has_cc() {
+        let exe = dir.join("a.exe");
+        let r = trine(&["build", f.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+        assert!(r.0, "{}", r.2);
+        servers.push(Command::new(exe));
+    }
+    for mut c in servers {
+        let mut p = c.args(["--allow-listen=0", "--allow-run=ping"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut first = String::new();
+        std::io::BufReader::new(p.stderr.take().unwrap()).read_line(&mut first).unwrap();
+        let port: u16 = first.split("127.0.0.1:").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        p.kill().unwrap();
+        p.wait().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_secs(1)).is_err(), "{:?}: something still listens", c);
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

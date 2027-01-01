@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.4.0 (2026-12-31)
+
+Two big additions: a step-through debugger, and small web apps with a database. Programs written for 1.3 run
+as before.
+
+- **Web apps.** `serve(listen(sys, 8080)?, handler)` answers a browser with pages, forms, files and JSON, the
+  same on every engine. It answers this computer only unless `--allow-listen=0.0.0.0:PORT` says otherwise. Text
+  is never taken for HTML, other sites' forms are refused, and a handler that fails gives a 500 and the app
+  keeps going. There is no login. docs/WEB.md is the guide; `examples/tools/approvals.tr` is an approval tool.
+- **Databases.** `open_db(dir, "x.db")`, `query`, `execute` and `transaction` keep data in a SQLite file, inside
+  the folder the program was given. The SQL must be written out in the program, so SQL injection doesn't
+  compile (new code: `sql-text`). docs/DATABASE.md.
+- **A step-through debugger.** `trine debug FILE` pauses a program on any line, shows its variables and the
+  calls it is in, and runs it one line at a time. When a program fails, it pauses there with everything still in
+  place. Breakpoints can have a condition (`break 12 if n > 3`). docs/DEBUGGING.md is the guide.
+- **Debugging in editors.** `trine dap` is the same debugger over the Debug Adapter Protocol, and there is a VS Code
+  extension with colours and breakpoints, attached to the release as a `.vsix` file.
+- **Pretend files, input and time for tests.** A `test` block can call `fake_dir({"a.txt": "hi"})` or
+  `fake_sys(fake_world().with(env: ..., now: ...))` and pass it to code that takes a `Dir` or a `Sys`. Nothing
+  real is reachable from one, and they work only in tests (new code: `test-only`).
+- **`trine update` warns when a package wants more.** When a new version uses the network, files, other programs
+  or C code and the one before didn't, the update says so, and where in the package it is.
+- **`trine help`.** `trine help test` or `trine test --help` explains a command, and `trine help unknown-name`
+  explains an error code.
+- A variable that happens to have the name of a library function no longer brings that part of the library in, and
+  a library type is found when only a signature names it.
+
 ## 1.3.0 (2026-12-31)
 
 Fixes for what trips people and AI models up when they write Trine: every mistake is listed at once,

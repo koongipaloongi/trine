@@ -1,0 +1,106 @@
+# A database in one file, by SQLite (docs/DATABASE.md). Part of Trine's library.
+#
+#   let db = open_db(dir(sys, "data")?, "todo.db")?
+#   execute(db, "insert into todo(title) values (?)", [DStr(title)])?
+#   for r in query(db, "select title from todo order by id", [])?:
+#     print(row_str(r, "title") ?? "")
+#
+# The SQL is written out in the program (the checker refuses anything else); values go in at each `?`.
+
+type Db = Db(file: DbHandle)
+
+type Cell = DNull | DInt(Int) | DFloat(Float) | DStr(Str)
+
+# one row of an answer: its columns' names, and what is in them
+type Row = Row(names: List[Str], cells: List[Cell])
+
+fn open_db(d: Dir, name: Str) -> Result[Db, Str]:
+  Ok(Db(db_open(d, name)?))
+
+# the rows a `select` gives
+fn query(db: Db, sql: Str, values: List[Cell]) -> Result[List[Row], Str]:
+  let (_, rows) = db_cells(db, sql, values)?
+  Ok(rows)
+
+# how many rows a change touched
+fn execute(db: Db, sql: Str, values: List[Cell]) -> Result[Int, Str]:
+  let (n, _) = db_cells(db, sql, values)?
+  Ok(n)
+
+# all of what `f` does, or none of it: kept if it gives Ok, undone if it gives Err
+fn transaction(db: Db, f: () -> Result[a, Str]) -> Result[a, Str]:
+  db_cells(db, "begin immediate", [])?
+  match f():
+    Ok(v) =>
+      match db_cells(db, "commit", []):
+        Ok(_) => Ok(v)
+        Err(e) =>
+          let _ = db_cells(db, "rollback", [])
+          Err(e)
+    Err(e) =>
+      let _ = db_cells(db, "rollback", [])
+      Err(e)
+
+fn row_cell(r: Row, column: Str) -> Cell:
+  for i in range(len(r.names)):
+    if r.names[i] == column: return r.cells[i]
+  DNull
+
+# a column's value: None if it is null, of another kind, or not there
+fn row_str(r: Row, column: Str) -> Option[Str]:
+  match row_cell(r, column):
+    DStr(s) => Some(s)
+    _ => None
+
+fn row_int(r: Row, column: Str) -> Option[Int]:
+  match row_cell(r, column):
+    DInt(n) => Some(n)
+    _ => None
+
+fn row_float(r: Row, column: Str) -> Option[Float]:
+  match row_cell(r, column):
+    DFloat(x) => Some(x)
+    DInt(n) => Some(float(n))
+    _ => None
+
+# values and answers cross to SQLite as plain lists: what each cell is (0 null, 1 Int, 2 Float,
+# 3 Str), then the Ints, the Floats and the Strs, each in order
+fn db_cells(db: Db, sql: Str, values: List[Cell]) -> Result[(Int, List[Row]), Str]:
+  var kinds = []
+  var ints = []
+  var floats = []
+  var strs = []
+  for v in values:
+    match v:
+      DNull => kinds = push(kinds, 0)
+      DInt(n) =>
+        kinds = push(kinds, 1)
+        ints = push(ints, n)
+      DFloat(x) =>
+        kinds = push(kinds, 2)
+        floats = push(floats, x)
+      DStr(s) =>
+        kinds = push(kinds, 3)
+        strs = push(strs, s)
+  let ((changed, names, got), (is, fs, ss)) = db_run(db.file, sql, kinds, ints, floats, strs)?
+  var rows = []
+  var cells = []
+  var i = 0
+  var f = 0
+  var s = 0
+  for k in got:
+    if k == 1:
+      cells = push(cells, DInt(is[i]))
+      i += 1
+    elif k == 2:
+      cells = push(cells, DFloat(fs[f]))
+      f += 1
+    elif k == 3:
+      cells = push(cells, DStr(ss[s]))
+      s += 1
+    else:
+      cells = push(cells, DNull)
+    if len(cells) == len(names):
+      rows = push(rows, Row(names, cells))
+      cells = []
+  Ok((changed, rows))

@@ -1,0 +1,28 @@
+12
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+imports.tr:4 in main
+>    4 |   print(shapes.area(3, 4))
+(debug) b shapes.tr:3
+breakpoint 1 at shapes.tr:3
+(debug) b nope.tr:1
+no file `nope.tr` in this program
+(debug) b
+breakpoint 1 at shapes.tr:3
+(debug) c
+breakpoint
+shapes.tr:3 in shapes.area
+>    3 |   a
+(debug) list
+     1 | pub fn area(w: Int, h: Int) -> Int:
+     2 |   let a = w * h
+>    3 |   a
+(debug) where
+> shapes.area at shapes.tr:3
+  main at imports.tr:4
+(debug) vars
+a = 12
+h = 4
+w = 3
+(debug) c
+the program ended

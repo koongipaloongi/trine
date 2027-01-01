@@ -54,6 +54,45 @@ lib/math.tr:2:6: runtime error: sum of an empty list (give a start value: `sum(x
 - Engines: the ownership VM by default; `--interp`; `--native` builds each file once (a debug
   build: bounds re-checked, leaks checked) and runs each test as a run of it.
 
+## Pretend files, input and time
+
+A function that takes a `Sys` or a `Dir` can be tested without touching anything real. A test makes
+a pretend one:
+
+```
+fn total(d: Dir) -> Result[Int, Str]:
+  var sum = 0
+  for l in read_lines(d, "in/sales.txt")?:
+    sum += parse_int(l) ?? 0
+  Ok(sum)
+
+fn greeting(sys: Sys) -> Str:
+  let name = env(sys, "NAME") ?? "you"
+  if now(sys) < 43200.0: f"Good morning, {name}" else: f"Hello, {name}"
+
+test "adds up a file":
+  let d = fake_dir({"in/sales.txt": "3\n4\n"})
+  assert_eq(total(d), Ok(7))
+
+test "greets by time of day":
+  let sys = fake_sys(fake_world().with(env: {"NAME": "Ada"}, now: 3600.0))
+  assert_eq(greeting(sys), "Good morning, Ada")
+```
+
+- `fake_dir(files)` is a folder with those files in it, to read and write. A name can have folders
+  in it.
+- `fake_sys(world)` is a `Sys` that reaches one pretend world. `fake_world()` is an empty one; give
+  it what the test needs with `.with(...)`: `files`, `env`, `args`, `input` (standard input) and
+  `now` (seconds since 1970; the clock stands still). `dir(sys, "data")` is the folder `data` of
+  its `files`.
+- Nothing else is reachable: network, programs and Python are refused, as in a program without
+  permissions, whatever `trine test` was given. `seed(sys)` is always 1, so a test gives the same
+  result every time.
+- A test can have one `fake_sys` and any number of `fake_dir`s. They are gone when it ends (the
+  files are in a temporary folder of their own, removed after the tests).
+- They work only written inside a `test` block (error code `test-only`). Make them there and pass
+  them to the code under test, so no program can run on pretend data by mistake.
+
 ## Call stacks
 
 Every runtime error shows the calls that led to it:

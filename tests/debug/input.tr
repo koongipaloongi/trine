@@ -1,0 +1,4 @@
+fn main(sys: Sys):
+  match read_line(sys):
+    Some(name) => print("hello " + name)
+    None => print("nobody")

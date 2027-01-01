@@ -1,0 +1,39 @@
+0
+1
+done
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+generator.tr:8 in main
+>    8 |   for e in evens(4):
+(debug) s
+generator.tr:2 in evens
+>    2 |   var n = 0
+(debug) vars
+limit = 4
+(debug) n
+generator.tr:3 in evens
+>    3 |   while n < limit:
+(debug) n
+generator.tr:4 in evens
+>    4 |     yield n
+(debug) n
+generator.tr:9 in main
+>    9 |     let half = e / 2
+(debug) where
+> main at generator.tr:9
+(debug) vars
+e = 0
+(debug) n
+generator.tr:10 in main
+>   10 |     print(half)
+(debug) n
+generator.tr:9 in main
+>    9 |     let half = e / 2
+(debug) n
+generator.tr:10 in main
+>   10 |     print(half)
+(debug) n
+generator.tr:11 in main
+>   11 |   print("done")
+(debug) n
+the program ended

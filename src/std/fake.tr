@@ -1,0 +1,17 @@
+# A pretend outside world for `test` blocks (docs/TESTING.md). Part of Trine's library.
+
+# what a test's Sys has: files (a name can have folders in it), environment variables, arguments,
+# standard input, and the time, which stands still
+type FakeWorld = FakeWorld(files: Map[Str, Str], env: Map[Str, Str], args: List[Str], input: Str, now: Float)
+
+# a world with nothing in it: `fake_world().with(input: "yes\n")`
+fn fake_world() -> FakeWorld:
+  FakeWorld(files: {}, env: {}, args: [], input: "", now: 0.0)
+
+# a Sys that reaches this world and nothing else: no network, no programs, no Python
+fn fake_sys(w: FakeWorld) -> Sys:
+  fake_sys_from(w.files, w.env, w.args, w.input, w.now)
+
+# a folder of its own with these files in it, to read and write
+fn fake_dir(files: Map[Str, Str]) -> Dir:
+  fake_dir_from(files)

@@ -23,6 +23,13 @@ pub const LINE_BASE: u32 = 1_000_000;
 /// Loaded modules: (path as written for messages, source). Module k (1-based) is entry k-1.
 static MODULES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
+/// The program's own file, as written: the path in its messages
+static MAIN: Mutex<String> = Mutex::new(String::new());
+
+pub fn main_path() -> String {
+    MAIN.lock().unwrap().clone()
+}
+
 /// The file and source for a module line (`line >= LINE_BASE`), and the line within the file.
 pub fn locate(line: u32) -> Option<(String, String, u32)> {
     if line < LINE_BASE {
@@ -193,6 +200,7 @@ pub fn reset() {
 
 /// `load` with the main file's text given (an editor buffer); imports are read from disk.
 pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
+    *MAIN.lock().unwrap() = path.to_string();
     crate::stack::set_main(path, &src);
     crate::packages::set_root(Path::new(path));
     {
@@ -207,6 +215,7 @@ pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
         crate::consts::calls(&mut prog, &consts);
         let mut prog = crate::parser::finish(prog).map_err(|e| e.render(path, &src))?;
         crate::consts::fold(&mut prog, &consts).map_err(|es| crate::every::render(&es, path, &src))?;
+        crate::sqltext::check(&prog).map_err(|e| e.render(path, &src))?;
         return Ok((src, prog));
     }
     let mut l = Loader { done: HashMap::new(), stack: vec![canonical(Path::new(path))], items: vec![], used_canons: HashSet::new(), consts: HashSet::new() };
@@ -226,6 +235,7 @@ pub fn load_src(path: &str, src: String) -> Result<(String, Program), String> {
     crate::consts::calls(&mut prog, &consts);
     let mut prog = crate::parser::finish(prog).map_err(render)?;
     crate::consts::fold(&mut prog, &consts).map_err(|es| crate::every::render(&es, path, &src))?;
+    crate::sqltext::check(&prog).map_err(|e| e.render(path, &src))?;
     Ok((src, prog))
 }
 
@@ -237,12 +247,16 @@ enum LoadErr {
 /// The canonical path, without Windows' `\\?\` prefix when the path doesn't need it (so messages
 /// show `C:\x\a.tr`, as the user wrote it).
 pub fn canonical(p: &Path) -> PathBuf {
-    let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    plain(&std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+}
+
+/// A path without that prefix, when it doesn't need it
+pub fn plain(c: &Path) -> PathBuf {
     let s = c.to_string_lossy();
     if cfg!(windows) && s.starts_with(r"\\?\") && !s.starts_with(r"\\?\UNC\") && s.len() < 260 {
         return PathBuf::from(&s[4..]);
     }
-    c
+    c.to_path_buf()
 }
 
 impl Loader {

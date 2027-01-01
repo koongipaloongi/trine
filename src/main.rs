@@ -10,6 +10,7 @@ mod every;
 mod fuzz;
 mod graph;
 mod hash;
+mod help;
 mod hygiene;
 mod interp;
 mod lastuse;
@@ -18,8 +19,12 @@ mod ir;
 mod irvm;
 mod perceus;
 mod runcache;
+mod reach;
 mod records;
 mod sched;
+mod serve;
+mod sqlite;
+mod sqltext;
 mod sysio;
 mod text;
 mod ffi;
@@ -45,6 +50,9 @@ mod editions;
 mod migrate;
 mod consts;
 mod contracts;
+mod dap;
+mod debug;
+mod debug_cli;
 mod lexer;
 mod mono;
 mod parser;
@@ -63,6 +71,7 @@ programs:
   trine build <file.tr> [-o exe]   compile to a native executable
       --debug | --release | --pgo | --target T | --emit-c out.c
   trine test [files or dirs]       run the `test \"name\":` blocks  (--filter T, --interp, --native)
+  trine debug <file.tr> [-- args]  run it step by step: breakpoints, variables  (--input=FILE: its input)
   trine repl                       interactive: definitions show their types, expressions their values
 code:
   trine fmt <file.tr> [--check]    format the file and its project's modules
@@ -72,6 +81,7 @@ code:
   trine caps <file.tr>             what each function can reach in the outside world
   trine hints <file.tr>            where native code borrows, shares, may copy, checks bounds
   trine lsp                        the language server, on stdio
+  trine dap                        the debugger for editors, on stdio
 meaning and history:
   trine hash <file.tr>             the content hash of every definition
   trine store <file.tr>            record definitions in .trine/ and show what changed
@@ -81,12 +91,13 @@ packages:
   trine new <dir>                  a package at the latest edition
   trine update [names...]          re-resolve git dependencies and rewrite trine.lock
   trine version                    the compiler's version and the editions it knows
+  trine help [command or code]     more about a command, or what an error code means
 internals (output not stable):
   trine ir <file.tr>  trine rc <file.tr>  trine bounds <file.tr>  trine tokens <file.tr>
   trine fuzz [--cases N] [--seed S] [--native]  trine toolchain
 
 any command: --json (diagnostics as JSON lines, with codes and fixes)  --locked  --edition E
-permissions (run): --allow-read=DIR --allow-write=DIR --allow-env[=NAMES] --allow-run --allow-net[=HOSTS]
+permissions (run): --allow-read=DIR --allow-write=DIR --allow-env[=NAMES] --allow-run --allow-net[=HOSTS] --allow-listen=PORT
                    --allow-python --allow-c
 limits (run): --max-steps=N --max-time=SECONDS --max-mem=SIZE --max-output=SIZE
               --untrusted (30 s, 16M of output, 1G of memory unless given; refuses --allow-c,
@@ -190,9 +201,31 @@ fn unknown_option(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `trine debug`'s own option is `--input=FILE`. It has one engine, so it takes none of `run`'s.
+fn debug_options(args: &mut Vec<String>) -> Result<(), String> {
+    let mut input = Vec::new();
+    if let Some(i) = args.iter().position(|a| a.starts_with("--input=")) {
+        let a = args.remove(i);
+        let file = &a["--input=".len()..];
+        input = std::fs::read(file).map_err(|e| format!("can't read {}: {}", file, e))?;
+    }
+    if let Some(o) = args[1..].iter().find(|a| a.starts_with('-')) {
+        return Err(format!("`trine debug` has no option `{}` (the program's own options go after `--`)", o));
+    }
+    sysio::set_input(input);
+    Ok(())
+}
+
 fn real_main(args: Vec<String>) -> Result<(), String> {
+    if let Some(topic) = help::asked(&args) {
+        println!("{}", help::show(topic, USAGE)?);
+        return Ok(());
+    }
     if args.first().map(|a| a.as_str()) == Some("fuzz") {
         return fuzz_main(&args[1..]);
+    }
+    if args.first().map(|a| a.as_str()) == Some("dap") {
+        return dap::serve(real_main);
     }
     // capability grants and program arguments (everything after `--`); see sysio.rs
     let (grants, mut args) = sysio::parse_cli(&args);
@@ -200,7 +233,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         return Err(why.clone());
     }
     if let Some(flag) = sysio::untrusted_conflict(&grants) {
-        return Err(format!("--untrusted refuses {}: it would give the program everything (drop one of the two)", flag));
+        return Err(flag);
     }
     if let Some(i) = args.iter().position(|a| a == "--json") {
         args.remove(i);
@@ -224,6 +257,9 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         let e = args.get(i + 1).cloned().ok_or("--edition needs an edition, like `--edition 1.0`")?;
         editions::set_override(&e)?;
         args.drain(i..i + 2);
+    }
+    if args.first().map(|a| a.as_str()) == Some("debug") {
+        debug_options(&mut args)?;
     }
     unknown_option(&args)?;
     match args.first().map(|a| a.as_str()) {
@@ -378,7 +414,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         every::render(&errors, path, &src)
     })?;
     let mut run_key = run_key;
-    if matches!(cmd, "check" | "run") {
+    if matches!(cmd, "check" | "run" | "debug") {
         for w in lint::does_nothing(&prog) {
             eprintln!("{}", w.render(path, &src));
             run_key = None; // (a cached program runs without being read, so it couldn't say this again)
@@ -539,8 +575,9 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             // a cache miss: native first only when this file's interpreter runs take longer than
             // its builds; otherwise interpret now and build in the background for next time
             let key = run_key.as_ref().unwrap();
-            // --max-mem is enforced by native code only: compile first so the whole run is capped
-            if cgen::have_cc() && (sysio::grants().max_mem.is_some() || runcache::compile_first(&root, path)) {
+            // --max-mem is enforced by native code only: compile first so the whole run is capped; a server
+            // can't be moved to native code once it runs
+            if cgen::have_cc() && (sysio::grants().max_mem.is_some() || !sysio::grants().listen.is_empty() || runcache::compile_first(&root, path)) {
                 if std::env::var_os("TRINE_RUN_VERBOSE").is_some() {
                     eprintln!("[run: compiling first (this file's interpreter runs are slower than its builds)]");
                 }
@@ -608,6 +645,19 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 eprintln!("allocations  {}", s.allocations);
                 eprintln!("list updates {} in place, {} copied (copy-on-write)", s.in_place, s.copies);
             }
+        }
+        "debug" => {
+            prepare_run(path)?;
+            let walk = || std::env::var_os("TRINE_DEBUG_WALK").map(|_| Box::new(debug::Walk::default()) as Box<dyn debug::Front>);
+            let editor = dap::front().or_else(walk);
+            let terminal = editor.is_none();
+            let mut it = interp::Interp::new(prog);
+            it.debug(debug::Debug::new(&source, path, editor.unwrap_or_else(|| Box::new(debug_cli::Terminal::new()))));
+            let r = it.run_main();
+            if terminal && !matches!(&r, Err(e) if e.msg.starts_with(interp::EXIT)) {
+                eprintln!("{}", if r.is_ok() { "the program ended" } else { "the program ended with an error:" });
+            }
+            r.map_err(|e| e.render(path, &src))?;
         }
         "hash" => {
             let types: HashMap<String, String> = checked.fn_types.iter().cloned().collect();

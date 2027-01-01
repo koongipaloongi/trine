@@ -336,6 +336,13 @@ static int rt_getcwd(char *out, size_t n) {
     return 1;
 #endif
 }
+static int rt_mkdir(const char *p) {
+#if defined(RT_WIN32)
+    return CreateDirectoryA(p, NULL) != 0;
+#else
+    return mkdir(p, 0700) == 0;
+#endif
+}
 static int rt_is_dir(const char *p) {
 #if defined(RT_WIN32)
     DWORD a = GetFileAttributesA(p);
@@ -411,6 +418,14 @@ static ssize_t rt_fd_write(int fd, const void *b, size_t n) {
     return _write(fd, b, (unsigned)(n > 1u << 30 ? 1u << 30 : n));
 #else
     return write(fd, b, n);
+#endif
+}
+/* the size of an open file; -1 if it isn't an ordinary file */
+static int64_t rt_fd_size(int fd) {
+#if defined(RT_WIN32)
+    struct _stat64 st; return _fstat64(fd, &st) == 0 && (st.st_mode & _S_IFMT) == _S_IFREG ? (int64_t)st.st_size : -1;
+#else
+    struct stat st; return fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? (int64_t)st.st_size : -1;
 #endif
 }
 static void rt_fd_close(int fd) {

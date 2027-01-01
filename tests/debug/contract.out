@@ -1,0 +1,20 @@
+-- exit 1
+the program is paused at its first line (`help` lists the commands)
+contract.tr:6 in main
+>    6 |   let n = 7
+(debug) c
+the program failed: the caller of `half` broke its contract: requires n % 2 == 0: n is even
+contract.tr:2 in half
+>    2 |   requires n % 2 == 0, "n is even"
+(debug) where
+> half at contract.tr:2
+  main at contract.tr:7
+(debug) vars
+n = 7
+(debug) n
+the program ended with an error:
+contract.tr:2:12: runtime error: the caller of `half` broke its contract: requires n % 2 == 0: n is even
+   2 |   requires n % 2 == 0, "n is even"
+                  ^
+  in `half`
+  called from `main` at contract.tr:7:13

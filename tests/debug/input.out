@@ -1,0 +1,13 @@
+hello Ada
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+input.tr:2 in main
+>    2 |   match read_line(sys):
+(debug) n
+input.tr:3 in main
+>    3 |     Some(name) => print("hello " + name)
+(debug) vars
+name = "Ada"
+sys = <sys>
+(debug) c
+the program ended

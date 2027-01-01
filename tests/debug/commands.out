@@ -1,0 +1,85 @@
+tax: 14
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+commands.tr:8 in main
+>    8 |   let orders = [Order(id: 1, total: 50), Order(id: 2, total: 90)]
+(debug) help
+break LINE [if COND]   pause there (FILE:LINE for an imported file); `break` alone lists them
+delete N               remove breakpoint N
+next                   run to the next line of this function
+step                   the same, but go into the functions it calls
+out                    run until this function returns
+continue               run to the next breakpoint, or the end
+vars                   this function's variables
+print EXPR             a variable, field, index, sum or comparison, like `order.total > 10`
+where                  the calls in progress
+list                   the lines around this one
+quit                   stop the program
+The first letter is enough, and an empty line repeats the last next, step, out or continue.
+(debug) nxt
+unknown command `nxt` (help lists them)
+(debug) vars
+no variables yet
+(debug) b
+no breakpoints
+(debug) b 10 if o.id == 2
+breakpoint 1 at commands.tr:11 if o.id == 2 (line 10 doesn't run anything)
+(debug) break 99
+nothing runs at or after line 99 of commands.tr
+(debug) break x
+say which line, like `break 12`, `break util.tr:12` or `break 12 if n > 3`
+(debug) break 4 if
+say which line, like `break 12`, `break util.tr:12` or `break 12 if n > 3`
+(debug) break 12 if sum >
+expected an expression, found end of line
+(debug) b
+breakpoint 1 at commands.tr:11 if o.id == 2
+(debug) list
+     3 | fn tax(o: Order) -> Int:
+     4 |   let t = o.total / 10
+     5 |   t
+     6 |
+     7 | fn main():
+>    8 |   let orders = [Order(id: 1, total: 50), Order(id: 2, total: 90)]
+     9 |   var sum = 0
+    10 |   # each order's tax
+    11 |   for o in orders:
+    12 |     sum += tax(o)
+    13 |   print(f"tax: {sum}")
+(debug) continue
+breakpoint: can't work out `o.id == 2`: no variable `o` here
+commands.tr:11 in main
+>   11 |   for o in orders:
+(debug) print o
+no variable `o` here
+(debug) p o.total // 7
+no variable `o` here
+(debug) p orders[1].total > 80
+true
+(debug) p tax(o)
+the debugger doesn't call functions
+(debug) p
+print what? A variable, like `print total`
+(debug) where
+> main at commands.tr:11
+(debug) step
+commands.tr:12 in main
+>   12 |     sum += tax(o)
+(debug) 
+commands.tr:4 in tax
+>    4 |   let t = o.total / 10
+(debug) where
+> tax at commands.tr:4
+  main at commands.tr:12
+(debug) out
+commands.tr:12 in main
+>   12 |     sum += tax(o)
+(debug) delete 7
+no breakpoint `7` (`break` lists them)
+(debug) d 1
+removed breakpoint 1 at commands.tr:11 if o.id == 2
+(debug) next
+commands.tr:13 in main
+>   13 |   print(f"tax: {sum}")
+(debug) c
+the program ended

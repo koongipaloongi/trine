@@ -1,0 +1,9 @@
+fn work(n: Int) -> Int:
+  let double = n * 2
+  double + 1
+
+fn main():
+  let t = spawn(fn() => work(5))
+  let done = await(t)
+  let add = fn(x) => x + done
+  print(add(1))

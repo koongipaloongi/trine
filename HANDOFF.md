@@ -1,4 +1,4 @@
-# Handoff (2026-12-31: Trine 1.3.0)
+# Handoff (2026-12-31: Trine 1.4.0)
 
 Where things stand, for anyone picking the work up. The plan and its log are in ROADMAP.md;
 what 1.0 promises is in docs/COMPATIBILITY.md; release notes in CHANGELOG.md; how to
@@ -6,7 +6,8 @@ contribute in CONTRIBUTING.md.
 
 ## State
 
-- **Version 1.3.0 (fixes for what trips people and AI models up)** is what `main` holds; the
+- **Version 1.4.0 (a debugger, web apps and databases)** is what `main` holds once `release-1.4.0` is
+  merged. 1.3.0 was published on 2026-12-31. The
   [releases page](https://github.com/koongipaloongi/trine/releases) says whether it is published
   yet. 1.2.1 (security fixes) was published on 2026-12-25. Licensed MIT OR Apache-2.0.
 - Every milestone of the Road to 1.0 is done except two pieces:
@@ -18,8 +19,8 @@ contribute in CONTRIBUTING.md.
     boundary was attacked (`sandbox_escapes_are_refused`), but nobody outside the project has
     reviewed it. A second look by its authors before 1.2.1 found that a C library a program
     names was loaded without `--allow-c` (docs/SECURITY.md, "A second look").
-- Tests: 106 integration (105 on Linux and macOS) (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
-  escapes, tutorial) + 4 unit; conformance 136 programs on 6 tiers (7 with WASI); fuzzing
+- Tests: 123 integration (121 on Linux and macOS) (golden, engines, LSP, packaging, FFI, Python, compat corpus, sandbox
+  escapes, tutorial) + 28 unit; conformance 136 programs on 6 tiers (7 with WASI); fuzzing
   clean; the benchmark instruction gate clean (baseline re-recorded at M8).
 - Published figures (README, docs/BENCHMARKS.md) come from `python3 tools/benchmarks.py`, last
   run 2026-11-30 on a 2-core Xeon: native Trine ≈ 1.04× C, 0.97× Rust, CPython 22× slower.
@@ -128,7 +129,11 @@ JavaScript or TypeScript (bench/codemode/PILOT.md). Don't start C2–C8.
 **Contracts, step K1, are in 1.2** (docs/CONTRACTS.md, ROADMAP.md K1–K3): optional
 `requires`/`ensures`, checked at run time. K2 (proofs) starts only if they get used. The Claude
 plugin's directory publishes from `main`, and plugin 1.0.8 teaches contracts, which 1.2.0 and later have, and
-plugin 1.0.9 teaches what 1.3.0 added: publish 1.3.0 right after merging it.
+plugin 1.0.12 teaches what 1.4.0 added: publish 1.4.0 right after merging it.
+
+**Web apps** (docs/WEB.md): no login, HTTPS, uploads or WebSocket, on purpose. The server is written twice,
+`src/serve.rs` and `runtime/rt_serve.h`: change both, and `every_engine_serves_the_same_bytes` compares them.
+The VS Code add-on has only been tested with stand-ins for the editor (`tools/vscode_check.js`, `dap_*`).
 
 Not started or partial, none promised for 1.0: 22b/c compile-time reflection and code
 generation, 25b/c an LLVM backend, 26b JIT tiering, 27b narrower integers in lists, 38 the

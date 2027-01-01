@@ -18,8 +18,10 @@ use std::path::{Path, PathBuf};
 pub const RUNTIME: &str = include_str!("../runtime/trine_rt.h");
 /// The operating-system layer the runtime includes (M0 P1).
 pub const PLATFORM: &str = include_str!("../runtime/rt_platform.h");
+pub const SQLITE: &str = include_str!("../runtime/rt_sqlite.h");
+pub const SERVE: &str = include_str!("../runtime/rt_serve.h");
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "#head", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "#map", "#in", "#elements", "#mget", "#mset", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "#slice", "#slice_from", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "#pad", "#fail", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from", "attempt_from", "db_open", "db_run", "web_listen", "web_next", "web_reply", "web_file"];
 
 fn c_string(bytes: &[u8]) -> String {
     // octal escapes for every byte: safe against hex-digit runs and trigraphs
@@ -538,6 +540,7 @@ impl<'a> Gen<'a> {
                     ("par_map", 2) => (format!("rt_par_map(dp, {}, {}, {})", a[0], a[1], at), Repr::Any),
                     ("sort_by", 2) => (format!("rt_sort_by(dp, {}, {}, {})", a[0], a[1], at), Repr::Any),
                     ("spawn", 1) => (format!("rt_spawn(dp, {}, {})", a[0], at), Repr::Any),
+                    ("attempt_from", 1) => (format!("rt_attempt(dp, {}, {})", a[0], at), Repr::Any),
                     ("wait", 1) => (format!("rt_wait({}, {})", a[0], at), Repr::Any),
                     _ => {
                         let id = BUILTINS.iter().position(|b| b == name).unwrap();
@@ -935,6 +938,16 @@ pub fn generate_scheduled(prog: &Program, ir: &IrProgram, path: &str, sched: Opt
     if COUNT_STEPS.load(std::sync::atomic::Ordering::Relaxed) {
         c.push_str("#define TRINE_COUNT_STEPS 1\n");
     }
+    // a program that survives failures (runtime: "a failure that doesn't end the program")
+    if crate::types::mentions(prog, "attempt_from") {
+        c.push_str("#define TRINE_SERVE 1\n");
+    }
+    if crate::types::mentions(prog, "web_next") {
+        c.push_str("#define TRINE_WEB 1\n");
+    }
+    if crate::types::mentions(prog, "db_open") {
+        c.push_str("#define TRINE_DB 1\n");
+    }
     // no tasks: no object is ever shared between threads (see RC_OF in the runtime)
     if !["spawn", "par_map"].iter().any(|n| crate::types::mentions(prog, n)) {
         c.push_str("#define TRINE_ONE_THREAD 1\n");
@@ -1302,6 +1315,8 @@ pub fn build_checked(prog: &Program, checked: &crate::types::Checked, source_pat
     std::fs::write(&c_path, &c).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("trine_rt.h"), RUNTIME).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("rt_platform.h"), PLATFORM).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("rt_sqlite.h"), SQLITE).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("rt_serve.h"), SERVE).map_err(|e| e.to_string())?;
     if let Some(p) = emit_c {
         std::fs::write(p, &c).map_err(|e| e.to_string())?;
     }
@@ -1404,7 +1419,7 @@ fn build_cache_key(cmd: &std::process::Command, c: &str, dir: &Path) -> Option<S
         }
     };
     let mut data = Vec::new();
-    for part in [b"trine-build-1".as_slice(), prog.as_bytes(), ident.as_bytes(), c.as_bytes(), RUNTIME.as_bytes(), PLATFORM.as_bytes()] {
+    for part in [b"trine-build-1".as_slice(), prog.as_bytes(), ident.as_bytes(), c.as_bytes(), RUNTIME.as_bytes(), PLATFORM.as_bytes(), SQLITE.as_bytes(), SERVE.as_bytes()] {
         data.extend_from_slice(part.len().to_string().as_bytes());
         data.push(0);
         data.extend_from_slice(part);

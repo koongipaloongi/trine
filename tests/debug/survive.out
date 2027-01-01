@@ -1,0 +1,43 @@
+survived 1
+survived 2
+end 7
+-- exit 0
+the program is paused at its first line (`help` lists the commands)
+survive.tr:12 in main
+>   12 |   let kept = 7
+(debug) break 15
+breakpoint 1 at survive.tr:15
+(debug) continue
+the program failed: division by zero
+survive.tr:4 in bad
+>    4 |   n / zero
+(debug) where
+> bad at survive.tr:4
+  <lambda> at survive.tr:7
+  go at survive.tr:7
+  main at survive.tr:13
+(debug) vars
+zero = 0
+n = 1
+(debug) continue
+the program failed: division by zero
+survive.tr:4 in bad
+>    4 |   n / zero
+(debug) where
+> bad at survive.tr:4
+  <lambda> at survive.tr:7
+  go at survive.tr:7
+  main at survive.tr:14
+(debug) vars
+zero = 0
+n = 2
+(debug) continue
+breakpoint
+survive.tr:15 in main
+>   15 |   print("end", kept)
+(debug) where
+> main at survive.tr:15
+(debug) vars
+kept = 7
+(debug) continue
+the program ended

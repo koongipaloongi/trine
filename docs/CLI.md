@@ -23,7 +23,7 @@ Exit status: 0 on success; 1 on an error in the program (or a failed test); a pr
   natively in the background for next time); `--interp`, `--vm`, `--native [--debug]`.
 - `--stats`: the cost lens (calls, allocations, copies, in-place updates).
 - permissions (CAPABILITIES.md): `--allow-read=DIR`, `--allow-write=DIR`, `--allow-env[=NAMES]`,
-  `--allow-run`, `--allow-net[=HOSTS]`, `--allow-python`, `--allow-c`.
+  `--allow-run`, `--allow-net[=HOSTS]`, `--allow-listen=PORT`, `--allow-python`, `--allow-c`.
 - limits: `--max-steps=N`, `--max-time=SECONDS`, `--max-mem=SIZE`, `--max-output=SIZE`,
   `--max-depth=N` (how deep calls nest; 20,000 unless given);
   `--untrusted` turns on 30 s, 16M of output and 1G of memory unless given, and refuses
@@ -55,6 +55,16 @@ it once with the arguments after `--`), `--target T` (cross-compile with zig cc)
 
 `trine test [files or dirs]`: run the `test "name":` blocks (TESTING.md). Stable.
 `--filter TEXT`, `--interp`, `--native`.
+
+### `trine debug`
+
+`trine debug <file.tr> [flags] [-- args...]`: run `main` in the interpreter, one step at a time
+(DEBUGGING.md). It starts paused, reads commands from standard input and writes to standard
+error; `help` lists the commands. Stable, except for the wording of what it writes.
+
+- `--input=FILE`: the program's own standard input (empty unless given).
+- permissions and limits: as for `trine run`. Time spent paused doesn't count towards
+  `--max-time`.
 
 ### `trine repl`
 
@@ -93,6 +103,11 @@ checks bounds (EDITOR.md). The command is stable; the text of its output is inte
 
 `trine lsp`: the language server, on standard input and output (EDITOR.md). Stable.
 
+### `trine dap`
+
+`trine dap`: the same debugger for editors, over the Debug Adapter Protocol on standard input and
+output. DEBUGGING.md has the settings `launch` takes. Stable.
+
 ## Meaning and history
 
 ### `trine hash`
@@ -124,13 +139,19 @@ writing. Stable.
 
 ### `trine update`
 
-`trine update [names...]`: re-resolve git dependencies and rewrite `trine.lock`
-(PACKAGES.md). Stable.
+`trine update [names...]`: re-resolve git dependencies and rewrite `trine.lock`, with a warning when
+a new version can reach more than the old one (PACKAGES.md). Stable.
 
 ### `trine version`
 
 `trine version` (or `--version`): the compiler's version, the language version and the editions
 it compiles. Stable.
+
+### `trine help`
+
+`trine help`: the summary. `trine help build` says more about a command, as `trine build --help`
+does, and `trine help unused-result` says what an error code means (codes are in `--json` output and in
+editors). Stable, except for the wording.
 
 ## Internal
 

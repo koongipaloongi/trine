@@ -1,0 +1,13 @@
+type Order = Order(id: Int, total: Int)
+
+fn tax(o: Order) -> Int:
+  let t = o.total / 10
+  t
+
+fn main():
+  let orders = [Order(id: 1, total: 50), Order(id: 2, total: 90)]
+  var sum = 0
+  # each order's tax
+  for o in orders:
+    sum += tax(o)
+  print(f"tax: {sum}")

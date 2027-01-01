@@ -126,7 +126,8 @@ impl Checker {
             "Sys" => a.sys = true,
             "Dir" => a.dir = true,
             "Py" => a.py = true,
-            "Lines" => a.dir = true,
+            "Lines" | "DbHandle" => a.dir = true,
+            "ListenHandle" => a.net = true,
             "Conn" | "Net" => a.net = true,
             "Fn" => a.callbacks = true,
             _ => {}
@@ -226,7 +227,7 @@ pub fn addr<T>(x: &T) -> usize {
     x as *const T as usize
 }
 
-const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap"];
+const BUILTINS: &[&str] = &["print", "len", "push", "range", "str", "sqrt", "float", "int", "abs", "chars", "join", "split", "min", "max", "grid", "sum", "get", "keys", "values", "remove", "add", "set", "union", "intersection", "difference", "args", "env", "read_line", "read_all", "dir", "read_file", "write_file", "list_dir", "subdir", "readonly", "parse_int", "parse_float", "starts_with", "ends_with", "trim", "format_float", "todo", "ord", "chr", "now", "seed", "random", "random_below", "par_map", "python", "py_call", "spawn", "wait", "find", "replace", "lower", "upper", "sort", "sort_by", "reverse", "floor", "ceil", "round", "pow", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "hypot", "append_file", "open_lines", "next_line", "run", "run_input", "tcp_connect", "tcp_send", "tcp_read_line", "tcp_read_all", "tcp_close", "http", "eprint", "exit", "net", "py_start", "pop", "truncate", "checked_add", "checked_sub", "checked_mul", "checked_div", "checked_rem", "checked_neg", "swap", "fake_sys_from", "fake_dir_from", "attempt_from", "db_open", "db_run", "web_listen", "web_next", "web_reply", "web_file"];
 
 pub fn is_builtin(n: &str) -> bool {
     // `#head` (the run-time type of a value) is used only by generated trait dispatchers;
@@ -660,6 +661,8 @@ impl Checker {
             "read_line" => func(vec![con("Sys")], Type::Con("Option".into(), Rc::new(vec![con("Str")]))),
             "read_all" => func(vec![con("Sys")], con("Str")),
             "dir" => func(vec![con("Sys"), con("Str")], res_t(con("Dir"))),
+            "fake_sys_from" => func(vec![map_t(con("Str"), con("Str")), map_t(con("Str"), con("Str")), list(con("Str")), con("Str"), con("Float")], con("Sys")),
+            "fake_dir_from" => func(vec![map_t(con("Str"), con("Str"))], con("Dir")),
             "read_file" => func(vec![con("Dir"), con("Str")], res_t(con("Str"))),
             "write_file" => func(vec![con("Dir"), con("Str"), con("Str")], res_t(con("Unit"))),
             "list_dir" => func(vec![con("Dir")], res_t(list(con("Str")))),
@@ -674,6 +677,18 @@ impl Checker {
             "run_input" => func(vec![con("Sys"), list(con("Str")), con("Str")], res_t(Type::Con("#T3".into(), Rc::new(vec![con("Int"), con("Str"), con("Str")])))),
             // M4: `net(sys)` is the network part of `sys` alone; http and tcp_connect take either
             "net" => func(vec![con("Sys")], con("Net")),
+            "web_listen" => func(vec![con("Sys"), con("Int")], res_t(Type::Con("#T3".into(), Rc::new(vec![con("ListenHandle"), con("Bool"), con("Int")])))),
+            "web_next" => func(vec![con("ListenHandle"), con("Int")], Type::Con("Option".into(), Rc::new(vec![Type::Con("#T3".into(), Rc::new(vec![con("Int"), con("Str"), con("Str")]))]))),
+            "web_reply" => func(vec![con("ListenHandle"), con("Int"), con("Str"), con("Str")], con("Unit")),
+            "web_file" => func(vec![con("ListenHandle"), con("Int"), con("Str"), con("Dir"), con("Str")], res_t(con("Unit"))),
+            "db_open" => func(vec![con("Dir"), con("Str")], res_t(con("DbHandle"))),
+            "db_run" => {
+                let t3 = |a, b, c| Type::Con("#T3".into(), Rc::new(vec![a, b, c]));
+                func(
+                    vec![con("DbHandle"), con("Str"), list(con("Int")), list(con("Int")), list(con("Float")), list(con("Str"))],
+                    res_t(Type::Con("#T2".into(), Rc::new(vec![t3(con("Int"), list(con("Str")), list(con("Int"))), t3(list(con("Int")), list(con("Float")), list(con("Str")))]))),
+                )
+            }
             "py_start" => func(vec![con("Sys")], res_t(con("Py"))),
             "tcp_connect" => {
                 self.deferred.push((a.clone(), "Network".into(), sp));
@@ -693,6 +708,7 @@ impl Checker {
             "eprint" => func(vec![a.clone()], con("Unit")),
             "exit" => func(vec![con("Int")], a),
             // scoped tasks (28b)
+            "attempt_from" => func(vec![func(vec![], a.clone())], res_t(a)),
             "spawn" => func(vec![func(vec![], a.clone())], Type::Con("Task".into(), Rc::new(vec![a]))),
             "wait" => func(vec![Type::Con("Task".into(), Rc::new(vec![a.clone()]))], a),
             "py_call" => func(vec![con("Py"), con("Str"), con("Str")], res_t(con("Str"))),
@@ -807,6 +823,7 @@ impl Checker {
             TypeExpr::Named(n, args) => {
                 let arity = match n.as_str() {
                     "Int" | "Float" | "Bool" | "Str" | "Unit" | "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net" => 0,
+                    "DbHandle" | "ListenHandle" if !self.adts.contains_key(n) => 0,
                     "List" | "Set" | "Gen" | "Task" => 1,
                     "Map" => 2,
                     _ if args.is_empty() && tvars.contains_key(n) => return Ok(tvars[n].clone()), // `Self`, impl params
@@ -1956,7 +1973,7 @@ impl Checker {
             "Fn" => return Some("a function"),
             "Task" => return Some("a task"),
             "Gen" => return Some("a generator"),
-            "Sys" | "Dir" | "Net" | "Py" | "Conn" | "Lines" => return Some("access to the outside world"),
+            "Sys" | "Dir" | "Net" | "Py" | "Conn" | "Lines" | "DbHandle" | "ListenHandle" => return Some("access to the outside world"),
             _ => {}
         }
         if let Some(w) = args.iter().find_map(|x| self.unknown_effect(x, seen)) {
@@ -1976,6 +1993,8 @@ impl Checker {
             "Sys" => return Reach::Forbidden("the system capability"),
             "Dir" => return Reach::Forbidden("a directory (files could race)"),
             "Py" => return Reach::Forbidden("a Python process"),
+            "DbHandle" => return Reach::Forbidden("a database (changes could race)"),
+            "ListenHandle" => return Reach::Forbidden("a server"),
             "Fn" => return Reach::Forbidden("a function value"),
             "Task" => return Reach::Forbidden("a task"),
             "Conn" | "Lines" => Reach::Moved,
@@ -2226,7 +2245,7 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>, holes: boo
         };
         let expected = info.methods.clone();
         let TypeExpr::Named(head, targs) = &imp.ty else { unreachable!() };
-        if matches!(head.as_str(), "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net") {
+        if matches!(head.as_str(), "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net" | "DbHandle" | "ListenHandle") {
             return Err(terr(imp.span, format!("`{}` is a capability and can't implement traits: what it can do is fixed by the language", head)));
         }
         let mut pnames = Vec::new();
@@ -2505,7 +2524,7 @@ fn check_with(prog: &Program, reuse: Option<HashMap<String, Scheme>>, holes: boo
             if n == "List" {
                 info.list_exprs.insert(*a);
             }
-            if matches!(n.as_str(), "Str" | "List" | "Map" | "Set" | "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net") || c.adts.contains_key(&n) {
+            if matches!(n.as_str(), "Str" | "List" | "Map" | "Set" | "Sys" | "Dir" | "Py" | "Lines" | "Conn" | "Net" | "DbHandle" | "ListenHandle") || c.adts.contains_key(&n) {
                 info.heap_exprs.insert(*a);
             }
         }

@@ -1,0 +1,73 @@
+{
+  "name": "trine",
+  "displayName": "Trine",
+  "description": "Colours and step-through debugging for the Trine language",
+  "version": "1.4.0",
+  "publisher": "koongipaloongi",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://trine-lang.org",
+  "repository": { "type": "git", "url": "https://github.com/koongipaloongi/trine" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Debuggers"],
+  "main": "./extension.js",
+  "activationEvents": ["onDebugResolve:trine", "onDebugDynamicConfigurations:trine"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false, "description": "Debugging runs the folder's programs." },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      { "id": "trine", "aliases": ["Trine"], "extensions": [".tr"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "trine", "scopeName": "source.trine", "path": "./trine.tmLanguage.json" }
+    ],
+    "breakpoints": [{ "language": "trine" }],
+    "configuration": {
+      "title": "Trine",
+      "properties": {
+        "trine.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "The trine program to use. Empty: the one on the PATH."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "trine",
+        "label": "Trine",
+        "languages": ["trine"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "The .tr file to run", "default": "${file}" },
+              "args": { "type": "array", "items": { "type": "string" }, "description": "The program's own arguments", "default": [] },
+              "grants": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "What the program may use, as for `trine run`: --allow-read=DIR, --allow-net=HOST, --max-time=10... Empty: nothing.",
+                "default": []
+              },
+              "input": { "type": "string", "description": "A file to use as the program's standard input" },
+              "stopOnEntry": { "type": "boolean", "description": "Pause on the first line", "default": false },
+              "cwd": { "type": "string", "description": "The folder to run in", "default": "${workspaceFolder}" }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "trine", "request": "launch", "name": "Debug this Trine file", "program": "${file}", "grants": [] }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Trine: debug a file",
+            "description": "Run a Trine program step by step",
+            "body": { "type": "trine", "request": "launch", "name": "Debug this Trine file", "program": "^\"\\${file}\"", "grants": [] }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -86,9 +86,19 @@ for line in stdin_lines(sys):
 `enumerate(xs)` is `[(0, x0), (1, x1), ...]`; `zip(xs, ys)` pairs elements up to the shorter
 list.
 
+## A pretend world for tests (`fake.tr`)
+
+`fake_dir(files)`, `fake_world()` and `fake_sys(world)` give a `test` block a `Dir` or a `Sys` of its
+own, with nothing real behind it: TESTING.md.
+
+## Web apps and databases (`web.tr`, `db.tr`)
+
+`listen`, `serve`, `Request`, `Response`, `html_page`, `tag`, `text`, `form` and the rest: WEB.md.
+`open_db`, `query`, `execute`, `transaction`, `row_str` and the rest: DATABASE.md.
+
 ## Examples
 
-`examples/json_library.tr`, `examples/time_library.tr`, and three small tools in
+`examples/json_library.tr`, `examples/time_library.tr`, and small tools in
 `examples/tools/`: a to-do list kept as JSON (`todo.tr`), an access-log analyzer
-(`log_analyzer.tr`) and an HTTP fetcher (`fetch.tr`). `tests/golden.rs` runs the tools with
+(`log_analyzer.tr`) and an HTTP fetcher (`fetch.tr`), and a web app, `approvals.tr`. `tests/golden.rs` runs the tools with
 grants, input and a local server on every engine.

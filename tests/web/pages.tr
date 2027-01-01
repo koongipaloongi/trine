@@ -1,0 +1,65 @@
+# the web library without a network (tests/golden.rs `pages_are_safe_and_testable`)
+
+fn page(req: Request) -> Result[Response, Str]:
+  match (req.method, req.path):
+    ("GET", "/hello") => Ok(text_response("hello " + (get(req.query, "name") ?? "you")))
+    ("POST", "/add") => Ok(redirect("/list?added=" + url_encode(form(req, "title") ?? "nothing")))
+    _ => Ok(not_found())
+
+fn go(req: Request) -> Response:
+  match page(req):
+    Ok(r) => r
+    Err(e) => text_response("failed: " + e)
+
+fn html(h: Html) -> Str: h.source
+
+test "a handler is called with a made-up request":
+  assert_eq(go(fake_request("GET", "/hello?name=Ada%20L")).body, "hello Ada L")
+  assert_eq(go(fake_request("GET", "/nope")).status, 404)
+  let r = go(fake_form("/add", {"title": "a & b=c+d é"}))
+  assert_eq(r.status, 303)
+  assert_eq(r.headers[0][1], "/list?added=a%20%26%20b%3Dc%2Bd%20%C3%A9")
+
+test "text is never HTML":
+  assert_eq(html(text("<b onclick='x'>\"&")), "&lt;b onclick=&#39;x&#39;&gt;&quot;&amp;")
+  assert_eq(html(tag("a", {"title": "\"><script>"}, [text("<")])), "<a title=\"&quot;&gt;&lt;script&gt;\">&lt;</a>")
+  assert_eq(html(tag("br", {}, [])), "<br>")
+  assert_eq(html_page("<x>", []).body[0:15], "<!doctype html>")
+  assert("<title>&lt;x&gt;</title>" in html_page("<x>", []).body)
+
+test "links can't run scripts":
+  for bad in ["javascript:alert(1)", " JaVaScRiPt:alert(1)", "java\tscript:x", "java\nscript:x", chr(1) + "javascript:x", "data:text/html,x", "vbscript:x", "blob:x"]:
+    assert_eq(html(tag("a", {"href": bad}, [])), "<a href=\"#\"></a>")
+    assert_eq(html(tag("form", {"ACTION": bad}, [])), "<form ACTION=\"#\"></form>")
+  for good in ["/a:b", "https://trine-lang.org/x", "mailto:a@b.c", "?a:b", "#a:b", "page", ""]:
+    assert_eq(html(tag("a", {"href": good}, [])), f"<a href=\"{good}\"></a>")
+
+test "a very long link is no trouble":
+  let long = join(["é" for _ in range(100000)], "")
+  assert_eq(len(html(tag("a", {"href": long}, []))), 100015)
+
+test "control characters aren't part of an address":
+  for bad in ["/%00", "/%0a", "/%1b[31m", "/%7f", "/%c2%9b31m"]:
+    assert_eq(fake_request("GET", bad).path, bad)
+
+test "forms":
+  let r = fake_form("/x", {}).with(body: "a=1&a=2&b=&c&d=x+y%2B&=z&&e=1=2")
+  assert_eq(form(r, "a"), Some("1"))
+  assert_eq(form_all(r, "a"), ["1", "2"])
+  assert_eq((form(r, "b"), form(r, "c"), form(r, "zz")), (Some(""), Some(""), None))
+  assert_eq((form(r, "d"), form(r, "e")), (Some("x y+"), Some("1=2")))
+  assert_eq(form(fake_request("GET", "/").with(body: "a=1"), "a"), None)
+
+test "percent codes":
+  for s in ["", "plain", "a b/c?d=e&f", "é ü 漢字 🎉", "%"]:
+    assert_eq(url_decode(url_encode(s)), Some(s))
+  for bad in ["%", "%4", "%zz", "%ff", "%c0%af", "%e0%80%80", "%ed%a0%80", "%f4%90%80%80", "%e2%82", "a%80", "%+1"]:
+    assert_eq(url_decode(bad), None)
+
+test "cookies":
+  let r = set_cookie(text_response(""), "a b", "x; y")
+  assert_eq(r.headers[1], ("Set-Cookie", "a%20b=x%3B%20y; Path=/; HttpOnly; SameSite=Lax"))
+  let q = fake_request("GET", "/").with(headers: {"cookie": "z=1; a%20b=x%3B%20y; =; q"})
+  assert_eq((cookie(q, "a b"), cookie(q, "z"), cookie(q, "q")), (Some("x; y"), Some("1"), None))
+
+fn main(): print("run with `trine test`")

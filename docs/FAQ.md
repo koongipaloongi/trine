@@ -1,7 +1,7 @@
 # Questions a skeptic would ask
 
 Straight answers to the questions people ask before taking Trine seriously, including the
-unflattering ones. Written in December 2026, for Trine 1.3; the speed figures below are
+unflattering ones. Written in December 2026, for Trine 1.4; the speed figures below are
 regenerated from the measurements (BENCHMARKS.md, measured <!-- n:bench_date -->2026-11-30<!-- /n -->)
 every time they are re-run. How mature the project is, claim by claim, is on MATURITY.md.
 
@@ -111,8 +111,8 @@ anyone can build, and that a Trine program compiles to plain C.
 - **Users.** No community, no Stack Overflow answers, no track record.
 - **An outside audit** (above).
 - **Tooling depth.** There is a formatter, a test runner, editor support (EDITOR.md) and a
-  playground, and runtime errors come with a stack trace, but there is no step-through
-  debugger.
+  playground, runtime errors come with a stack trace, and a step-through debugger works in the
+  terminal and in editors (DEBUGGING.md). There is no profiler, and no plugin for JetBrains editors.
 
 The roadmap (ROADMAP.md) says what comes next, and MATURITY.md says what would have to happen
 before relying on Trine.

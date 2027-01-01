@@ -1,0 +1,8 @@
+fn share(total: Int, people: Int) -> Int:
+  requires total >= 0
+  total / people
+
+fn main():
+  let xs = [3, 0]
+  for x in xs:
+    print(share(12, x))

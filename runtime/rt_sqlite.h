@@ -30,7 +30,7 @@ static int sq_load(void) {
     if (state) return state > 0;
     state = -1;
 #if defined(RT_WIN32)
-    HMODULE h = LoadLibraryExA("winsqlite3.dll", NULL, 0x800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
+    HMODULE h = LoadLibraryExW(L"winsqlite3.dll", NULL, 0x800 /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
 #define SQ_SYM(n) GetProcAddress(h, n)
 #elif defined(__APPLE__)
     void *h = dlopen("/usr/lib/libsqlite3.dylib", RTLD_LAZY);

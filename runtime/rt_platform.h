@@ -976,7 +976,7 @@ static int64_t rt_mem_budget = -1; /* bytes the allocator may still hand out; -1
 static void rt_platform_mem_limit(int64_t limit) {
     if (limit < 0) return;
 #if defined(RT_WIN32)
-    HANDLE job = CreateJobObjectA(NULL, NULL);
+    HANDLE job = CreateJobObjectW(NULL, NULL);
     if (job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
         memset(&li, 0, sizeof li);

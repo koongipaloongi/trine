@@ -2804,8 +2804,8 @@ fn tutorial_and_gallery_are_current() {
 ///   arguments given to curl (no ~/.curlrc, no URL globbing, https only).
 #[test]
 fn hostile_inputs_are_refused_the_same_everywhere() {
-    if cfg!(windows) || Command::new("python3").arg("--version").output().is_err() || Command::new("git").arg("--version").output().is_err() {
-        eprintln!("skipping: needs python3, git and a POSIX shell");
+    if !has_cc() || Command::new("python3").arg("--version").output().map_or(true, |o| !o.status.success()) || Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping: needs python3, git and a C compiler");
         return;
     }
     let tmp = std::env::temp_dir().join(format!("trine-hostile-{}", std::process::id()));
@@ -2836,7 +2836,7 @@ fn hostile_inputs_are_refused_the_same_everywhere() {
         assert!(!out.status.success(), "{} / {}: accepted", git, rev);
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
-    let d = dep.to_str().unwrap();
+    let d = &dep.to_str().unwrap().replace('\\', "/");
     assert!(check("--upload-pack=touch pwned", "HEAD", None).contains("would be read as an option"));
     assert!(check("ext::sh -c touch% pwned", "HEAD", None).contains("transport helpers aren't allowed"));
     assert!(check("gopher://example.com/x", "HEAD", None).contains("use https://"));
@@ -2854,13 +2854,12 @@ fn hostile_inputs_are_refused_the_same_everywhere() {
     // ---- HTTP ----
     let fake = tmp.join("bin");
     std::fs::create_dir_all(&fake).unwrap();
-    std::fs::write(fake.join("curl"), "#!/bin/sh\nbody=\"$*\"\nprintf 'HTTP/1.1 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n%s' \"${#body}\" \"$body\"\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(fake.join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap_or_default());
+    // a stand-in for curl that answers with its own arguments
+    let stand_in = tmp.join("curl.tr");
+    std::fs::write(&stand_in, "fn main(sys: Sys):\n  let a = join(args(sys), \" \")\n  print(\"HTTP/1.1 200 OK\\r\\nContent-Length: \" + str(len(a)) + \"\\r\\n\\r\\n\" + a)\n").unwrap();
+    let (ok, _, e) = trine(&["build", stand_in.to_str().unwrap(), "-o", fake.join(format!("curl{}", std::env::consts::EXE_SUFFIX)).to_str().unwrap()]);
+    assert!(ok, "{}", e);
+    let path = std::env::join_paths(std::iter::once(fake.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
     let portf = tmp.join("port");
     let mut server = Command::new("python3").arg(root().join("tests/hostile/net/server.py")).arg(&portf).spawn().unwrap();
     for _ in 0..300 {
@@ -2872,7 +2871,7 @@ fn hostile_inputs_are_refused_the_same_everywhere() {
     let port = std::fs::read_to_string(&portf).expect("the test server didn't start");
     let client = root().join("tests/hostile/net/client.tr");
     let want = std::fs::read_to_string(root().join("tests/hostile/net/client.out")).unwrap();
-    let exe = tmp.join("client");
+    let exe = tmp.join(format!("client{}", std::env::consts::EXE_SUFFIX));
     let (ok, _, e) = trine(&["build", client.to_str().unwrap(), "-o", exe.to_str().unwrap(), "--debug"]);
     assert!(ok, "{}", e);
     for engine in ["--interp", "--vm", "native"] {
@@ -2887,7 +2886,10 @@ fn hostile_inputs_are_refused_the_same_everywhere() {
         };
         let o = c.env("PATH", &path).env("TRINE_NO_CACHE", "1").output().unwrap();
         assert!(o.status.success(), "{}: {}", engine, String::from_utf8_lossy(&o.stderr));
-        assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{}", engine);
+        // (on Windows the interpreter and the VM find the system's own curl before the stand-in)
+        let real_curl = cfg!(windows) && engine != "native";
+        let lines = |s: &str| s.lines().filter(|l| !(real_curl && l.starts_with("curl"))).map(|l| l.to_string()).collect::<Vec<_>>();
+        assert_eq!(lines(&String::from_utf8_lossy(&o.stdout)), lines(&want), "{}", engine);
     }
     let _ = server.kill();
     let _ = server.wait();
@@ -5417,4 +5419,28 @@ fn text_that_is_not_english_reaches_the_system() {
         assert_eq!(out, &seen[0].1, "{}", engine);
     }
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Trine's text is UTF-8 and Windows' `...A` functions read the user's code page, so the native
+/// runtime calls only the `...W` ones (rt_widen, rt_narrow); and a name that isn't written out goes
+/// through rt_getenv_text, never getenv or fopen
+#[test]
+fn the_runtime_never_uses_the_code_page() {
+    let mut bad = vec![];
+    for f in std::fs::read_dir(root().join("runtime")).unwrap() {
+        let f = f.unwrap().path();
+        for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+            for (at, _) in line.match_indices('(') {
+                let name: String = line[..at].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+                let ansi = name.len() > 3 && name.ends_with('A') && name.as_bytes()[name.len() - 2].is_ascii_lowercase();
+                let by_name = ["getenv", "fopen"].contains(&name.as_str()) && !line[at + 1..].starts_with('"') && !line.contains("strdup");
+                if ansi || by_name {
+                    bad.push(format!("{}:{}: {}", f.file_name().unwrap().to_string_lossy(), n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    // (the POSIX half of rt_getenv_text)
+    bad.retain(|l| !l.ends_with("const char *v = getenv(name);"));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

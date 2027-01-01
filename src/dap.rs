@@ -15,6 +15,8 @@ use std::sync::mpsc::Receiver;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicUsize = AtomicUsize::new(0);
+/// The editor was told that the program ended
+static OVER: AtomicBool = AtomicBool::new(false);
 
 /// Values longer than this are cut (they can be expanded), and at most `PARTS` parts are listed
 const SHOWN: usize = 180;
@@ -46,11 +48,18 @@ fn output(category: &str, text: &str) {
     event("output", obj(vec![("category", s(category)), ("output", s(text))]));
 }
 
+/// Said once
+fn terminated() {
+    if !OVER.swap(true, Relaxed) {
+        event("terminated", obj(vec![]));
+    }
+}
+
 /// The process is about to end from another thread (a limit was reached): say why first
 pub fn last_words(message: &str) {
     if ON.load(Relaxed) {
         output("stderr", &format!("{}\n", message));
-        event("terminated", obj(vec![]));
+        terminated();
     }
 }
 
@@ -118,11 +127,13 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
                 // here, not in the program's thread: that one may be busy, or waiting for something
                 Read1::Message(m) if matches!(m.get("command").str(), Some("disconnect" | "terminate")) => {
                     reply(&m, Ok(obj(vec![])));
-                    event("terminated", obj(vec![]));
+                    terminated();
                     end(0)
                 }
                 Read1::Message(m) => {
-                    let _ = tx.send(m);
+                    if let Err(m) = tx.send(m) {
+                        reply(&m.0, Err("the program has ended".into()));
+                    }
                 }
                 Read1::Broken => output("stderr", "trine dap: a message that isn't a request was ignored\n"),
                 Read1::End => end(0),
@@ -133,7 +144,7 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
         let Ok(m) = rx.recv() else { return Ok(()) };
         match m.get("command").str().unwrap_or("") {
             "initialize" => {
-                let yes = ["supportsConfigurationDoneRequest", "supportsConditionalBreakpoints", "supportsEvaluateForHovers", "supportsTerminateRequest"];
+                let yes = ["supportsConfigurationDoneRequest", "supportsConditionalBreakpoints", "supportsEvaluateForHovers"];
                 reply(&m, Ok(obj(yes.iter().map(|k| (*k, J::Bool(true))).collect())));
             }
             "launch" => match command(&m) {
@@ -164,7 +175,10 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
         },
     };
     event("exited", obj(vec![("exitCode", num(code))]));
-    event("terminated", obj(vec![]));
+    terminated();
+    // the editor leaves first (`disconnect`, or it closes the pipe: both end this process, above).
+    // One that finds the process gone reports a crash.
+    std::thread::sleep(std::time::Duration::from_secs(5));
     end(0)
 }
 

@@ -134,7 +134,7 @@ plugin 1.0.12 teaches what 1.4.0 added: publish 1.4.0 right after merging it.
 
 **Web apps** (docs/WEB.md): no login, HTTPS, uploads or WebSocket, on purpose. The server is written twice,
 `src/serve.rs` and `runtime/rt_serve.h`: change both, and `every_engine_serves_the_same_bytes` compares them.
-The VS Code add-on has only been tested with stand-ins for the editor (`tools/vscode_check.js`, `dap_*`).
+The VS Code add-on was run in the real VS Code 1.151.1 on Windows on 2027-01-01, in a separate profile; the tests use stand-ins for the editor (`tools/vscode_check.js`, `dap_*`).
 
 Not started or partial, none promised for 1.0: 22b/c compile-time reflection and code
 generation, 25b/c an LLVM backend, 26b JIT tiering, 27b narrower integers in lists, 38 the

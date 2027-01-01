@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The VS Code add-on** shows one message when Trine is missing or older than 1.4, in place of two.
+- **`trine dap`** stays until the editor disconnects when a program ends, as the protocol expects, and no longer
+  offers `terminate`, which did the same as `disconnect`.
+- The winget files use format 1.28.0.
+
 ## 1.4.0 (2026-12-31)
 
 Two big additions: a step-through debugger, and small web apps with a database. Programs written for 1.3 run

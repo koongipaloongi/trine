@@ -44,18 +44,9 @@ async function complain(message) {
 }
 
 const configurations = {
-  // F5 with no launch.json: the open file, with no permissions
-  resolveDebugConfiguration(_folder, config) {
-    const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document;
-    if (!config.type && !config.request && file && file.languageId === "trine") {
-      return { type: "trine", request: "launch", name: "Debug this Trine file", program: "${file}", grants: [] };
-    }
-    return config;
-  },
-};
-
-const adapters = {
-  async createDebugAdapterDescriptor(session) {
+  // F5 with no launch.json: the open file, with no permissions. Without a Trine that can debug,
+  // it ends here, with one message (undefined: no session starts).
+  async resolveDebugConfiguration(_folder, config) {
     const trine = findTrine();
     if (!trine) {
       complain("Trine wasn't found. Install it, or set `trine.path` to the full path of the trine program.");
@@ -65,6 +56,18 @@ const adapters = {
       complain(`Debugging needs Trine 1.4 or later, and ${trine} is older.`);
       return undefined;
     }
+    const file = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document;
+    if (!config.type && !config.request && file && file.languageId === "trine") {
+      return { type: "trine", request: "launch", name: "Debug this Trine file", program: "${file}", grants: [] };
+    }
+    return config;
+  },
+};
+
+const adapters = {
+  createDebugAdapterDescriptor(session) {
+    const trine = findTrine();
+    if (!trine) return undefined;
     const folder = session.workspaceFolder && session.workspaceFolder.uri.fsPath;
     const cwd = session.configuration.cwd || folder || path.dirname(session.configuration.program || trine);
     return new vscode.DebugAdapterExecutable(trine, ["dap"], { cwd });

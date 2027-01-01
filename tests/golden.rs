@@ -4221,6 +4221,11 @@ fn dap_full_session() {
     assert!(d.until(r#""event":"exited""#).contains(r#""exitCode":0"#));
     assert!(d.log.iter().any(|m| m.contains(r#""category":"stdout","output":"tax: 14\n""#)));
     d.until(r#""event":"terminated""#);
+    // still there for the editor to take its leave: VS Code reports a crash otherwise
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(d.p.try_wait().unwrap().is_none(), "left before the editor did");
+    assert!(d.ask("threads", "{}").contains("the program has ended"));
+    assert!(d.ask("disconnect", "{}").contains(r#""success":true"#));
     assert!(d.gone());
 }
 
@@ -4278,6 +4283,7 @@ fn dap_refuses_bad_requests() {
     let r = d.ask("launch", &format!(r#"{{"program":"{}"}}"#, json_esc(bad.to_str().unwrap())));
     assert!(r.contains(r#""success":false"#) && r.contains("type error"), "{}", r);
     d.until(r#""event":"terminated""#);
+    d.ask("disconnect", "{}");
     assert!(d.gone());
     let mut d = Dap::new();
     assert!(d.ask("launch", r#"{"program":"none.tr"}"#).contains("can't read none.tr"));

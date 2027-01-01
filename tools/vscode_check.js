@@ -34,10 +34,11 @@ const ext = require(path.join(dir, "extension.js"));
   ext.activate({ subscriptions });
   assert.strictEqual(subscriptions.length, 2);
   assert.strictEqual(found.type, "trine");
-  const given = found.config.resolveDebugConfiguration(undefined, {});
+  const resolve = (c) => found.config.resolveDebugConfiguration(undefined, c);
+  const given = await resolve({});
   assert.deepStrictEqual([given.program, given.grants], ["${file}", []]);
   const mine = { type: "trine", request: "launch", program: "a.tr" };
-  assert.strictEqual(found.config.resolveDebugConfiguration(undefined, mine), mine);
+  assert.strictEqual(await resolve(mine), mine);
 
   for (const [v, ok] of [["trine 1.4.0 (language 1.0)", true], ["trine 1.10.2 (", true], ["trine 2.0.0 (", true], ["trine 1.3.0 (", false], ["", false]]) {
     assert.strictEqual(ext.canDebug(v), ok, v);
@@ -47,15 +48,20 @@ const ext = require(path.join(dir, "extension.js"));
   const version = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).version;
   if (ext.canDebug(`trine ${version} `)) {
     assert.deepStrictEqual([got.command, got.args, got.options.cwd], [trine, ["dap"], "/work"]);
-  } else {
-    assert.match(said.pop(), /needs Trine 1\.4 or later/);
   }
+  // an older Trine (Node stands in for it: its version is not Trine's)
+  setting = process.execPath;
+  assert.strictEqual(await resolve(mine), undefined);
+  assert.match(said.pop(), /needs Trine 1\.4 or later/);
+  setting = trine;
   // a relative path, a missing one, and nothing on the PATH: a message, not a program from the open folder
   for (const s of ["trine", path.join(__dirname, "none"), ""]) {
     setting = s;
     process.env.PATH = [".", ""].join(path.delimiter);
-    assert.strictEqual(await found.adapter.createDebugAdapterDescriptor(session), undefined);
+    // (undefined ends it there; once a session has begun, VS Code adds a puzzling message of its own)
+    assert.strictEqual(await resolve(mine), undefined);
     assert.match(said.pop(), /wasn't found/);
+    assert.strictEqual(said.length, 0);
   }
   setting = "";
   process.env.PATH = [".", path.dirname(trine)].join(path.delimiter);

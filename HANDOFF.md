@@ -7,7 +7,7 @@ contribute in CONTRIBUTING.md.
 ## State
 
 - **Version 1.4.0 (a debugger, web apps and databases)** is what `main` holds once `release-1.4.0` is
-  merged. 1.3.0 was published on 2026-12-31 without downloads: its build must be re-run (GitHub had no Mac). The
+  merged. 1.3.0 was published on 2026-12-31. The
   [releases page](https://github.com/koongipaloongi/trine/releases) says whether it is published
   yet. 1.2.1 (security fixes) was published on 2026-12-25. Licensed MIT OR Apache-2.0.
 - Every milestone of the Road to 1.0 is done except two pieces:

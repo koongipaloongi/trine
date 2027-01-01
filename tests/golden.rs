@@ -4756,7 +4756,13 @@ fn sqlite_is_the_same_on_every_engine_and_stays_in_its_folder() {
     ] {
         assert!(out.contains(want), "{}: {}", want, out);
     }
-    assert_eq!(out.matches("Trine's databases don't allow this").count(), 6, "{}", out);
+    // macOS's SQLite is built without `load_extension`, so there the call fails before it is refused
+    let extension = ["Err(\"Trine's databases don't allow this", "Err(\"no such function: load_extension\")"];
+    let calls: Vec<&str> = out.lines().skip_while(|l| !l.contains("NOT NULL constraint")).skip(1).take(6).collect();
+    assert_eq!(calls.len(), 6, "{}", out);
+    for (i, l) in calls.iter().enumerate() {
+        assert!(l.starts_with(extension[0]) || i == 3 && *l == extension[1], "{}: {}", l, out);
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

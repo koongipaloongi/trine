@@ -298,12 +298,25 @@ static int rt_is_abs(const char *p) {
 }
 
 #if defined(RT_WIN32)
+/* Trine's text is UTF-8; the system's A functions read it in the user's code page, so everything
+   that names a file, a program, an argument or a variable goes through the W functions */
+static int rt_widen(const char *s, wchar_t *out, int n) {
+    int k = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, n);
+    if (!k) out[0] = 0;
+    return k > 0;
+}
+static int rt_narrow(const wchar_t *s, char *out, int n) {
+    int k = WideCharToMultiByte(CP_UTF8, 0, s, -1, out, n, NULL, NULL);
+    if (!k) out[0] = 0;
+    return k > 0;
+}
+#define RT_WIDE(w, s) wchar_t w[PATH_MAX]; rt_widen(s, w, PATH_MAX)
 static void rt_slashes(char *p) { for (; *p; p++) if (*p == '\\') *p = '/'; }
 /* the final path of an open handle, '/'-separated, without the \\?\ prefix */
 static int rt_handle_path(HANDLE h, char *out) {
-    char tmp[PATH_MAX + 8];
-    DWORD n = GetFinalPathNameByHandleA(h, tmp, (DWORD)sizeof tmp, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (n == 0 || n >= sizeof tmp) return 0;
+    wchar_t wide[PATH_MAX]; char tmp[PATH_MAX + 8];
+    DWORD n = GetFinalPathNameByHandleW(h, wide, PATH_MAX, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (n == 0 || n >= PATH_MAX || !rt_narrow(wide, tmp, sizeof tmp)) return 0;
     const char *s = tmp;
     if (!strncmp(s, "\\\\?\\UNC\\", 8)) { out[0] = '/'; out[1] = '/'; s += 8; strncpy(out + 2, s, PATH_MAX - 3); out[PATH_MAX - 1] = 0; rt_slashes(out); return 1; }
     if (!strncmp(s, "\\\\?\\", 4)) s += 4;
@@ -317,7 +330,8 @@ static int rt_handle_path(HANDLE h, char *out) {
 /* the canonical path of an existing file or directory (links followed), or 0 */
 static int rt_realpath(const char *p, char *out) {
 #if defined(RT_WIN32)
-    HANDLE h = CreateFileA(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    RT_WIDE(w, p);
+    HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     int ok = rt_handle_path(h, out);
     CloseHandle(h);
@@ -328,7 +342,8 @@ static int rt_realpath(const char *p, char *out) {
 }
 static int rt_getcwd(char *out, size_t n) {
 #if defined(RT_WIN32)
-    if (!_getcwd(out, (int)n)) { out[0] = 0; return 0; }
+    wchar_t w[PATH_MAX];
+    if (!_wgetcwd(w, PATH_MAX) || !rt_narrow(w, out, (int)n)) { out[0] = 0; return 0; }
     rt_slashes(out);
     return 1;
 #else
@@ -338,14 +353,16 @@ static int rt_getcwd(char *out, size_t n) {
 }
 static int rt_mkdir(const char *p) {
 #if defined(RT_WIN32)
-    return CreateDirectoryA(p, NULL) != 0;
+    RT_WIDE(w, p);
+    return CreateDirectoryW(w, NULL) != 0;
 #else
     return mkdir(p, 0700) == 0;
 #endif
 }
 static int rt_is_dir(const char *p) {
 #if defined(RT_WIN32)
-    DWORD a = GetFileAttributesA(p);
+    RT_WIDE(w, p);
+    DWORD a = GetFileAttributesW(w);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 #else
     struct stat st;
@@ -354,7 +371,8 @@ static int rt_is_dir(const char *p) {
 }
 static int rt_is_file(const char *p) {
 #if defined(RT_WIN32)
-    DWORD a = GetFileAttributesA(p);
+    RT_WIDE(w, p);
+    DWORD a = GetFileAttributesW(w);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 #else
     struct stat st;
@@ -390,9 +408,10 @@ static int rt_open_beneath(const char *grant, const char *rel, int flags) {
 }
 static int rt_open_nofollow(const char *p, int mode) {
 #if defined(RT_WIN32)
-    DWORD a = GetFileAttributesA(p);
+    RT_WIDE(w, p);
+    DWORD a = GetFileAttributesW(w);
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) return -1;
-    HANDLE h = CreateFileA(p, mode == 2 ? FILE_APPEND_DATA : mode ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE h = CreateFileW(w, mode == 2 ? FILE_APPEND_DATA : mode ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            mode ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) return -1;
     BY_HANDLE_FILE_INFORMATION info;
@@ -445,14 +464,16 @@ static int rt_list_dir(const char *root, int dfd, char ***names, int64_t *count)
     (void)dfd;
     char pat[PATH_MAX + 4];
     snprintf(pat, sizeof pat, "%s/*", root);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pat, &fd);
+    RT_WIDE(w, pat);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(w, &fd);
     if (h == INVALID_HANDLE_VALUE) {
         if (GetLastError() != ERROR_FILE_NOT_FOUND) return 0;
         *names = NULL; *count = 0; return 1;
     }
     do {
-        const char *nm = fd.cFileName;
+        char nm[MAX_PATH * 4];
+        rt_narrow(fd.cFileName, nm, sizeof nm);
 #else
     DIR *d = dfd >= 0 ? fdopendir(dfd) : opendir(root);
     if (!d) { if (dfd >= 0) close(dfd); return 0; }
@@ -467,7 +488,7 @@ static int rt_list_dir(const char *root, int dfd, char ***names, int64_t *count)
         memcpy(v[k], nm, len + 1);
         k++;
 #if defined(RT_WIN32)
-    } while (FindNextFileA(h, &fd));
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
 #else
     }
@@ -503,6 +524,32 @@ static void rt_quote_arg(rt_bytes *cmd, const char *a) {
 
 typedef struct { FILE *to, *from; intptr_t pid; } rt_proc;
 
+/* the programs this one started and waits for, by `run` and for Python (a process handle on
+   Windows, else a pid), so a time limit stops them too: rt_kill_children. More than 64 at once aren't recorded. */
+static intptr_t rt_children[64];
+static int rt_child_add(intptr_t c) {
+    for (int i = 0; i < 64; i++) {
+        intptr_t none = 0;
+        if (__atomic_compare_exchange_n(&rt_children[i], &none, c, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return i;
+    }
+    return -1;
+}
+static void rt_child_done(int i) { if (i >= 0) __atomic_store_n(&rt_children[i], 0, __ATOMIC_SEQ_CST); }
+static void rt_child_forget(intptr_t c) {
+    for (int i = 0; i < 64; i++) { intptr_t x = c; if (__atomic_compare_exchange_n(&rt_children[i], &x, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return; }
+}
+static void rt_kill_children(void) {
+    for (int i = 0; i < 64; i++) {
+        intptr_t c = __atomic_exchange_n(&rt_children[i], 0, __ATOMIC_SEQ_CST);
+        if (!c) continue;
+#if defined(RT_WIN32)
+        TerminateProcess((HANDLE)c, 1);
+#elif !defined(TRINE_NO_PROCESSES) && !defined(__wasi__)
+        kill((pid_t)c, SIGKILL);
+#endif
+    }
+}
+
 #if defined(RT_WIN32)
 /* Windows: find a program the way the interpreter (Rust's Command) does: a name with a path is
    used as given; a bare name is looked up on the PATH only, never in the current directory
@@ -510,10 +557,20 @@ typedef struct { FILE *to, *from; intptr_t pid; } rt_proc;
    in a project folder would run). 0 if it isn't found. */
 static int rt_win_find(const char *name, char *out, DWORD outn) {
     if (strpbrk(name, "\\/:")) { snprintf(out, outn, "%s", name); return 1; }
-    char *path = getenv("PATH");
+    wchar_t *path = _wgetenv(L"PATH"), found[PATH_MAX];
     if (!path || !*path) return 0;
-    DWORD n = SearchPathA(path, name, ".exe", outn, out, NULL);
-    return n > 0 && n < outn;
+    RT_WIDE(w, name);
+    DWORD n = SearchPathW(path, w, L".exe", PATH_MAX, found, NULL);
+    return n > 0 && n < PATH_MAX && rt_narrow(found, out, (int)outn);
+}
+/* CreateProcess with UTF-8 text */
+static int rt_create_process(const char *exe, const rt_bytes *cmd, STARTUPINFOW *si, PROCESS_INFORMATION *pi) {
+    RT_WIDE(w, exe);
+    wchar_t *c = malloc(((size_t)cmd->n + 1) * sizeof(wchar_t)); /* never more units than bytes */
+    if (!c) return 0;
+    int ok = rt_widen(cmd->p, c, (int)cmd->n + 1) && CreateProcessW(w, c, NULL, NULL, TRUE, 0, NULL, NULL, si, pi);
+    free(c);
+    return ok;
 }
 static int rt_ieq_tail(const char *s, const char *tail) {
     size_t a = strlen(s), b = strlen(tail);
@@ -532,10 +589,10 @@ static int rt_batch_args_ok(char **argv) {
 /* Windows: the driver is written to a temporary file (a multi-line -c argument doesn't survive
    command-line quoting), then `python3`, or `python` when that isn't on the PATH, runs it. */
 static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, char *err, size_t errn) {
-    char dir[MAX_PATH], drv[MAX_PATH];
-    if (!GetTempPathA(sizeof dir, dir) || !GetTempFileNameA(dir, "trp", 0, drv)) { snprintf(err, errn, "no temporary directory"); return 0; }
-    FILE *f = fopen(drv, "wb");
-    if (!f) { snprintf(err, errn, "no temporary directory"); return 0; }
+    wchar_t dir[MAX_PATH + 1], wdrv[MAX_PATH]; char drv[MAX_PATH * 4];
+    if (!GetTempPathW(MAX_PATH + 1, dir) || !GetTempFileNameW(dir, L"trp", 0, wdrv)) { snprintf(err, errn, "no temporary directory"); return 0; }
+    FILE *f = _wfopen(wdrv, L"wb");
+    if (!f || !rt_narrow(wdrv, drv, sizeof drv)) { snprintf(err, errn, "no temporary directory"); return 0; }
     fputs(driver, f);
     fclose(f);
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
@@ -544,7 +601,7 @@ static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, c
     if (!CreatePipe(&out_r, &out_w, &sa, 0)) { CloseHandle(in_r); CloseHandle(in_w); snprintf(err, errn, "can't make a pipe"); return 0; }
     SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA si;
+    STARTUPINFOW si;
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -555,11 +612,11 @@ static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, c
     const char *exes[] = { "python3", "python" };
     int started = 0;
     for (int i = 0; i < 2 && !started; i++) {
-        char exe[MAX_PATH];
+        char exe[PATH_MAX];
         if (!rt_win_find(exes[i], exe, sizeof exe)) continue;
         rt_bytes cmd = {0};
         rt_quote_arg(&cmd, exes[i]); rt_quote_arg(&cmd, drv); rt_quote_arg(&cmd, script);
-        started = CreateProcessA(exe, cmd.p, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+        started = rt_create_process(exe, &cmd, &si, &pi);
         free(cmd.p);
     }
     CloseHandle(in_r);
@@ -571,12 +628,14 @@ static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, c
     }
     CloseHandle(pi.hThread);
     pr->pid = (intptr_t)pi.hProcess;
+    rt_child_add(pr->pid);
     pr->to = _fdopen(_open_osfhandle((intptr_t)in_w, _O_WRONLY | _O_BINARY), "wb");
     pr->from = _fdopen(_open_osfhandle((intptr_t)out_r, _O_RDONLY | _O_BINARY), "rb");
     return 1;
 }
 static void rt_proc_wait(intptr_t pid) {
     WaitForSingleObject((HANDLE)pid, INFINITE);
+    rt_child_forget(pid);
     CloseHandle((HANDLE)pid);
 }
 #elif defined(TRINE_NO_PROCESSES) || defined(__wasi__)
@@ -612,39 +671,86 @@ static int rt_proc_python(const char *driver, const char *script, rt_proc *pr, c
         return 0;
     }
     pr->pid = pid;
+    rt_child_add((intptr_t)pid);
     pr->to = fdopen(in[1], "w");
     pr->from = fdopen(out[0], "r");
     return 1;
 }
-static void rt_proc_wait(intptr_t pid) { int st; waitpid((pid_t)pid, &st, 0); }
+static void rt_proc_wait(intptr_t pid) {
+    /* wait without reaping first: once reaped, the pid may be another process's */
+    siginfo_t info;
+    while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
+    rt_child_forget(pid);
+    int st;
+    while (waitpid((pid_t)pid, &st, 0) < 0 && errno == EINTR) {}
+}
 #endif
+
+/* an environment variable's value as UTF-8 (the caller frees it), or NULL */
+static char *rt_getenv_text(const char *name) {
+#if defined(RT_WIN32)
+    RT_WIDE(w, name);
+    const wchar_t *v = _wgetenv(w);
+    if (!v) return NULL;
+    size_t n = wcslen(v) * 3 + 1;
+    char *s = malloc(n);
+    if (s) rt_narrow(v, s, (int)n);
+    return s;
+#else
+    const char *v = getenv(name);
+    return v ? strdup(v) : NULL;
+#endif
+}
+/* the program's arguments as UTF-8: on Windows `main` gets them in the user's code page, so they
+   are read again from the command line, by the C runtime's rules (they live until the end) */
+static void rt_utf8_args(int *argc, char ***argv) {
+#if defined(RT_WIN32)
+    const wchar_t *c = GetCommandLineW();
+    size_t len = wcslen(c);
+    wchar_t *one = malloc((len + 1) * sizeof(wchar_t));
+    char **v = calloc(len + 2, sizeof(char *));
+    if (!one || !v) { free(one); free(v); return; }
+    int n = 0;
+    while (*c || n == 0) {
+        size_t k = 0; int quoted = 0;
+        for (; *c; c++) {
+            if (n == 0) { /* the program's name: backslashes mean themselves */
+                if (*c == L'"') quoted = !quoted;
+                else if (!quoted && (*c == L' ' || *c == L'\t')) break;
+                else one[k++] = *c;
+                continue;
+            }
+            size_t bs = 0;
+            while (c[bs] == L'\\') bs++;
+            if (c[bs] == L'"') {
+                for (size_t i = 0; i < bs / 2; i++) one[k++] = L'\\';
+                c += bs;
+                if (bs % 2) one[k++] = L'"';
+                else if (quoted && c[1] == L'"') { one[k++] = L'"'; c++; }
+                else quoted = !quoted;
+            } else if (bs) {
+                for (size_t i = 0; i < bs; i++) one[k++] = L'\\';
+                c += bs - 1;
+            } else if (!quoted && (*c == L' ' || *c == L'\t')) break;
+            else one[k++] = *c;
+        }
+        one[k] = 0;
+        v[n] = malloc(k * 3 + 1);
+        if (!v[n]) break;
+        rt_narrow(one, v[n++], (int)(k * 3 + 1));
+        while (*c == L' ' || *c == L'\t') c++;
+    }
+    free(one);
+    *argc = n; *argv = v;
+#else
+    (void)argc; (void)argv;
+#endif
+}
 
 /* ---------------- running programs (M2: `run`) ----------------
    rt_run: run argv[0] (found on the PATH, no shell) with `in` as its standard input; collect its
    output and error output. Returns 0 when it can't be started. *status: the exit status, or
    128 + the signal that stopped it. */
-/* the programs `run` is waiting for (a process handle on Windows, else a pid), so a time limit
-   stops them too: rt_kill_children. More than 64 at once aren't recorded. */
-static intptr_t rt_children[64];
-static int rt_child_add(intptr_t c) {
-    for (int i = 0; i < 64; i++) {
-        intptr_t none = 0;
-        if (__atomic_compare_exchange_n(&rt_children[i], &none, c, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return i;
-    }
-    return -1;
-}
-static void rt_child_done(int i) { if (i >= 0) __atomic_store_n(&rt_children[i], 0, __ATOMIC_SEQ_CST); }
-static void rt_kill_children(void) {
-    for (int i = 0; i < 64; i++) {
-        intptr_t c = __atomic_exchange_n(&rt_children[i], 0, __ATOMIC_SEQ_CST);
-        if (!c) continue;
-#if defined(RT_WIN32)
-        TerminateProcess((HANDLE)c, 1);
-#elif !defined(TRINE_NO_PROCESSES) && !defined(__wasi__)
-        kill((pid_t)c, SIGKILL);
-#endif
-    }
-}
 #if defined(RT_WIN32)
 typedef struct { HANDLE h; rt_bytes *out; const char *in; int64_t inn; } rt_pipe_job;
 static DWORD WINAPI rt_pipe_reader(LPVOID p) {
@@ -659,7 +765,7 @@ static DWORD WINAPI rt_pipe_writer(LPVOID p) {
     return 0;
 }
 static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_bytes *err, int *status) {
-    char exe[MAX_PATH];
+    char exe[PATH_MAX];
     if (!rt_win_find(argv[0], exe, sizeof exe)) return 0;
     if ((rt_ieq_tail(exe, ".bat") || rt_ieq_tail(exe, ".cmd")) && !rt_batch_args_ok(argv)) return 0;
     rt_bytes cmd = {0};
@@ -672,10 +778,10 @@ static int rt_run(char **argv, const char *in, int64_t inn, rt_bytes *out, rt_by
     SetHandleInformation(iw, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(or_, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(er, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOA si; memset(&si, 0, sizeof si); si.cb = sizeof si;
+    STARTUPINFOW si; memset(&si, 0, sizeof si); si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = ir; si.hStdOutput = ow; si.hStdError = ew;
     PROCESS_INFORMATION pi;
-    int ok = CreateProcessA(exe, cmd.p, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    int ok = rt_create_process(exe, &cmd, &si, &pi);
     free(cmd.p);
     CloseHandle(ir); CloseHandle(ow); CloseHandle(ew);
     if (!ok) { CloseHandle(iw); CloseHandle(or_); CloseHandle(er); return 0; }

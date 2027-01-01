@@ -703,6 +703,12 @@ pub fn import_closure(path: &str) -> Vec<(PathBuf, Vec<u8>)> {
 /// the path ends in `.tr`), relative to the manifest; `shapes = { git = "URL", rev = "v1" }` (35b)
 /// means `lib.tr` of that repository at the commit `trine.lock` pins (see packages.rs).
 pub fn resolve(base: &Path, name: &str) -> Result<PathBuf, String> {
+    let file = import_file(base, name)?;
+    crate::packages::check_import(base, name, &file)?;
+    Ok(file)
+}
+
+fn import_file(base: &Path, name: &str) -> Result<PathBuf, String> {
     use crate::packages::{manifest_deps, Dep};
     if name.ends_with(".tr") || name.contains('/') {
         return Ok(base.join(name));

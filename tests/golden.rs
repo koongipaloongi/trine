@@ -5111,3 +5111,310 @@ fn a_started_program_does_not_hold_the_port() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A git repository with a package in it, and a project that depends on it
+struct PackageRepo {
+    base: PathBuf,
+    url: String,
+}
+
+impl PackageRepo {
+    fn new(name: &str) -> PackageRepo {
+        let base = std::env::temp_dir().join(format!("trine-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("pkg")).unwrap();
+        std::fs::create_dir_all(base.join("app")).unwrap();
+        let p = base.join("pkg").to_string_lossy().replace('\\', "/");
+        let r = PackageRepo { url: if p.starts_with('/') { format!("file://{}", p) } else { format!("file:///{}", p) }, base };
+        r.git(&["init", "-q"]);
+        r
+    }
+    fn git(&self, args: &[&str]) {
+        let o = Command::new("git").current_dir(self.base.join("pkg")).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    fn release(&self, tag: &str, files: &[(&str, &str)]) {
+        for (f, text) in files {
+            let f = self.base.join("pkg").join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        }
+        self.git(&["add", "-A", "-f", "."]);
+        self.git(&["commit", "-qm", tag]);
+        self.git(&["tag", tag]);
+    }
+    fn depend(&self, rev: &str) {
+        std::fs::write(self.base.join("app/trine.toml"), format!("[package]\nname = \"app\"\n\n[dependencies]\np = {{ git = \"{}\", rev = \"{}\" }}\n", self.url, rev)).unwrap();
+    }
+    fn trine(&self, args: &[&str]) -> (bool, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(self.base.join("app")).args(args).env("TRINE_NO_CACHE", "1").env("TRINE_HOME", self.base.join("home")).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+}
+
+/// A package runs only code that trine.lock's hash and `trine update`'s warning cover: a file in a
+/// hidden folder, a hidden file and a file that isn't named .tr are refused, as is another
+/// package's file reached by its path
+#[test]
+fn a_package_cannot_import_files_its_checks_skip() {
+    let r = PackageRepo::new("hidden");
+    std::fs::write(r.base.join("app/main.tr"), "import \"p\"\n\nfn main():\n  print(p.one())\n").unwrap();
+    let helper = "pub fn one() -> Int: 1\n";
+    r.release("ok", &[("lib.tr", "import \"sub/e.tr\"\n\npub fn one() -> Int: e.one()\n"), ("sub/e.tr", helper), (".x/e.tr", helper), (".e.tr", helper), ("sub/e.txt", helper), (".github/notes.md", "x")]);
+    r.depend("ok");
+    let (ok, out) = r.trine(&["run", "main.tr", "--vm"]);
+    assert!(ok && out.ends_with("1\n"), "{}", out);
+    for (tag, file) in [("folder", ".x/e.tr"), ("file", ".e.tr\" as \"e"), ("text", "sub/e.txt"), ("around", "sub/../.x/e.tr")] {
+        let import = if file == ".e.tr\" as \"e" { "import \".e.tr\" as e".to_string() } else { format!("import \"{}\"", file) };
+        r.release(tag, &[("lib.tr", &format!("{}\n\npub fn one() -> Int: e.one()\n", import))]);
+        r.depend(tag);
+        let (ok, out) = r.trine(&["run", "main.tr", "--vm"]);
+        assert!(!ok && out.contains("a package can only import its own .tr files that aren't hidden"), "{}: {}", tag, out);
+    }
+    // a project's own files are its own business
+    std::fs::create_dir_all(r.base.join("app/.mine")).unwrap();
+    std::fs::write(r.base.join("app/.mine/e.tr"), helper).unwrap();
+    std::fs::write(r.base.join("app/own.tr"), "import \".mine/e.tr\"\n\nfn main():\n  print(e.one())\n").unwrap();
+    let (ok, out) = r.trine(&["run", "own.tr", "--vm"]);
+    assert!(ok && out == "1\n", "{}", out);
+    std::fs::remove_dir_all(&r.base).ok();
+}
+
+/// `trine update` changes trine.lock only when every package could be fetched
+#[test]
+fn a_failed_update_leaves_the_lock_file_alone() {
+    let r = PackageRepo::new("badupdate");
+    r.release("v1", &[("lib.tr", "pub fn one() -> Int: 1\n")]);
+    r.depend("v1");
+    let (ok, out) = r.trine(&["update"]);
+    assert!(ok, "{}", out);
+    let lock = r.base.join("app/trine.lock");
+    let before = std::fs::read_to_string(&lock).unwrap();
+    assert!(before.contains("commit = "), "{}", before);
+    std::fs::rename(r.base.join("pkg"), r.base.join("gone")).unwrap();
+    let (ok, out) = r.trine(&["update"]);
+    assert!(!ok && out.contains("can't fetch"), "{}", out);
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), before);
+    // a first update that fails leaves no lock file
+    std::fs::remove_file(&lock).unwrap();
+    assert!(!r.trine(&["update"]).0);
+    assert!(!lock.exists());
+    std::fs::rename(r.base.join("gone"), r.base.join("pkg")).unwrap();
+    assert!(r.trine(&["update"]).0);
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), before);
+    std::fs::remove_dir_all(&r.base).ok();
+}
+
+/// An error's column counts characters and a fix works on bytes: text before it that isn't
+/// English neither hides the fix nor stops the tools
+#[test]
+fn fixes_after_text_that_is_not_english() {
+    let f = std::env::temp_dir().join(format!("trine-uni-{}.tr", std::process::id()));
+    let p = f.to_str().unwrap();
+    for text in ["é", "éé", "漢", "漢字漢字", "🎉🎉🎉", "plain"] {
+        let src = |name: &str| format!("fn main():\n  let name = \"x\"\n  print(\"{}\" + {})\n", text, name);
+        std::fs::write(&f, src("nme")).unwrap();
+        let (ok, out, err) = trine(&["check", p, "--json"]);
+        assert!(!ok && format!("{}{}", out, err).contains("rename `nme` to `name`"), "{}: {}{}", text, out, err);
+        let (_, out, err) = trine(&["fix", p, "--apply"]);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), src("name"), "{}: {}{}", text, out, err);
+    }
+    // the fixes that look at what is inside the brackets at the error
+    std::fs::write(&f, "type P = P(a: Int, b: Int)\n\nfn main():\n  print(\"漢字漢字漢字\", P(a: 1))\n").unwrap();
+    let (_, out, err) = trine(&["check", p, "--json"]);
+    assert!(!format!("{}{}", out, err).contains("panicked"), "{}{}", out, err);
+    std::fs::remove_file(&f).ok();
+}
+
+/// A cached native run, like the other engines: it ends when nobody reads its output, and its
+/// error output is shown as it is written
+#[test]
+fn a_cached_run_streams_and_ends_with_its_reader() {
+    use std::io::{BufRead, Read, Write};
+    if !has_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-pipe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = |sub: &str, src: &str| {
+        let d = dir.join(sub);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("p.tr"), src).unwrap();
+        let (code, _, err) = trine_cached(&d, "p.tr");
+        assert!(code == 0 || sub == "err", "{}", err);
+        wait_for_cache(&d);
+        Command::new(env!("CARGO_BIN_EXE_trine")).current_dir(&d).args(["run", "p.tr"]).env("TRINE_RUN_VERBOSE", "1").env("TRINE_HOME", d.join("trine-home")).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
+    };
+    let mut c = start("big", "fn main():\n  for i in range(400000):\n    print(i)\n");
+    let mut out = std::io::BufReader::new(c.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    assert_eq!(first.trim(), "0");
+    drop(out);
+    let t = std::time::Instant::now();
+    while c.try_wait().unwrap().is_none() {
+        if t.elapsed().as_secs() > 20 {
+            c.kill().unwrap();
+            panic!("the run went on after its output was closed");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // "asking" must arrive while the program waits for its input
+    let src = "fn main(sys: Sys):\n  eprint(\"asking\")\n  print(read_line(sys))\n  eprint(\"x:1:1: runtime error: made up\")\n  eprint(\"after\")\n  let xs = [1]\n  print(xs[len(args(sys)) + 3])\n";
+    let mut c = start("err", src);
+    let mut err = std::io::BufReader::new(c.stderr.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        loop {
+            let mut l = String::new();
+            if err.read_line(&mut l).unwrap_or(0) == 0 {
+                return all;
+            }
+            if l.trim() == "asking" {
+                tx.send(()).ok();
+            }
+            all += &l;
+        }
+    });
+    let asked = rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok();
+    c.stdin.take().unwrap().write_all(b"hi\n").unwrap();
+    let mut out = String::new();
+    c.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    let all = reader.join().unwrap().replace("\r\n", "\n");
+    c.wait().unwrap();
+    assert!(all.contains("cached native build"), "not the cached run: {}", all);
+    assert!(asked, "the message came only at the end:\n{}", all);
+    assert_eq!(out.trim(), "Some(hi)".replace("hi", "\"hi\"").as_str());
+    let at = |s: &str| all.find(s).unwrap_or_else(|| panic!("no {:?} in {}", s, all));
+    assert!(at("asking") < at("made up") && at("made up") < at("after") && at("after") < at("p.tr:7:"), "{}", all);
+    assert!(all.contains("   7 |   print(xs["), "the runtime error is shown with its line: {}", all);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A build of `src` and how to run it on each engine: (engine, command)
+fn engine_commands(dir: &Path, src: &str) -> Vec<(&'static str, Command)> {
+    std::fs::create_dir_all(dir).unwrap();
+    let f = dir.join("p.tr");
+    std::fs::write(&f, src).unwrap();
+    let mut all = vec![];
+    for engine in ["--interp", "--vm"] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_trine"));
+        c.arg("run").arg(&f).arg(engine);
+        all.push((engine, c));
+    }
+    if has_cc() {
+        let exe = dir.join("p.exe");
+        let (ok, _, err) = trine(&["build", f.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+        assert!(ok, "{}", err);
+        all.push(("native", Command::new(exe)));
+    }
+    for (_, c) in &mut all {
+        c.current_dir(dir).env("TRINE_NO_CACHE", "1");
+    }
+    all
+}
+
+/// Replies that have no body whatever their headers say, and an IPv6 address without a port
+#[test]
+fn http_replies_without_a_body_and_ipv6_addresses() {
+    use std::io::{BufRead, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(s) = s else { return };
+            let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).ok();
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+            }
+            let status = if first.contains("/204") { "204 No Content" } else if first.contains("/304") { "304 Not Modified" } else { "200 OK" };
+            let how = if first.contains("/len") { "Content-Length: 9" } else { "Transfer-Encoding: chunked" };
+            let mut s = s;
+            s.write_all(format!("HTTP/1.1 {}\r\n{}\r\n\r\n{}", status, how, if first.contains("/body") { "3\r\nabc\r\n0\r\n\r\n" } else { "" }).as_bytes()).ok();
+            s.shutdown(std::net::Shutdown::Write).ok();
+            s.read(&mut [0u8; 16]).ok();
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("trine-nobody-{}", std::process::id()));
+    let src = "fn show(sys: Sys, method: Str, url: Str):\n  match http(sys, method, url, {}, \"\"):\n    Ok((st, hs, body)) => print(method, st, \"[\" + body + \"]\")\n    Err(e) => print(method, e)\n\nfn main(sys: Sys):\n  let base = \"http://127.0.0.1:\" + args(sys)[0]\n  show(sys, \"HEAD\", base + \"/a\")\n  show(sys, \"HEAD\", base + \"/len\")\n  show(sys, \"GET\", base + \"/204\")\n  show(sys, \"GET\", base + \"/304\")\n  show(sys, \"GET\", base + \"/body\")\n  show(sys, \"GET\", \"http://[::1]/\")\n  show(sys, \"GET\", \"http://[::1]:81/\")\n  show(sys, \"GET\", \"https://[fe80::2]/\")\n  show(sys, \"GET\", \"http://[::1]x:80/\")\n  show(sys, \"GET\", \"http://[::1/\")\n";
+    let src = src.replace("print(method, st, \"[\" + body + \"]\")", "print(method + \" \" + str(st) + \" [\" + body + \"]\")").replace("print(method, e)", "print(method + \" \" + e)");
+    let want = "HEAD 200 []\nHEAD 200 []\nGET 204 []\nGET 304 []\nGET 200 [abc]\n\
+        GET no permission to connect to ::1:80 (run with --allow-net=::1)\nGET no permission to connect to ::1:81 (run with --allow-net=::1)\n\
+        GET no permission to connect to fe80::2:443 (run with --allow-net=fe80::2)\n\
+        GET 'http://[::1]x:80/' is not an http:// or https:// URL\nGET 'http://[::1/' is not an http:// or https:// URL\n";
+    for (engine, mut c) in engine_commands(&dir, &src) {
+        let o = c.args(["--allow-net=127.0.0.1", "--", &port.to_string()]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"), want, "{}: {}", engine, String::from_utf8_lossy(&o.stderr));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `--max-time` ends a Python script the program started, too
+#[test]
+fn a_time_limit_stops_python() {
+    if Command::new("python3").arg("-c").arg("pass").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("python3 not available: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("trine-pytime-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let src = "fn main(sys: Sys):\n  match dir(sys, \".\"):\n    Err(e) => print(e)\n    Ok(d) =>\n      match python(d, \"s.py\"):\n        Err(e) => print(e)\n        Ok(py) => print(py_call(py, \"work\", \"[]\"))\n";
+    let mut runs = vec![];
+    for (engine, mut c) in engine_commands(&dir, src) {
+        // each engine's script works in a folder of its own
+        let d = dir.join(engine.trim_start_matches('-'));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("s.py"), "import time, pathlib\nhere = pathlib.Path(__file__).parent\ndef work():\n    (here / 'started').write_text('x')\n    end = time.time() + 8\n    while time.time() < end: pass\n    (here / 'finished').write_text('x')\n    return 1\n").unwrap();
+        let o = c.current_dir(&d).args(["--allow-python", "--allow-read=.", "--max-time=4"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stderr).contains("time limit reached"), "{}: {}{}", engine, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        runs.push((engine, d));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    for (engine, d) in runs {
+        assert!(d.join("started").exists(), "{}: the script never ran", engine);
+        assert!(!d.join("finished").exists(), "{}: the script went on after the time limit", engine);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Text that isn't English reaches other programs, files, folders, arguments and environment
+/// variables unchanged on every engine (Windows has its own encoding for all of these)
+#[test]
+fn text_that_is_not_english_reaches_the_system() {
+    let dir = std::env::temp_dir().join(format!("trine-wide-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("données")).unwrap();
+    std::fs::write(dir.join("données/é漢.txt"), "inside").unwrap();
+    std::fs::write(dir.join("données/é漢.py"), "def up(x):\n    return x.upper()\n").unwrap();
+    let src = "fn main(sys: Sys):\n  let a = args(sys)\n  if len(a) == 1:\n    print(\"child got \" + a[0])\n  else:\n    print(a)\n    print(run(sys, [a[0], \"--\", \"hé漢🎉 \\\"q\\\" z\"]))\n    print(run(sys, [\"no-such-é\"]))\n    print(env(sys, \"TRINE_UNI\"))\n    match dir(sys, \"données\"):\n      Err(e) => print(e)\n      Ok(d) =>\n        print(read_file(d, \"é漢.txt\"))\n        print(write_file(d, \"ü漢.txt\", \"new\"))\n        print(append_file(d, \"ü漢.txt\", \" more\"))\n        print(read_file(d, \"ü漢.txt\"))\n        print(list_dir(d))\n        match python(d, \"é漢.py\"):\n          Err(e) => print(e)\n          Ok(py) => print(py_call(py, \"up\", \"[\\\"é\\\"]\"))\n";
+    if !has_cc() {
+        return;
+    }
+    let has_python = Command::new("python3").arg("-c").arg("pass").output().map_or(false, |o| o.status.success());
+    let mut seen: Vec<(&str, String)> = vec![];
+    for (engine, mut c) in engine_commands(&dir, src) {
+        std::fs::remove_file(dir.join("données/ü漢.txt")).ok();
+        // the child is the built program itself, at a path that isn't English either
+        let child = dir.join("données").join("child-é.exe");
+        if !child.exists() {
+            std::fs::copy(dir.join("p.exe"), &child).unwrap();
+        }
+        let o = c.env("TRINE_UNI", "é漢").args(["--allow-read=données", "--allow-write=données", "--allow-env=TRINE_UNI", "--allow-run", "--allow-python", "--"]).arg(&child).arg("é漢").output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        for part in ["child got hé漢🎉 ", "can't run 'no-such-é'", "Ok(\"é漢\")", "Ok(\"inside\")", "Ok(\"new more\")", "\"ü漢.txt\""] {
+            assert!(out.contains(part), "{}: no {} in\n{}{}", engine, part, out, String::from_utf8_lossy(&o.stderr));
+        }
+        assert!(!has_python || out.contains("É") || out.contains("u00c9"), "{}: {}{}", engine, out, String::from_utf8_lossy(&o.stderr));
+        seen.push((engine, out));
+    }
+    for (engine, out) in &seen {
+        assert_eq!(out, &seen[0].1, "{}", engine);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

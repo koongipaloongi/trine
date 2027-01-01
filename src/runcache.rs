@@ -86,7 +86,7 @@ pub fn run_exe(exe: &Path, path: &str) -> Option<i32> {
 /// the interpreter before it handed over). Runtime errors are shown exactly as the interpreter
 /// shows them (with the source line and a caret). `None` if it couldn't be started.
 pub fn run_exe_skipping(exe: &Path, skip: u64, path: &str) -> Option<i32> {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, Read, Write};
     crate::interp::no_deadline(); // the executable keeps its own time
     if skip == 0 && !crate::sysio::grants().listen.is_empty() {
         // a server: what it says is shown as it happens, and Ctrl-C is for it to answer
@@ -96,11 +96,31 @@ pub fn run_exe_skipping(exe: &Path, skip: u64, path: &str) -> Option<i32> {
     }
     let mut child = std::process::Command::new(exe).args(crate::sysio::to_cli(crate::sysio::grants())).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
     let mut out = child.stdout.take()?;
-    let mut err = child.stderr.take()?;
+    let err = child.stderr.take()?;
+    // its error output is shown as it is written; only an error and its stack wait for each other
+    let shown = path.to_string();
     let err_reader = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        err.read_to_end(&mut v).ok();
-        v
+        let mut err = std::io::BufReader::new(err);
+        let mut held = String::new();
+        loop {
+            let mut raw = Vec::new();
+            let n = err.read_until(b'\n', &mut raw).unwrap_or(0);
+            let line = String::from_utf8_lossy(&raw);
+            let line = line.trim_end_matches('\n').trim_end_matches('\r');
+            if !held.is_empty() && (n == 0 || !is_stack_line(line)) {
+                eprint!("{}", render_native_stderr(&held, &shown));
+                held.clear();
+            }
+            if n == 0 {
+                break;
+            }
+            if !held.is_empty() || line.contains(": runtime error: ") {
+                held += line;
+                held.push('\n');
+            } else {
+                eprintln!("{}", line);
+            }
+        }
     });
     let mut buf = [0u8; 1 << 16];
     let mut left = skip;
@@ -118,10 +138,14 @@ pub fn run_exe_skipping(exe: &Path, skip: u64, path: &str) -> Option<i32> {
         }
     }
     w.flush().ok();
+    drop(out); // (if nobody reads our output any more, the program mustn't wait for us to)
     let status = child.wait().ok()?;
-    let errs = String::from_utf8_lossy(&err_reader.join().unwrap_or_default()).into_owned();
-    eprint!("{}", render_native_stderr(&errs, path));
+    err_reader.join().ok();
     Some(status.code().unwrap_or(1))
+}
+
+fn is_stack_line(l: &str) -> bool {
+    l.starts_with("  in `") || l.starts_with("  called from `") || l.starts_with("  ... ")
 }
 
 /// A native program's error output, as the other engines show it (rerender)
@@ -133,7 +157,7 @@ pub fn render_native_stderr(errs: &str, path: &str) -> String {
     while i < lines.len() {
         // an error line, then its stack (stack.rs)
         let mut j = i + 1;
-        while j < lines.len() && (lines[j].starts_with("  in `") || lines[j].starts_with("  called from `") || lines[j].starts_with("  ... ")) {
+        while j < lines.len() && is_stack_line(lines[j]) {
             j += 1;
         }
         out += &rerender(lines[i], &lines[i + 1..j], path, &src);

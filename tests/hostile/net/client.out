@@ -11,4 +11,5 @@
 at: err bad header '@x'
 space: err bad header 'a b'
 long: ok 200 [content-length] 3019 4
-curl: ok 200 [content-length] -q -g --proto =https -s -S -i --max-time 60 -X GET -H X-T: 1 -- https://127.0.0.1/{a,b}[1-2] 92
+curl: ok 200 [content-length] -q -g --proto =https -s -S -i --raw --max-time 60 -X GET -H X-T: 1 -- https://127.0.0.1/{a,b}[1-2] 98
+curl head: ok 200 [content-length]  0

@@ -55,7 +55,7 @@ impl std::fmt::Debug for DbFile {
 /// `E <message>`. Line framing means the arguments can't smuggle in another request or name.
 pub struct PyProc {
     pub shown: String,
-    io: std::cell::RefCell<Option<(std::process::Child, std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>)>>,
+    io: std::cell::RefCell<Option<(Running, std::process::ChildStdin, std::io::BufReader<std::process::ChildStdout>)>>,
 }
 
 impl std::fmt::Debug for PyProc {
@@ -66,7 +66,7 @@ impl std::fmt::Debug for PyProc {
 
 impl Drop for PyProc {
     fn drop(&mut self) {
-        if let Some((mut child, stdin, _)) = self.io.borrow_mut().take() {
+        if let Some((child, stdin, _)) = self.io.borrow_mut().take() {
             drop(stdin); // EOF: the driver's loop ends
             let _ = child.wait();
         }
@@ -184,7 +184,7 @@ fn py_start(path: &std::ffi::OsStr, shown: &str) -> Result<PyProc, String> {
     let mut child = spawned.map_err(|e| format!("can't start python3: {}", e))?;
     let stdin = child.stdin.take().unwrap();
     let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-    Ok(PyProc { shown: shown.to_string(), io: std::cell::RefCell::new(Some((child, stdin, stdout))) })
+    Ok(PyProc { shown: shown.to_string(), io: std::cell::RefCell::new(Some((Running::new(child), stdin, stdout))) })
 }
 
 fn py_call(p: &PyProc, name: &str, args: &str) -> Result<String, String> {
@@ -1190,12 +1190,36 @@ fn tcp_open(host: &str, port: i64) -> Result<std::net::TcpStream, String> {
     Err(fail())
 }
 
-/// `run(sys, [program, args...])`: the exit status, the output and the error output (invalid
-/// UTF-8 replaced). The program is found on the PATH; there is no shell.
-/// The programs `run` is waiting for, so a time limit stops them too
+/// The programs this one started and waits for (`run`, Python, curl), so a time limit stops them too
 static CHILDREN: std::sync::Mutex<Vec<std::sync::Arc<std::sync::Mutex<std::process::Child>>>> = std::sync::Mutex::new(Vec::new());
 
-/// Stop every program `run` is waiting for (the process is about to end)
+/// A started program that `kill_children` can stop meanwhile
+struct Running(std::sync::Arc<std::sync::Mutex<std::process::Child>>);
+
+impl Running {
+    fn new(child: std::process::Child) -> Running {
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        CHILDREN.lock().unwrap().push(child.clone());
+        Running(child)
+    }
+    /// (the lock is never held while waiting)
+    fn wait(&self) -> std::io::Result<std::process::ExitStatus> {
+        loop {
+            if let Some(s) = self.0.lock().unwrap().try_wait()? {
+                return Ok(s);
+            }
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        CHILDREN.lock().unwrap().retain(|c| !std::sync::Arc::ptr_eq(c, &self.0));
+    }
+}
+
+/// Stop every program in CHILDREN (the process is about to end)
 pub fn kill_children() {
     for c in CHILDREN.lock().unwrap().iter() {
         let _ = c.lock().unwrap().kill();
@@ -1206,8 +1230,7 @@ pub fn kill_children() {
 fn wait_child(mut child: std::process::Child) -> std::io::Result<std::process::Output> {
     use std::io::Read;
     let (out, err) = (child.stdout.take(), child.stderr.take());
-    let child = std::sync::Arc::new(std::sync::Mutex::new(child));
-    CHILDREN.lock().unwrap().push(child.clone());
+    let child = Running::new(child);
     let errs = std::thread::spawn(move || {
         let mut v = Vec::new();
         err.map(|mut e| e.read_to_end(&mut v));
@@ -1216,20 +1239,13 @@ fn wait_child(mut child: std::process::Child) -> std::io::Result<std::process::O
     let mut stdout = Vec::new();
     let read = out.map_or(Ok(0), |mut o| o.read_to_end(&mut stdout));
     let stderr = errs.join().unwrap_or_default();
-    // (it has closed its outputs, so it is ending: the lock is never held while waiting)
-    let status = loop {
-        match child.lock().unwrap().try_wait() {
-            Ok(None) => {}
-            Ok(Some(s)) => break Ok(s),
-            Err(e) => break Err(e),
-        }
-        std::thread::sleep(std::time::Duration::from_micros(500));
-    };
-    CHILDREN.lock().unwrap().retain(|c| !std::sync::Arc::ptr_eq(c, &child));
+    let status = child.wait(); // (it has closed its outputs, so it is ending)
     read?;
     Ok(std::process::Output { status: status?, stdout, stderr })
 }
 
+/// `run(sys, [program, args...])`: the exit status, the output and the error output (invalid
+/// UTF-8 replaced). The program is found on the PATH; there is no shell.
 fn run_process(cmd: &[Value], input: Option<&str>) -> Value {
     let parts: Vec<String> = cmd.iter().filter_map(|v| if let Value::Str(x) = v { Some(x.to_string()) } else { None }).collect();
     let Some(prog) = parts.first() else { return err("run needs a program to run".into()) };
@@ -1301,14 +1317,18 @@ fn parse_url(url: &str) -> Result<(bool, String, i64, String), String> {
         return Err(bad());
     }
     let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !h.contains(']') || h.ends_with(']') => match p.parse::<i64>() {
+        Some((h, p)) if !p.contains(']') => match p.parse::<i64>() {
             Ok(n) if p.bytes().all(|b| b.is_ascii_digit()) => (h.to_string(), n),
             _ => return Err(bad()),
         },
         _ => (hostport.to_string(), if tls { 443 } else { 80 }),
     };
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
-    if host.is_empty() {
+    // an IPv6 address is in brackets, and they are nowhere else
+    let host = match host.strip_prefix('[') {
+        Some(h) => h.strip_suffix(']').ok_or_else(bad)?.to_string(),
+        None => host,
+    };
+    if host.is_empty() || host.contains(['[', ']']) {
         return Err(bad());
     }
     Ok((tls, host, port, path))
@@ -1331,7 +1351,7 @@ pub fn http_request(method: &str, url: &str, headers: &[(String, String)], body:
         }
     }
     let raw = if tls { curl(method, url, headers, body)? } else { http_plain(method, &host, port, &path, headers, body)? };
-    parse_response(&raw).ok_or_else(|| format!("{} sent a response that isn't HTTP", host))
+    parse_response(&raw, method == "HEAD").ok_or_else(|| format!("{} sent a response that isn't HTTP", host))
 }
 
 /// An HTTP header name: letters, digits and `!#$%&'*+-.^_`|~`
@@ -1345,6 +1365,7 @@ pub fn http_head(method: &str, host: &str, port: i64, path: &str, headers: &[(St
     let lower: Vec<String> = headers.iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
     let has = |n: &str| lower.iter().any(|k| k == n);
     if !has("host") {
+        let host = if host.contains(':') { format!("[{}]", host) } else { host.to_string() };
         req += &if port == 80 { format!("Host: {}\r\n", host) } else { format!("Host: {}:{}\r\n", host, port) };
     }
     if !has("user-agent") {
@@ -1382,11 +1403,19 @@ fn curl(method: &str, url: &str, headers: &[(String, String)], body: &str) -> Re
     let mut c = Command::new("curl");
     // -q first: ignore ~/.curlrc (it could follow redirects to hosts that aren't granted);
     // -g: no URL globbing ({a,b} and [1-9] would make one call into many requests)
-    c.args(["-q", "-g", "--proto", "=https", "-s", "-S", "-i", "--max-time", "60", "-X", method]);
+    // --raw: a chunked body stays as it was sent, for parse_response to decode
+    c.args(["-q", "-g", "--proto", "=https", "-s", "-S", "-i", "--raw", "--max-time", "60"]);
+    // -X HEAD would still wait for a body (--head can't send one, and a HEAD's means nothing)
+    let head = method == "HEAD";
+    if head {
+        c.arg("--head");
+    } else {
+        c.args(["-X", method]);
+    }
     for (k, v) in headers {
         c.arg("-H").arg(format!("{}: {}", k, v));
     }
-    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+    if !head && !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
         c.args(["--data-binary", "@-"]);
     }
     c.arg("--").arg(url);
@@ -1398,7 +1427,7 @@ fn curl(method: &str, url: &str, headers: &[(String, String)], body: &str) -> Re
             let _ = std::io::Write::write_all(i, b.as_bytes());
         }
     });
-    let out = child.wait_with_output().map_err(|_| "https:// needs curl (it isn't on the PATH)".to_string())?;
+    let out = wait_child(child).map_err(|_| "https:// needs curl (it isn't on the PATH)".to_string())?;
     let _ = feeder.join();
     if !out.status.success() {
         let msg = lossy(&out.stderr);
@@ -1410,8 +1439,9 @@ fn curl(method: &str, url: &str, headers: &[(String, String)], body: &str) -> Re
 
 /// Status, headers and body of a raw response (interim 1xx responses and a proxy's
 /// "connection established" are skipped; chunked bodies are decoded; the body is decoded as UTF-8
-/// with invalid bytes replaced)
-pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)> {
+/// with invalid bytes replaced). The answer to a HEAD request, a 204 and a 304 have no body,
+/// whatever their headers say (RFC 9112, 6.3).
+pub fn parse_response(raw: &[u8], head_only: bool) -> Option<(i64, Vec<(String, String)>, String)> {
     let mut rest = raw;
     loop {
         let end = rest.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -1453,7 +1483,9 @@ pub fn parse_response(raw: &[u8]) -> Option<(i64, Vec<(String, String)>, String)
             }
         }
         let get = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
-        let body: Vec<u8> = if get("transfer-encoding").map_or(false, |t| t.to_ascii_lowercase().contains("chunked")) {
+        let body: Vec<u8> = if head_only || status == 204 || status == 304 {
+            Vec::new()
+        } else if get("transfer-encoding").map_or(false, |t| t.to_ascii_lowercase().contains("chunked")) {
             let mut out = Vec::new();
             let mut b = after;
             loop {

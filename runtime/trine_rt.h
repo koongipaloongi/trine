@@ -1807,9 +1807,9 @@ static V rt_cap_builtin(int id, V *a, int n, int line, int col) {
                     for (int64_t i = 0; i < fk_env->n; i++) if (fk_env->alive[i] && !strcmp(AS_STR(fk_env->k[i])->data, name)) return cap_ok(cpy(fk_env->v[i]));
                     return cap_errf("$%s is not set", name);
                 }
-                const char *v = getenv(name);
-                if (!v || !utf8_valid(v, (int64_t)strlen(v))) return cap_errf("$%s is not set", name);
-                return cap_ok(str_v(v, (int64_t)strlen(v)));
+                char *v = rt_getenv_text(name);
+                if (!v || !utf8_valid(v, (int64_t)strlen(v))) { free(v); return cap_errf("$%s is not set", name); }
+                V s = str_v(v, (int64_t)strlen(v)); free(v); return cap_ok(s);
             } break;
     case 33: if (sys && n == 1) {
                 if (fk_root) return fk_read(0);
@@ -2138,16 +2138,16 @@ static int parse_url(const char *url, int *tls, char *host, size_t hn, int64_t *
     for (size_t i = 0; i < hl; i++) if (hp[i] == '@' || hp[i] == ' ' || hp[i] == '\t' || hp[i] == '\n' || hp[i] == '\r') return 0;
     for (int64_t i = 0; i < path->n; i++) { unsigned char ch = (unsigned char)path->p[i]; if (ch <= ' ' || ch == 127) return 0; }
     char *colon = strrchr(hp, ':');
-    if (colon && (!strchr(hp, ']') || colon > strchr(hp, ']'))) {
+    if (colon && !strchr(colon, ']')) {
         if (!colon[1]) return 0;
         for (char *q = colon + 1; *q; q++) if (*q < '0' || *q > '9') return 0;
         if (strlen(colon + 1) > 18) return 0;
         *port = atoll(colon + 1); *colon = 0;
     } else *port = *tls ? 443 : 80;
     char *h = hp; size_t L = strlen(h);
-    if (L && h[0] == '[') { h++; L--; }
-    if (L && h[L - 1] == ']') h[--L] = 0;
-    if (!L) return 0;
+    /* an IPv6 address is in brackets, and they are nowhere else */
+    if (L && h[0] == '[') { if (h[L - 1] != ']') return 0; h[L - 1] = 0; h++; L -= 2; }
+    if (!L || strpbrk(h, "[]")) return 0;
     snprintf(host, hn, "%s", h);
     return 1;
 }
@@ -2155,8 +2155,9 @@ static int ieq(const char *a, const char *b) {
     for (; *a && *b; a++, b++) { char x = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a, y = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b; if (x != y) return 0; }
     return !*a && !*b;
 }
-/* the response's status, headers (a Map) and body, or 0 if it isn't HTTP */
-static int parse_response(const char *raw, int64_t n, int64_t *status, V *headers, V *body) {
+/* the response's status, headers (a Map) and body, or 0 if it isn't HTTP. The answer to a HEAD
+   request, a 204 and a 304 have no body, whatever their headers say (RFC 9112, 6.3) */
+static int parse_response(const char *raw, int64_t n, int head_only, int64_t *status, V *headers, V *body) {
     const char *rest = raw; int64_t rn = n;
     for (;;) {
         int64_t end = -1;
@@ -2221,7 +2222,8 @@ static int parse_response(const char *raw, int64_t n, int64_t *status, V *header
         }
         if (bad) { drop(mk_obj(m)); return 0; }
         rt_bytes out = {0};
-        if (chunked) {
+        if (head_only || st == 204 || st == 304) {
+        } else if (chunked) {
             const char *b = after; int64_t bn = an;
             for (;;) {
                 int64_t e = -1;
@@ -2276,13 +2278,17 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
 #if defined(__wasi__) || defined(TRINE_NO_PROCESSES)
         free(path.p); return cap_errf("https:// needs curl (it isn't on the PATH)");
 #else
-        int64_t na = 14 + 2 * hs->n + 4;
+        int head = !strcmp(method->data, "HEAD");
+        int64_t na = 15 + 2 * hs->n + 4;
         char **argv = calloc(na + 1, sizeof(char *)); char **owned = calloc(hs->n + 1, sizeof(char *)); int k = 0, no = 0;
         /* -q first: ignore ~/.curlrc (it could follow redirects to hosts that aren't granted);
            -g: no URL globbing ({a,b} and [1-9] would make one call into many requests) */
-        const char *fixed[] = {"curl", "-q", "-g", "--proto", "=https", "-s", "-S", "-i", "--max-time", "60", "-X"};
+        /* --raw: a chunked body stays as it was sent, for parse_response to decode */
+        const char *fixed[] = {"curl", "-q", "-g", "--proto", "=https", "-s", "-S", "-i", "--raw", "--max-time", "60"};
         for (int i = 0; i < 11; i++) argv[k++] = (char *)fixed[i];
-        argv[k++] = method->data;
+        /* -X HEAD would still wait for a body (--head can't send one, and a HEAD's means nothing) */
+        if (head) { argv[k++] = "--head"; send_len = 0; }
+        else { argv[k++] = "-X"; argv[k++] = method->data; }
         for (int64_t e = 0; e < hs->n; e++) {
             if (!hs->alive[e]) continue;
             Str *hk = AS_STR(hs->k[e]), *hv = AS_STR(hs->v[e]);
@@ -2293,7 +2299,7 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
         argv[k++] = "--"; argv[k++] = url->data;
         rt_bytes er = {0}; int status = 0;
         fflush(stdout);
-        int started = rt_run(argv, body->data, body->len, &raw, &er, &status);
+        int started = rt_run(argv, body->data, send_len ? body->len : 0, &raw, &er, &status);
         for (int i = 0; i < no; i++) free(owned[i]);
         free(owned); free(argv);
         if (!started) { free(er.p); free(raw.p); free(path.p); return cap_errf("https:// needs curl (it isn't on the PATH)"); }
@@ -2319,7 +2325,11 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
         Buf q = {0}; char t[700];
         /* the request line can be any length (a fixed buffer cut long URLs short) */
         buf_put(&q, method->data, method->len); buf_s(&q, " "); buf_put(&q, path.p, path.n); buf_s(&q, " HTTP/1.1\r\n");
-        if (!has_header(hs, "host")) { if (port == 80) snprintf(t, sizeof t, "Host: %s\r\n", host); else snprintf(t, sizeof t, "Host: %s:%lld\r\n", host, (long long)port); buf_s(&q, t); }
+        if (!has_header(hs, "host")) {
+            const char *l = strchr(host, ':') ? "[" : "", *rb = *l ? "]" : "";
+            if (port == 80) snprintf(t, sizeof t, "Host: %s%s%s\r\n", l, host, rb); else snprintf(t, sizeof t, "Host: %s%s%s:%lld\r\n", l, host, rb, (long long)port);
+            buf_s(&q, t);
+        }
         if (!has_header(hs, "user-agent")) buf_s(&q, "User-Agent: trine\r\n");
         if (!has_header(hs, "accept")) buf_s(&q, "Accept: */*\r\n");
         for (int64_t e2 = 0; e2 < hs->n; e2++) {
@@ -2341,7 +2351,7 @@ static V rt_http(Str *method, Str *url, Map *hs, Str *body) {
     }
     free(path.p);
     int64_t st; V hv, bv;
-    if (!parse_response(raw.p ? raw.p : "", raw.n, &st, &hv, &bv)) r = cap_errf("%s sent a response that isn't HTTP", host);
+    if (!parse_response(raw.p ? raw.p : "", raw.n, !strcmp(method->data, "HEAD"), &st, &hv, &bv)) r = cap_errf("%s sent a response that isn't HTTP", host);
     else r = cap_ok(t3_new(mk_int(st), hv, bv));
     free(raw.p);
     return r;
@@ -3471,6 +3481,7 @@ static void *trine_thread(void *arg) {
 
 int main(int argc, char **argv) {
     rt_platform_init();
+    rt_utf8_args(&argc, &argv);
     rt_parse_grants(argc, argv);
     static char outbuf[1 << 16];
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);

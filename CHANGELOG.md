@@ -6,6 +6,19 @@
 - **`trine dap`** stays until the editor disconnects when a program ends, as the protocol expects, and no longer
   offers `terminate`, which did the same as `disconnect`.
 - The winget files use format 1.28.0.
+- **Packages: no code outside the checks.** A git package could import a file from a hidden folder (or one not
+  named `.tr`), which the hash in `trine.lock` didn't cover and `trine update`'s warning didn't read. Such an
+  import is now an error. Lock files don't change.
+- **A failed `trine update`** leaves `trine.lock` as it was. It used to drop the versions it was updating.
+- **Editors, `check --json` and `trine fix`** no longer stop on a mistake that comes after text such as `漢字`
+  on its line, and fixes are found after accented text.
+- **A cached `trine run`** ends when the program reading its output does (`trine run big.tr | head -1` could hang),
+  and shows `eprint` output as it is written.
+- **`http`:** https replies sent in chunks are read correctly, HEAD works over https, replies to HEAD and 204 and
+  304 replies have no body whatever their headers say, and `http://[::1]/` is accepted without a port.
+- **`--max-time`** also ends a Python script the program started.
+- **Built programs on Windows** pass text that isn't English correctly: arguments, environment variables, and the
+  names of files, folders and programs.
 
 ## 1.4.0 (2026-12-31)
 

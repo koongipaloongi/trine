@@ -259,6 +259,35 @@ pub fn write_lock(path: &Path, entries: &[Locked]) -> Result<(), String> {
 
 // ---------------- content hash ----------------
 
+/// The package checkout in the cache that `file` is in, and its path in there (links followed)
+fn in_checkout(file: &Path) -> Option<(PathBuf, PathBuf)> {
+    let pkgs = crate::modules::canonical(&cache_home().join("pkgs"));
+    let file = crate::modules::canonical(file);
+    let mut parts = file.strip_prefix(&pkgs).ok()?.components();
+    let root = parts.next()?;
+    Some((pkgs.join(root), parts.as_path().to_path_buf()))
+}
+
+/// What a git package imports must be code its hash in trine.lock covers and `trine update` reads
+/// (reach.rs): its own `.tr` files, not hidden ones, nor files outside it that it names by path.
+pub fn check_import(base: &Path, name: &str, file: &Path) -> Result<(), String> {
+    let from = in_checkout(if base.as_os_str().is_empty() { Path::new(".") } else { base });
+    let to = in_checkout(file);
+    let by_path = name.ends_with(".tr") || name.contains('/');
+    let ok = match (&from, &to) {
+        (None, None) => true,
+        (Some(_), None) => false,
+        (_, Some((root, rel))) => {
+            let covered = rel.extension().map_or(false, |x| x == "tr") && !rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+            covered && !(by_path && from.as_ref().map_or(false, |(r, _)| r != root))
+        }
+    };
+    if ok || !file.exists() {
+        return Ok(()); // (a file that isn't there has its own error)
+    }
+    Err(format!("`{}` can't be imported: a package can only import its own .tr files that aren't hidden (no name in the path starts with a dot), because those are the ones trine.lock and `trine update` check", name))
+}
+
 /// sha256 over the package's files: every file under `dir` except `.git` and other hidden
 /// entries, in path order, each as `path \0 length \0 bytes` (paths with `/`)
 pub fn content_hash(dir: &Path) -> Result<String, String> {
@@ -549,15 +578,30 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let dir = if path.is_dir() { path } else { dir };
     let manifest = find_manifest(dir).ok_or_else(|| format!("no trine.toml at or above {}", dir.display()))?;
-    *ROOT_LOCK.lock().unwrap() = Some(manifest.with_file_name("trine.lock"));
-    let lock_path = manifest.with_file_name("trine.lock");
-    let before = read_lock(&lock_path);
+    let real_lock = manifest.with_file_name("trine.lock");
+    let before = read_lock(&real_lock);
+    // work on a copy: trine.lock changes once, when everything could be fetched
+    let home = cache_home();
+    std::fs::create_dir_all(&home).map_err(|e| format!("can't create {}: {}", home.display(), e))?;
+    let lock_path = home.join(format!("update-{}.lock", std::process::id()));
+    *ROOT_LOCK.lock().unwrap() = Some(lock_path.clone());
+    let r = update_in(&manifest, names, &before, &lock_path);
+    std::fs::remove_file(&lock_path).ok();
+    *ROOT_LOCK.lock().unwrap() = Some(real_lock.clone());
+    *UPDATE.lock().unwrap() = None;
+    let after = r?;
+    write_lock(&real_lock, &after)?;
+    Ok(report(&before, &after, &real_lock))
+}
+
+/// Resolve the project's packages again into the lock file `lock_path`: its new entries
+fn update_in(manifest: &Path, names: Vec<String>, before: &[Locked], lock_path: &Path) -> Result<Vec<Locked>, String> {
     set_update(names.clone());
     // keep the entries of packages not being updated; drop the rest and resolve again
     let keep: Vec<Locked> = if names.is_empty() { vec![] } else { before.iter().filter(|e| !names.contains(&e.name)).cloned().collect() };
-    write_lock(&lock_path, &keep)?;
+    write_lock(lock_path, &keep)?;
     let mut seen = Vec::new();
-    let mut todo = vec![manifest];
+    let mut todo = vec![manifest.to_path_buf()];
     while let Some(m) = todo.pop() {
         let text = std::fs::read_to_string(&m).map_err(|e| format!("can't read {}: {}", m.display(), e))?;
         for (name, dep) in manifest_deps(&text).map_err(|e| format!("{}: {}", m.display(), e))? {
@@ -567,7 +611,7 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
                     let t = m.parent().unwrap().join(p);
                     if p.ends_with(".tr") { t.parent().unwrap().to_path_buf() } else { t }
                 }
-                Dep::Git { url, rev } => git_package(&name, url, rev, &lock_path)?,
+                Dep::Git { url, rev } => git_package(&name, url, rev, lock_path)?,
             };
             let key = crate::modules::canonical(&pkg_dir);
             if seen.contains(&key) {
@@ -579,13 +623,16 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
             }
         }
     }
-    *UPDATE.lock().unwrap() = None;
-    let after = read_lock(&lock_path);
+    Ok(read_lock(lock_path))
+}
+
+/// What an update changed, one line per package
+fn report(before: &[Locked], after: &[Locked], lock_path: &Path) -> Vec<String> {
     let mut lines = Vec::new();
     // what a package's code can reach, now and in the version it replaces (another tag of the same
     // repository counts)
     let reach = |e: &Locked| checkout(&e.git, &e.commit, Some(&e.hash)).ok().map(|(d, _)| crate::reach::of(&d));
-    for e in &after {
+    for e in after {
         let old = before.iter().find(|b| b.git == e.git && b.rev == e.rev).or_else(|| before.iter().find(|b| b.git == e.git));
         let access = match old {
             Some(b) if b.commit == e.commit => vec![],
@@ -598,7 +645,7 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
         }
         lines.extend(access);
     }
-    for b in &before {
+    for b in before {
         if !after.iter().any(|e| e.git == b.git && e.rev == b.rev) {
             lines.push(format!("removed   {} {}", b.name, b.rev));
         }
@@ -607,5 +654,5 @@ pub fn update(path: &Path, names: Vec<String>) -> Result<Vec<String>, String> {
     if lines.iter().any(|l| l.starts_with("  WARNING")) {
         lines.push("nothing new has run yet: to go back, restore trine.lock (and the versions in trine.toml)".into());
     }
-    Ok(lines)
+    lines
 }

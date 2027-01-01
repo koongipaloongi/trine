@@ -308,7 +308,8 @@ pub fn suggest(e: &Error, src: &str) -> Vec<Fix> {
     }
     let li = e.span.line as usize - 1;
     let line = lines[li];
-    let col = (e.span.col as usize).saturating_sub(1).min(line.len());
+    // the error's column counts characters; everything here, and an edit's columns, count bytes
+    let col = line.char_indices().nth((e.span.col as usize).saturating_sub(1)).map_or(line.len(), |(i, _)| i);
     let m = e.msg.as_str();
     let fix = |title: String, confidence: &'static str, edits: Vec<Edit>| Fix { title, confidence, edits };
     let mut out = Vec::new();

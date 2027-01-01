@@ -2,7 +2,7 @@
   "name": "trine",
   "displayName": "Trine",
   "description": "Colours and step-through debugging for the Trine language",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "publisher": "koongipaloongi",
   "license": "MIT OR Apache-2.0",
   "homepage": "https://trine-lang.org",

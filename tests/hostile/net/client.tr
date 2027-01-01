@@ -20,3 +20,4 @@ fn main(sys: Sys):
   print("long: " + show(http(sys, "GET", base + long, {}, "")))
   # https:// goes through curl (a stand-in on the PATH that prints its arguments)
   print("curl: " + show(http(sys, "GET", "https://127.0.0.1/{a,b}[1-2]", {"X-T": "1"}, "")))
+  print("curl head: " + show(http(sys, "HEAD", "https://127.0.0.1/", {}, "x")))

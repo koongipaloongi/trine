@@ -30,7 +30,7 @@ REPO = "https://github.com/koongipaloongi/trine"
 
 NAME = "trine-lang"          # permanent: users install it as trine-lang@trine-lang
 MARKETPLACE = "trine-lang"
-VERSION = "1.0.12"
+VERSION = "1.0.13"
 # each released version and the hash of its content; a change to plugin/ needs a new version here
 RELEASED = {
     "1.0.0": "ef72b127157e7cc382fc9b42986ce1c6b3d4e52f68f1c08110fa2ea0410e9e3a",  # filled in by `python3 tools/plugin.py --record`
@@ -46,6 +46,7 @@ RELEASED = {
     "1.0.10": "199badd2a2a9b2e7bd680a8634da033354f435f09e4a004c1f9e7dfbb137f184",  # every mistake at once
     "1.0.11": "2170b5e38444c97ac2deb0af75ef9eba1eed689539872c94b3b62b74fe100c11",  # Trine 1.4: pretend files for tests, trine help and trine debug
     "1.0.12": "ec5a6b562a3ef2e2e6293049548ca6e35e8f86ace04383e7ce72a3d3fa5fec06",  # Trine 1.4: databases and web apps
+    "1.0.13": "e179576300fe8f465b1219aa387ad4532211f0c14ba3c0efbb02de6319ef4ca2",  # what a git package may import, and failed updates (Trine 1.4.1)
 }
 
 # reference pages the skill opens when it needs them: (source, file name in the skill)

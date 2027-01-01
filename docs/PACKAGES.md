@@ -59,6 +59,10 @@ depends on are pinned in the same lock file: one lock file per project.
 - The content hash is sha256 over the package's files in path order, each as its relative
   path (with `/`), its length and its bytes; hidden files and directories (`.git`, `.trine`)
   are left out. It is the same on every platform.
+- A git package can import only its own `.tr` files, and none that is hidden (a name in its path
+  that starts with a dot): those are the files the hash covers and `trine update` reads.
+- `trine update` changes `trine.lock` once, when every package could be fetched; if one can't be,
+  the lock file stays as it was.
 - Messages name package files `shapes@v1.2/lib.tr:4:9`, not paths in the cache, and no cache
   path reaches the generated C, so a build doesn't depend on where the cache is.
 - Git must be on the PATH. Credentials are git's own (SSH keys, credential helpers); trine never

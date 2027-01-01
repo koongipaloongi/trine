@@ -243,6 +243,14 @@ before release:
 | a visitor's text in an error could write control characters, or a whole false line, to the log | an error is one line, without them |
 | a request that failed in native code left some memory behind | all of it is given back |
 
+### A review of the whole code base (1.4.1)
+
+| found | now |
+|---|---|
+| **a git package could import a file from a folder whose name starts with a dot: the hash in `trine.lock` didn't cover that file, and `trine update` didn't warn about what it could reach.** Every version up to 1.4.0 | a git package can import only its own `.tr` files that aren't hidden; anything else is an error |
+| a failed `trine update` removed the pinned commits from `trine.lock`, so the next build took whatever the tag or branch named then | the file is written only when the update succeeds |
+| `--max-time` ended the program but not a Python script it had started | it ends both, on every engine |
+
 Not yet done: a reading of this model and its code by someone other than its authors. Until
 that happens, the claims above are tested, not independently audited.
 

@@ -10,11 +10,14 @@ use crate::lsp::{num, obj, parse, s, J};
 use std::cell::RefCell;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Receiver;
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicUsize = AtomicUsize::new(0);
+/// The editor was told that the program ended
+static OVER: AtomicBool = AtomicBool::new(false);
 
 /// Values longer than this are cut (they can be expanded), and at most `PARTS` parts are listed
 const SHOWN: usize = 180;
@@ -46,11 +49,18 @@ fn output(category: &str, text: &str) {
     event("output", obj(vec![("category", s(category)), ("output", s(text))]));
 }
 
+/// Said once
+fn terminated() {
+    if !OVER.swap(true, Relaxed) {
+        event("terminated", obj(vec![]));
+    }
+}
+
 /// The process is about to end from another thread (a limit was reached): say why first
 pub fn last_words(message: &str) {
     if ON.load(Relaxed) {
         output("stderr", &format!("{}\n", message));
-        event("terminated", obj(vec![]));
+        terminated();
     }
 }
 
@@ -98,7 +108,7 @@ pub fn front() -> Option<Box<dyn Front>> {
 }
 
 pub struct Editor {
-    rx: Receiver<J>,
+    rx: Rc<Receiver<J>>,
     launch: J,
     /// a request to answer first (it came while the program ran)
     stop_on_entry: bool,
@@ -111,6 +121,7 @@ pub struct Editor {
 pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), String> {
     ON.store(true, Relaxed);
     let (tx, rx) = std::sync::mpsc::channel::<J>();
+    let rx = Rc::new(rx);
     std::thread::spawn(move || {
         let mut inp = std::io::stdin().lock();
         loop {
@@ -118,7 +129,7 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
                 // here, not in the program's thread: that one may be busy, or waiting for something
                 Read1::Message(m) if matches!(m.get("command").str(), Some("disconnect" | "terminate")) => {
                     reply(&m, Ok(obj(vec![])));
-                    event("terminated", obj(vec![]));
+                    terminated();
                     end(0)
                 }
                 Read1::Message(m) => {
@@ -133,7 +144,7 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
         let Ok(m) = rx.recv() else { return Ok(()) };
         match m.get("command").str().unwrap_or("") {
             "initialize" => {
-                let yes = ["supportsConfigurationDoneRequest", "supportsConditionalBreakpoints", "supportsEvaluateForHovers", "supportsTerminateRequest"];
+                let yes = ["supportsConfigurationDoneRequest", "supportsConditionalBreakpoints", "supportsEvaluateForHovers"];
                 reply(&m, Ok(obj(yes.iter().map(|k| (*k, J::Bool(true))).collect())));
             }
             "launch" => match command(&m) {
@@ -145,9 +156,10 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
     };
     let (m, args) = launch;
     let stop = matches!(m.get("arguments").get("stopOnEntry"), J::Bool(true));
-    FRONT.with(|f| *f.borrow_mut() = Some(Editor { rx, launch: m.clone(), stop_on_entry: stop, started: false, refs: vec![] }));
+    FRONT.with(|f| *f.borrow_mut() = Some(Editor { rx: rx.clone(), launch: m.clone(), stop_on_entry: stop, started: false, refs: vec![] }));
     crate::interp::output_to(Some(Box::new(|err, text| output(if err { "stderr" } else { "stdout" }, text))));
     let r = run(args);
+    crate::interp::no_deadline(); // (this process goes on)
     crate::interp::output_to(None);
     let code = match r {
         Ok(()) => 0,
@@ -164,7 +176,13 @@ pub fn serve(run: impl Fn(Vec<String>) -> Result<(), String>) -> Result<(), Stri
         },
     };
     event("exited", obj(vec![("exitCode", num(code))]));
-    event("terminated", obj(vec![]));
+    terminated();
+    // the editor leaves first (`disconnect`, or it closes the pipe: both end this process, above).
+    // Until then, what it asked or still asks gets an answer.
+    let left = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Ok(m) = rx.recv_timeout(left.saturating_duration_since(std::time::Instant::now())) {
+        reply(&m, Err("the program has ended".into()));
+    }
     end(0)
 }
 
